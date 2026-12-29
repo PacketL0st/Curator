@@ -352,7 +352,8 @@ class WindowSmokeTests(unittest.TestCase):
         self.app.pump()
         self.assertFalse(self.app._wake)
         self.assertTrue(self.app._voice_on, "standby listening stays on after the window")
-        self.assertEqual(self.controls, [], "the listener stays armed for the phrase")
+        self.assertEqual(self.controls, ["levels", "quiet"],
+                         "levels on while the ring shows, quiet (still armed) when it closes")
         self.assertTrue(any("closed" in text for text, _tag in self.app.feed))
 
     def test_a_heard_request_pushes_the_deadline_out(self):
@@ -404,7 +405,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.root.update(); self.app.pump(); self.root.update()
         self.assertTrue(self.app._voice_on)
         self.assertTrue(self.app._wake)
-        self.assertEqual(self.controls, ["arm"])
+        self.assertEqual(self.controls, ["arm", "levels"])
 
     def test_stop_listening_turns_voice_activation_off(self):
         self.app.set_wake(True)
@@ -432,7 +433,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.app.toggle_mic()                 # Mic off
         self.assertFalse(self.app._voice_on)
         self.assertFalse(self.app._wake)
-        self.assertEqual(self.controls, ["idle"])
+        self.assertEqual(self.controls, ["levels", "quiet", "idle"])
 
     def test_prev_plays_the_remembered_song_instead_of_being_refused(self):
         # Spotify returns 403 for `previous` at the start of a context, so the app
@@ -671,6 +672,116 @@ class WindowSmokeTests(unittest.TestCase):
                 self.app.stop_debug()           # while DEBUG_LOG still points at the temp file
                 gui.DEBUG_LOG = old_log
 
+    def test_apply_updates_the_live_session_config_for_the_listener(self):
+        saved: dict = {}
+        old_load, old_save = gui.sc.load_config, gui.sc.save_config
+        gui.sc.load_config = lambda: {"client_id": "test", "mic_device": 0,
+                                      "local_stt": {"enabled": True, "model": "tiny.en"}}
+        gui.sc.save_config = lambda data: saved.update(data)
+        self.app._start_numpad_watch = lambda: None
+        restarted: list[bool] = []
+        self.app.restart_listener = lambda: restarted.append(True)
+        try:
+            self.app.open_settings()
+            win = self.app.settings_win
+            deadline = time.time() + 1.0
+            while time.time() < deadline and not win.winfo_ismapped():
+                self.root.update()
+                time.sleep(0.01)
+            apply_btn = None
+            stack = [win]
+            while stack:
+                widget = stack.pop()
+                if isinstance(widget, tk.Button) and widget.cget("text") == "Apply":
+                    apply_btn = widget
+                stack.extend(widget.winfo_children())
+            self.assertIsNotNone(apply_btn)
+            apply_btn.invoke()
+            self.root.update()
+            self.assertEqual(restarted, [True], "Apply restarts the listener")
+            # the restarted listener reads session.config, not the file on disk
+            self.assertEqual(self.app.session.config.get("local_stt", {}).get("model"),
+                             "tiny.en")
+            self.assertIn("mic_device", self.app.session.config)
+            self.assertIn("voice_threshold", self.app.session.config)
+        finally:
+            gui.sc.load_config, gui.sc.save_config = old_load, old_save
+
+    def test_title_fitting_is_skipped_when_nothing_changed(self):
+        fits: list[bool] = []
+        self.app._fit_soon = lambda: fits.append(True)
+        now = {"title": "Same Song", "artists": "Same Artist", "total": 1000,
+               "progress": 0, "playing": True, "uri": "spotify:track:same", "art": None}
+        self.app.update_now(now)
+        self.app.update_now(dict(now, progress=500))        # poll with no text change
+        self.assertEqual(len(fits), 1, "only the first update changed the text")
+        self.app.update_now(dict(now, title="Other Song"))
+        self.assertEqual(len(fits), 2)
+        nxt = {"title": "Next Song", "artists": "Next Artist", "art": None, "total": 2}
+        self.app.update_next(nxt)
+        self.app.update_next(dict(nxt))                     # same queue, no text change
+        self.assertEqual(len(fits), 3)
+        self.app.update_next(dict(nxt, title="Another Next"))
+        self.assertEqual(len(fits), 4)
+
+    def test_ring_redraws_are_quantised(self):
+        self.app.listening = True
+        self.app._dot_peak = 1000
+        self.app._draw_dot(500)
+        first = self.app._dot_key
+        self.app._draw_dot(505)          # tiny change lands on the same step: no redraw
+        self.assertEqual(self.app._dot_key, first)
+        self.app._draw_dot(900)          # large change moves to a new step
+        self.assertNotEqual(self.app._dot_key, first)
+
+    def test_gui_log_is_rotated_once_it_gets_too_big(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gui.log"
+            path.write_text("x" * 200, encoding="utf-8")
+            gui._cap_log(path, limit=100)
+            self.assertFalse(path.exists(), "a log past the cap is wiped on launch")
+            path.write_text("y" * 50, encoding="utf-8")
+            gui._cap_log(path, limit=100)
+            self.assertTrue(path.exists(), "a small log is kept")
+            self.assertEqual(path.read_text(encoding="utf-8"), "y" * 50)
+
+    def test_paused_progress_tick_does_not_repaint_the_bar(self):
+        draws: list[bool] = []
+        original = self.app._show_progress
+        self.app._show_progress = lambda: draws.append(True)
+        try:
+            self.app._playing = False
+            self.app._tick_progress()
+            self.assertEqual(draws, [], "a paused track cannot move: no repaint")
+            self.app._playing = True
+            self.app._tick_progress()
+            self.assertEqual(draws, [True])
+        finally:
+            self.app._show_progress = original
+
+    def test_queue_is_read_less_often_while_paused(self):
+        state = {"item": {"name": "Now", "uri": "spotify:track:now", "id": "now",
+                          "duration_ms": 1000, "artists": [{"name": "A"}],
+                          "album": {"images": []}},
+                 "progress_ms": 10, "is_playing": False}
+        calls: list[str] = []
+
+        def fake(method, path, **kw):
+            calls.append(path)
+            return state if path == "/me/player" else {"queue": []}
+
+        self.app.session.request = fake
+        self.app._playing = False
+        self.app._queue_track = "now"
+        self.app._queue_dirty = 0.0
+        self.app._queue_at = time.monotonic() - 20     # stale while playing, fresh paused
+        self.app.poll_player(once=True)
+        self.assertEqual(calls.count("/me/player/queue"), 0, "no queue read while paused")
+        self.app._playing = True
+        self.app._queue_at = time.monotonic() - 20
+        self.app.poll_player(once=True)
+        self.assertEqual(calls.count("/me/player/queue"), 1, "playing reads it every 10 s")
+
     def test_polling_is_fast_after_activity_and_slow_when_settled(self):
         self.app._playing = True
         self.app._fast_until = time.monotonic() + gui.POLL_FAST_WINDOW   # just launched
@@ -718,6 +829,8 @@ class WindowSmokeTests(unittest.TestCase):
             apply_btn.invoke()                      # Apply
             self.root.update()
             self.assertTrue(saved.get("debug_on_startup"))
+            self.assertTrue(self.app.session.config.get("debug_on_startup"),
+                            "Apply must update the live session config, not only disk")
         finally:
             gui.sc.load_config, gui.sc.save_config = old_load, old_save
 

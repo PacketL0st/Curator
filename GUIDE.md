@@ -174,7 +174,9 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
   That is ~60% fewer API calls than the old fixed 0.8 s cadence, so the Spotify
   quota lasts far longer. Any command still wakes the poller at once, so the card
   updates in ~0.3 s; 5 s after an error. Queue reads get a 3 s settle window so a
-  just-queued song appears immediately.
+  just-queued song appears immediately. While paused the queue is only re-read
+  every 45 s (rather than every 10 s while playing); a pause also stops the
+  progress bar repaint.
 - **Quota lock**: a 429 asking for more than 30 s (`Retry-After`, Spotify's
   `QUOTA_EXCEEDED`) is stored as a deadline and not retried - every request fails
   at once with `Spotify rate limit: too many requests - try again in 7 h 27 min`
@@ -196,8 +198,8 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py playstats` | Plays, minutes, top tracks |
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (40),
-`test_matcher.py` (8), `test_gui_smoke.py` (50).
+**Tests:** `py -3 curator\tests\test_voice.py` (42),
+`test_matcher.py` (8), `test_gui_smoke.py` (56), plus `py -3 curator\curator.py selftest`.
 
 **Installing elsewhere:** `py -3 -m pip install -r requirements.txt`.
 

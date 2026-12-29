@@ -37,13 +37,14 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import zipfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -90,7 +91,6 @@ USE_COLOR = os.environ.get("CURATOR_COLOR") == "1" or (
 
 # semantic palette (dark terminal friendly)
 C_ACCENT = "\033[38;5;45m"    # cyan - headings, arrows
-C_ACCENT2 = "\033[38;5;39m"   # blue - secondary headings
 C_OK = "\033[38;5;40m"        # green - success
 C_ERR = "\033[38;5;203m"      # red - failures
 C_WARN = "\033[38;5;214m"     # amber - warnings
@@ -135,32 +135,6 @@ dim = muted
 
 def rule(width: int = 40) -> str:
     return _c("─" * width, C_MUTED)
-
-
-# 5-row block glyphs; only the letters actually used, with a plain fallback.
-GLYPHS = {
-    "A": (" ███ ", "█   █", "█████", "█   █", "█   █"),
-    "C": (" ████", "█    ", "█    ", "█    ", " ████"),
-    "D": ("████ ", "█   █", "█   █", "█   █", "████ "),
-    "E": ("█████", "█    ", "████ ", "█    ", "█████"),
-    "F": ("█████", "█    ", "████ ", "█    ", "█    "),
-    "G": (" ████", "█    ", "█  ██", "█   █", " ████"),
-    "H": ("█   █", "█   █", "█████", "█   █", "█   █"),
-    "I": ("█████", "  █  ", "  █  ", "  █  ", "█████"),
-    "K": ("█   █", "█  █ ", "███  ", "█  █ ", "█   █"),
-    "L": ("█    ", "█    ", "█    ", "█    ", "█████"),
-    "M": ("█   █", "██ ██", "█ █ █", "█   █", "█   █"),
-    "N": ("█   █", "██  █", "█ █ █", "█  ██", "█   █"),
-    "O": (" ███ ", "█   █", "█   █", "█   █", " ███ "),
-    "P": ("████ ", "█   █", "████ ", "█    ", "█    "),
-    "R": ("████ ", "█   █", "████ ", "█  █ ", "█   █"),
-    "S": ("█████", "█    ", "█████", "    █", "█████"),
-    "T": ("█████", "  █  ", "  █  ", "  █  ", "  █  "),
-    "U": ("█   █", "█   █", "█   █", "█   █", " ███ "),
-    "V": ("█   █", "█   █", "█   █", " █ █ ", "  █  "),
-    "Y": ("█   █", " █ █ ", "  █  ", "  █  ", "  █  "),
-    " ": ("   ", "   ", "   ", "   ", "   "),
-}
 
 
 def say_title(text: str, subtitle: str = "") -> None:
@@ -473,11 +447,15 @@ class Session:
         self.config = config
         self.token = token or load_token()
         self.quota_until = 0.0      # monotonic: a long 429 lock - send nothing until then
+        self._token_lock = threading.Lock()   # one refresh at a time (poller + worker)
 
     # -- tokens ------------------------------------------------------------
     def access_token(self) -> str:
         if time.time() > float(self.token.get("expires_at", 0)) - 60:
-            self.refresh()
+            with self._token_lock:
+                # another thread may have refreshed while we waited for the lock
+                if time.time() > float(self.token.get("expires_at", 0)) - 60:
+                    self.refresh()
         return self.token["access_token"]
 
     def refresh(self) -> None:
@@ -3125,6 +3103,7 @@ def cmd_voice(args: argparse.Namespace, session: Session) -> int:
 
 
 _WHISPER = {"model": None, "name": None}
+_WHISPER_LOCK = threading.Lock()   # preload and the first clip share one load
 
 # Whisper renders "queue" as "Q", "Q-" or "cue" when it has no context, which
 # broke "queue artist killstation" and "queue playlist late night" outright.
@@ -3139,6 +3118,23 @@ STT_PROMPT = (
 )
 
 
+def _load_whisper(name: str):
+    """The faster-whisper model for `name`, loaded at most once even from many threads.
+
+    preload_local_stt() starts the load in the background at launch; a clip that
+    arrives while that load is still running waits here on the same lock instead
+    of loading a second copy of the model.
+    """
+    with _WHISPER_LOCK:
+        if _WHISPER["model"] is None or _WHISPER["name"] != name:
+            from faster_whisper import WhisperModel  # noqa: PLC0415
+
+            print(f"  {muted(f'loading whisper-{name}…')}")
+            _WHISPER["model"] = WhisperModel(name, device="cpu", compute_type="int8")
+            _WHISPER["name"] = name
+        return _WHISPER["model"]
+
+
 def preload_local_stt(config: dict) -> None:
     """Load the model in the background so the first command isn't slow."""
     cfg = config.get("local_stt") or {}
@@ -3148,15 +3144,9 @@ def preload_local_stt(config: dict) -> None:
 
     def load() -> None:
         try:
-            from faster_whisper import WhisperModel
-
-            if _WHISPER["model"] is None or _WHISPER["name"] != name:
-                _WHISPER["model"] = WhisperModel(name, device="cpu", compute_type="int8")
-                _WHISPER["name"] = name
-        except Exception:  # noqa: BLE001
+            _load_whisper(name)
+        except Exception:  # noqa: BLE001 - best effort; a real clip reports the error
             pass
-
-    import threading
 
     threading.Thread(target=load, daemon=True).start()
 
@@ -3208,22 +3198,16 @@ def _local_transcribe(wav: Path, config: dict,
         return None
     name = str(cfg.get("model") or "base")
     try:
-        from faster_whisper import WhisperModel  # noqa: PLC0415
+        model = _load_whisper(name)
     except ImportError:
         print(f"  {warn('local stt')}  {muted('faster-whisper is not installed')}")
         return None
-
-    if _WHISPER["model"] is None or _WHISPER["name"] != name:
-        print(f"  {muted(f'loading whisper-{name}…')}")
-        try:
-            _WHISPER["model"] = WhisperModel(name, device="cpu", compute_type="int8")
-            _WHISPER["name"] = name
-        except Exception as exc:  # noqa: BLE001 - download or load failure
-            print(f"  {warn('local stt')}  {muted(str(exc)[:120])}")
-            return None
+    except Exception as exc:  # noqa: BLE001 - download or load failure
+        print(f"  {warn('local stt')}  {muted(str(exc)[:120])}")
+        return None
     prompt = STT_PROMPT + (", " + extra_prompt.strip()[:160] if extra_prompt else "")
     try:
-        segments, _info = _WHISPER["model"].transcribe(
+        segments, _info = model.transcribe(
             str(wav),
             language="en",
             beam_size=1,
@@ -3321,7 +3305,6 @@ def cmd_mic(args: argparse.Namespace, session: Optional[Session] = None) -> int:
     vals = dict(
         line.split("=", 1) for line in out.splitlines() if "=" in line and not line.startswith(" ")
     )
-    captured = int(float(vals.get("CAPTURED_MS", "0") or 0))
     heard = vals.get("HEARD", "").strip()
     matches = int(float(vals.get("MATCHES", "0") or 0))
     device = vals.get("DEVICE", "unknown").strip()

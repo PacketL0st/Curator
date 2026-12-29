@@ -1,19 +1,6 @@
-# .gitignore - local state, secrets and build noise
-curator/config.json
-curator/.curator_token.json
-curator/.spotify_token.json
-curator/snapshots/
-curator/backups/
-theme-previews/
+# .gitignore - local state, secrets and build noise (curator/ has its own list)
 AGENT_NOTES.md
+theme-previews/
 *.zip
 **/__pycache__/
 *.pyc
-
-# Personal inputs - kept on this PC, never published
-# (only example-plan.json is the public example recipe)
-curator/edits/*
-!curator/edits/example-plan.json
-# your personal launcher (hardcodes local paths + Toastify)
-curator/toastify-watch.ps1
-# curator/branding/ (the app icon) is included on purpose - see README

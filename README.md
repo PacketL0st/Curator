@@ -140,10 +140,14 @@ log on every launch). **Apply** writes `config.json` and restarts the listener.
 ## Tests
 
 ```
+py -3 curator\curator.py selftest
 py -3 curator\tests\test_matcher.py
 py -3 curator\tests\test_voice.py
 py -3 curator\tests\test_gui_smoke.py
 ```
+
+CI runs lint (`ruff check .`), the selftest and all three suites on every push
+(see `.github/workflows/tests.yml`).
 
 ## License
 

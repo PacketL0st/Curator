@@ -20,8 +20,21 @@ from pathlib import Path
 # pythonw gives us no stdout/stderr at all; the engine prints during normal use,
 # so give it a file instead of letting AttributeError kill the window.
 _LOG = Path(__file__).resolve().parent / "snapshots" / "gui.log"
+LOG_MAX_BYTES = 256 * 1024       # gui.log is wiped on launch once it has grown past this
+
+
+def _cap_log(path: Path, limit: int = LOG_MAX_BYTES) -> None:
+    """Start a launch with a clean gui.log once the old one has grown past `limit`."""
+    try:
+        if path.exists() and path.stat().st_size > limit:
+            path.unlink()
+    except OSError:
+        pass
+
+
 _LOG.parent.mkdir(parents=True, exist_ok=True)
 if sys.stdout is None or sys.stderr is None:
+    _cap_log(_LOG)
     _stream = open(_LOG, "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stdout or _stream
     sys.stderr = sys.stderr or _stream
@@ -108,7 +121,8 @@ POLL_PAUSED = 2.0                # ...while paused, fast window
 POLL_SLOW = 2.5                  # steady state once the fast window has lapsed
 POLL_FAST_WINDOW = 30.0          # a command / track change / launch stays fast this long
 POLL_BACKOFF = 5.0               # ...after an error (offline / rate limited)
-POLL_QUEUE = 10.0                # up-next refresh cadence (one extra call each)
+POLL_QUEUE = 10.0                # up-next refresh cadence while playing (one extra call each)
+POLL_QUEUE_PAUSED = 45.0        # ...while paused: only an action here can change it
 QUEUE_SETTLE = 3.0               # after a queue/play command, re-read the queue this long
 TITLE_GAP_CHARS = 5              # blank space kept between the two titles, in characters
 NEXT_SHARE = 0.45                # most of the card width the up-next block may take
@@ -1034,6 +1048,7 @@ class CuratorApp:
         self._progress_pct = 0.0
         self._time_font = tkfont.Font(family="Segoe UI", size=7)
         self._now_title = "nothing playing"
+        self._now_artist = ""
         self._next_title = ""
         self._next_artist = ""
         self._fit_pending = False
@@ -1323,7 +1338,8 @@ class CuratorApp:
         if self.listening:
             self._dot_peak = max(level, self._dot_peak * 0.985, 120)
             pct = min(1.0, (level / self._dot_peak) ** 0.5) if level else 0.0
-        key = (round(pct, 2), self.listening)
+        pct = round(pct * 25) / 25        # 25 steps: ~4x fewer ring renders, looks identical
+        key = (pct, self.listening)
         if key == getattr(self, "_dot_key", None):
             return                            # nothing changed: skip the redraw
         self._dot_key = key
@@ -1850,8 +1866,9 @@ class CuratorApp:
             stt.update({"enabled": True, "model": model_var.get()})
             config["local_stt"] = stt
             sc.save_config(config)
+            self.session.config.update(config)   # the listener reads session.config, not disk
             self._start_numpad_watch()      # new key takes effect immediately
-            self.restart_listener()         # new device / model takes effect too
+            self.restart_listener()         # new device / model / threshold take effect too
             self.write("settings saved - key, device and model applied", "info")
 
         bar = tk.Frame(win, bg=BG)
@@ -2085,16 +2102,19 @@ class CuratorApp:
                    else "mic off - push-to-talk only", "info")
 
     def set_wake(self, on: bool, note: "str | None" = None) -> None:
-        """Open or close the hands-free input window (no listener control needed).
+        """Open or close the hands-free input window.
 
         Open: whatever is heard is the request itself for LISTEN_SECONDS; each
-        request heard (and speech above the wake level) pushes the deadline out.
-        Closed: back to standby - the listener keeps watching for "system command".
+        request heard (and speech above the wake level) pushes the deadline out,
+        and the listener gets `levels` so it streams mic levels for the ring.
+        Closed: back to standby - `quiet` stops that stream while the listener
+        keeps watching for "system command".
         """
         if on == self._wake:
             return
         self._wake = on
         self._listen_until = time.monotonic() + LISTEN_SECONDS if on else 0.0
+        self._write_control("levels" if on else "quiet")
         if note is None:
             note = "listening - say your command" if on else ""
         self.debug(f"hands-free window {'OPEN' if on else 'CLOSED'} ({note or 'silent'})")
@@ -2460,7 +2480,7 @@ class CuratorApp:
                 self._mic_ready = True      # commands are only safe from here on
                 self.debug(f"listener READY (voice_on={self._voice_on})")
                 if self._voice_on:          # (re)started: listen for "system command"
-                    self._write_control("arm")
+                    self._write_control("levels" if self._wake else "arm")
                 self.set_status(*self._status_text)   # drop "mic starting..." at once
                 if self._hold_pending:      # key went down during startup
                     self._hold_pending = False
@@ -2959,10 +2979,11 @@ class CuratorApp:
                 # Up next costs one extra call per 20 s (or a track change), not
                 # one per poll - /me/player itself does not carry the queue.
                 track_id = item.get("id")
-                stale = (time.monotonic() - self._queue_at > POLL_QUEUE
+                # paused: the queue can only change by an action here, which sets
+                # _queue_dirty and opens the fast window - so read it far less often
+                every = POLL_QUEUE if self._playing else POLL_QUEUE_PAUSED
+                stale = (time.monotonic() - self._queue_at > every
                          or time.monotonic() < self._queue_dirty)
-                # fetched while paused too: the queue is valid without playback,
-                # and the 20 s staleness check keeps the call rate down
                 if stale or track_id != self._queue_track:
                     self._queue_at = time.monotonic()
                     self._queue_track = track_id
@@ -3124,7 +3145,10 @@ class CuratorApp:
             self.track.configure(text=now)
 
     def update_now(self, data: dict) -> None:
+        text_changed = (data["title"] != self._now_title
+                        or data["artists"] != self._now_artist)
         self._now_title = data["title"]
+        self._now_artist = data["artists"]
         self.track.configure(text=data["title"])
         self.artist.configure(text=data["artists"])
         if data.get("uri") and (not self._track_history
@@ -3163,7 +3187,8 @@ class CuratorApp:
             self.next_title.configure(text="")
             self.next_artist.configure(text="")
             self.clear_next_art()
-        self._fit_soon()
+        if text_changed:
+            self._fit_soon()          # only when a title/artist actually changed
         if data["art"] and data["art"] != self.art_url:
             self.art_url = data["art"]
             threading.Thread(target=self.load_art, args=(data["art"],), daemon=True).start()
@@ -3186,8 +3211,10 @@ class CuratorApp:
         position = max(1, int(data.get("position") or 1))
         self.next_caption.configure(
             text=f"Up Next... [{position}/{total}]" if total else "Up Next...")
-        self._next_title = data.get("title") or "queue empty"
-        self._next_artist = data.get("artists") or ""
+        new_title = data.get("title") or "queue empty"
+        new_artist = data.get("artists") or ""
+        text_changed = (new_title != self._next_title or new_artist != self._next_artist)
+        self._next_title, self._next_artist = new_title, new_artist
         key = (self._next_title, self._next_artist, total, position)
         if key != self._next_debug_key:
             self._next_debug_key = key
@@ -3196,7 +3223,8 @@ class CuratorApp:
                        f"{(' - ' + self._next_artist) if self._next_artist else ''}{label}")
         self.next_title.configure(text=self._next_title)
         self.next_artist.configure(text=self._next_artist)
-        self._fit_soon()
+        if text_changed:
+            self._fit_soon()
         art = data.get("art")
         if not art:
             self.clear_next_art()      # nothing queued: no stale cover left behind
@@ -3231,10 +3259,13 @@ class CuratorApp:
         """Move the bar and its playhead four times a second between polls.
 
         Elapsed time is measured from the moment of the last poll, so the needle
-        tracks the track instead of jumping every two seconds.
+        tracks the track instead of jumping every two seconds. While paused the
+        bar cannot move, so the tick does nothing until playback resumes (each
+        poll already repaints through update_now).
         """
         self.root.after(250, self._tick_progress)   # reschedule first
-        self._show_progress()
+        if self._playing:
+            self._show_progress()
 
     def load_next_art(self, url: str) -> None:
         try:

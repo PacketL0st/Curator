@@ -1,0 +1,7 @@
+# Lint configuration for CI (`pip install ruff` then `ruff check .`).
+# Kept to real-bug rules: pyflakes (unused imports/variables, undefined names)
+# plus syntax errors - no style opinions.
+line-length = 100
+
+[lint]
+select = ["F", "E9"]

@@ -1,13 +1,15 @@
 """Push-to-talk microphone listener, in Python.
 
-Same control protocol as listen-manual.ps1 (READY / hold / send / pause /
-resume / arm / idle, LEVEL=, WAV=, PAUSED, RESUMED) but without PowerShell's
-~1.15 s startup, and it keeps a short pre-roll so the first syllable of a held
-key is not lost.
+Control protocol: READY / hold / send / pause / resume / arm / levels / quiet /
+idle, LEVEL=, WAV=, PAUSED, RESUMED. It reaches ready in ~0.15 s and keeps a
+short pre-roll so the first syllable of a held key is not lost.
 
-`arm` / `idle` open and close the hands-free listening window the GUI uses for
-"system command": while armed the listener behaves like --auto (fires once
-speech is followed by silence) and streams LEVEL= so the ring fills as you talk.
+`arm` / `levels` / `idle` drive the hands-free path the GUI uses for "system
+command": while armed the listener behaves like --auto (fires once speech is
+followed by silence). LEVEL= is streamed only while the ring is on screen -
+`levels` while the hands-free input window is open (it implies `arm`), or while
+the hold key is down - so idle standby sends no constant event stream; `quiet`
+stops the stream again and leaves the listener armed.
 
     py listen_py.py --device 0 --control <path> [--emit-wav] [--seconds 8]
 """
@@ -230,6 +232,7 @@ def main() -> int:
 
     paused = holding = send_now = False
     armed = False           # hands-free listening window (control "arm" / "idle")
+    stream_levels = False   # LEVEL= stream on (control "levels" / "quiet")
     next_level = 0.0
     speech = False
     silence_ms = speech_ms = 0
@@ -280,17 +283,34 @@ def main() -> int:
                     continue
                 send_now = True
             if command == "arm":
-                # hands-free window ("system command" / the Mic button): fire on
-                # speech followed by silence, no held key needed
+                # hands-free standby ("system command" / the Mic button): fire on
+                # speech followed by silence, no held key needed; no LEVEL= stream
+                # because the ring is not on screen in standby
                 if paused:
                     capture = Capture(args.device, args.seconds)
                     capture.open()
                     paused = False
                 armed = True
+                stream_levels = False
                 speech, silence_ms, speech_ms = False, 0, 0
+                continue
+            if command == "levels":
+                # hands-free input window open: the ring is on screen, so stream
+                # levels; implies arm so a lost "arm" write cannot leave us deaf
+                if paused:
+                    capture = Capture(args.device, args.seconds)
+                    capture.open()
+                    paused = False
+                armed = True
+                stream_levels = True
+                speech, silence_ms, speech_ms = False, 0, 0
+                continue
+            if command == "quiet":
+                stream_levels = False           # window closed: stop LEVEL= updates
                 continue
             if command == "idle":
                 armed = False
+                stream_levels = False
                 speech, silence_ms, speech_ms = False, 0, 0
                 continue
 
@@ -309,8 +329,8 @@ def main() -> int:
             # speech is followed by a real pause, never mid-word
             time.sleep(0.05)
             level = capture.last_peak
-            if armed and time.monotonic() >= next_level:
-                say(f"LEVEL={level}")           # fills the ring while listening
+            if armed and stream_levels and time.monotonic() >= next_level:
+                say(f"LEVEL={level}")           # fills the ring while the window is open
                 next_level = time.monotonic() + 0.06
             if level >= args.threshold:
                 speech, silence_ms = True, 0

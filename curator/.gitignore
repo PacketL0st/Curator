@@ -6,7 +6,10 @@ backups/
 snapshots/
 __pycache__/
 
-# Personal inputs (see .gitignore at the repo root for why)
+# Personal inputs - kept on this PC, never published
+# (only example-plan.json is the public example recipe)
 edits/*
 !edits/example-plan.json
+# personal launcher (hardcodes local paths + Toastify)
 toastify-watch.ps1
+# curator/branding/ (the app icon) is included on purpose - see README

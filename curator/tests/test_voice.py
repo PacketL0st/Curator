@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import wave
@@ -184,6 +185,67 @@ class QuotaLockTests(unittest.TestCase):
         self.assertEqual(sc._wait_text(26832), "7 h 27 min")
 
 
+class TokenLockTests(unittest.TestCase):
+    """Threads hitting an expired token at once must refresh it exactly once."""
+
+    def test_only_one_refresh_happens_for_concurrent_callers(self):
+        session = sc.Session({"client_id": "x"},
+                             {"access_token": "old", "refresh_token": "r",
+                              "expires_at": time.time() - 60})
+        calls: list = []
+
+        def fake_token_request(payload):
+            calls.append(payload)
+            time.sleep(0.05)               # a second thread would race in here
+            return {"access_token": "new", "expires_in": 3600}
+
+        old_request, old_save = sc._token_request, sc.save_token
+        sc._token_request = fake_token_request
+        sc.save_token = lambda token: None      # never touch the real token file
+        try:
+            got: list = []
+            threads = [threading.Thread(target=lambda: got.append(session.access_token()))
+                       for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(5)
+        finally:
+            sc._token_request, sc.save_token = old_request, old_save
+        self.assertEqual(got, ["new"] * 4)
+        self.assertEqual(len(calls), 1, "the token must be refreshed once, not once per thread")
+
+
+class WhisperLoadTests(unittest.TestCase):
+    """Preload and the first clip share one model load - never two copies."""
+
+    def test_preload_and_first_use_load_the_model_once(self):
+        made: list = []
+
+        class FakeModel:
+            def __init__(self, name, device=None, compute_type=None):
+                time.sleep(0.1)             # slow load so both callers overlap
+                made.append(name)
+
+        old_module = sys.modules.get("faster_whisper")
+        old_whisper = dict(sc._WHISPER)
+        sys.modules["faster_whisper"] = types.SimpleNamespace(WhisperModel=FakeModel)
+        sc._WHISPER.update({"model": None, "name": None})
+        try:
+            sc.preload_local_stt({"local_stt": {"enabled": True, "model": "tiny.en"}})
+            model = sc._load_whisper("tiny.en")    # arrives while the preload is running
+            again = sc._load_whisper("tiny.en")
+            self.assertIs(model, again)
+            self.assertEqual(made, ["tiny.en"], "the model must be loaded exactly once")
+            self.assertIs(sc._WHISPER["model"], model)
+        finally:
+            if old_module is None:
+                sys.modules.pop("faster_whisper", None)
+            else:
+                sys.modules["faster_whisper"] = old_module
+            sc._WHISPER.update(old_whisper)
+
+
 class ListenerArmTests(unittest.TestCase):
     """`arm` / `idle` control commands: the hands-free window the GUI opens."""
 
@@ -207,7 +269,7 @@ class ListenerArmTests(unittest.TestCase):
         def snapshot(self):
             return b""
 
-    def test_arm_opens_the_hands_free_window_and_idle_closes_it(self):
+    def test_hands_free_controls_arm_levels_quiet_and_idle(self):
         with tempfile.TemporaryDirectory() as tmp:
             control = Path(tmp) / "voice.control"
             out = io.StringIO()
@@ -232,17 +294,30 @@ class ListenerArmTests(unittest.TestCase):
                 fake.last_peak = 2000                 # loud: speech in progress
                 time.sleep(0.25)
                 self.assertNotIn("WAV=", out.getvalue(), "fired hands-free while not armed")
-                control.write_text("arm", encoding="utf-8")
+                self.assertNotIn("LEVEL=", out.getvalue(), "streamed levels while not armed")
+                control.write_text("arm", encoding="utf-8")   # standby: armed, ring off screen
+                fake.last_peak = 0
+                time.sleep(0.3)
+                self.assertNotIn("LEVEL=", out.getvalue(),
+                                 "standby must not stream levels (the ring is not drawn)")
+                control.write_text("levels", encoding="utf-8")  # hands-free window open
                 deadline = time.time() + 3
                 while time.time() < deadline and "LEVEL=" not in out.getvalue():
                     time.sleep(0.02)
-                self.assertIn("LEVEL=", out.getvalue(), "armed: no live level stream")
-                time.sleep(0.1)                       # a beat of speech above threshold
+                self.assertIn("LEVEL=", out.getvalue(), "levels: no live level stream")
+                fake.last_peak = 2000                 # a beat of speech above threshold
+                time.sleep(0.15)
                 fake.last_peak = 0                    # then silence: the phrase ends
                 deadline = time.time() + 3
                 while time.time() < deadline and "WAV=" not in out.getvalue():
                     time.sleep(0.02)
                 self.assertIn("WAV=", out.getvalue(), "the armed window never heard speech")
+                control.write_text("quiet", encoding="utf-8")   # window closed again
+                time.sleep(0.1)
+                quiet_levels = out.getvalue().count("LEVEL=")
+                time.sleep(0.4)
+                self.assertEqual(out.getvalue().count("LEVEL="), quiet_levels,
+                                 "quiet must stop the LEVEL= stream")
                 control.write_text("idle", encoding="utf-8")
                 time.sleep(0.7)                       # let the post-fire cooldown pass
                 before = out.getvalue().count("WAV=")
