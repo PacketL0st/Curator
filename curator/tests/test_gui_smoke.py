@@ -171,7 +171,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertFalse(self.app._log_expanded)
         self.assertEqual(gui.window_rect(self.root), compact)
         self.assertEqual(len(self.app.log.get("1.0", "end-1c").splitlines()), 150)
-        self.assertEqual(self.app.log_btn.cget("bg"), gui.PANEL2)
+        self.assertEqual(self.app.log_btn.cget("bg"), gui.button_face())
         time.sleep(0.1)                   # the 30 ms pin-to-newest callback lands
         self.root.update()
         self.assertGreaterEqual(self.app.log.yview()[1], 0.999)
@@ -283,15 +283,15 @@ class WindowSmokeTests(unittest.TestCase):
         restarts: list[bool] = []
         self.app.restart_listener = lambda: restarts.append(self.app._wake)
         self.assertFalse(self.app._wake)              # off by default in tests
-        self.assertEqual(self.app.mic_btn.cget("bg"), gui.PANEL2)   # quiet
+        self.assertEqual(self.app.mic_btn.cget("bg"), gui.button_face())   # quiet
         self.app.toggle_mic()
         self.assertTrue(self.app._wake)
         lit = self.app.mic_btn.cget("bg")
-        self.assertNotEqual(lit, gui.PANEL2)          # visibly lit while listening
+        self.assertNotEqual(lit, gui.button_face())   # visibly lit while listening
         self.assertEqual(self.app.mic_btn.cget("fg"), gui.ACCENT2)
         self.app.toggle_mic()
         self.assertFalse(self.app._wake)
-        self.assertEqual(self.app.mic_btn.cget("bg"), gui.PANEL2)
+        self.assertEqual(self.app.mic_btn.cget("bg"), gui.button_face())
         self.assertEqual(self.app.mic_btn.cget("fg"), gui.WARN)
         self.assertEqual(restarts, [True, False])
 

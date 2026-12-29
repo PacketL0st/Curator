@@ -229,19 +229,41 @@ def pressed_shade(colour: str) -> str:
     return blend(BG, colour, 0.62)
 
 
-def pressable(button) -> "tk.Button":
-    """Make a flat button look depressed while the mouse is held down on it.
+def button_face() -> str:
+    """Resting fill of a clickable button: PANEL2 lifted a touch towards the accent.
 
-    Only the fill changes: Tk draws a light border for relief="sunken" on a
-    dark theme, which flashed white, so the edges are removed and the colour does
-    the work. activebackground is pinned too, or Tk's own press state fights it.
+    Just enough for a button to read as its own surface on the card, without
+    becoming a bright block against the dark template.
     """
-    # the resting colour lives on the widget so a toggle button (Wake) can change
-    # it without the press handler snapping back to the old one
+    return blend(ACCENT, PANEL2, 0.08)
+
+
+def button_edge(hot: bool = False) -> str:
+    """1 px outline around a clickable button; one step brighter while hovered."""
+    return blend(ACCENT, PANEL2, 0.55 if hot else 0.34)
+
+
+def pressable(button) -> "tk.Button":
+    """Give a button its pressed + hover feedback.
+
+    Tk's own sunken border flashes light on a dark theme, and its highlight ring
+    does not draw on Button at all on Windows (measured), so the outline is the
+    1 px frame that flat_button() / chip_button() wrap around the widget: hovering
+    brightens that frame, holding the mouse down darkens the fill.
+    activebackground is pinned too, or Tk's own press state fights it. The resting
+    fill lives on the widget so a toggle button (Mic, Log) can change it without
+    the press handler snapping back to the old one.
+    """
     button._resting_bg = button.cget("bg")          # noqa: SLF001 - widget state
     held = pressed_shade(button._resting_bg)
     button.configure(bd=0, highlightthickness=0, activebackground=held,
-                     activeforeground=button.cget("fg"), relief="flat")
+                     activeforeground=button.cget("fg"), relief="flat",
+                     cursor="hand2")
+
+    def edge(hot: bool) -> None:
+        frame = getattr(button, "_edge_frame", None)
+        if frame is not None and frame.winfo_exists():
+            frame.configure(bg=button_edge(hot))
 
     def down(_event=None) -> None:
         button.configure(bg=pressed_shade(button._resting_bg))
@@ -252,7 +274,51 @@ def pressable(button) -> "tk.Button":
     button.bind("<ButtonPress-1>", down)
     button.bind("<ButtonRelease-1>", up)
     button.bind("<Leave>", up)          # released off the widget: un-depress
+    button.bind("<Enter>", lambda _e: edge(True), add="+")
+    button.bind("<Leave>", lambda _e: edge(False), add="+")
     return button
+
+
+def flat_button(master, text: str, *, command=None, fg: "str | None" = None,
+                width: int = 5, padx=0) -> tk.Button:
+    """A defined, pressable button: 1 px edge frame + theme-matched face.
+
+    The frame is packed (side left) where the button goes and the Button inside
+    it is returned, so callers keep configuring it exactly as before.
+    """
+    frame = tk.Frame(master, bg=button_edge(), bd=0, highlightthickness=0)
+    frame.pack(side="left", padx=padx)
+    button = tk.Button(frame, text=text, bg=button_face(), fg=fg or FG, width=width,
+                       relief="flat", bd=0, highlightthickness=0,
+                       font=("Segoe UI", 8), command=command)
+    button.pack(padx=1, pady=1)
+    button._edge_frame = frame            # noqa: SLF001 - pressable() recolours it
+    return pressable(button)
+
+
+def chip_button(master, text: str, *, fg: str, command, hot_fg: "str | None" = None,
+                font=("Segoe UI", 10), padx: int = 6, pady: int = 1, width: int = 0,
+                side: str = "right", pack_padx=0) -> tk.Label:
+    """Header control (minimise / close) drawn like the other buttons.
+
+    Same 1 px edge frame and face fill as flat_button(); the glyph keeps its
+    colour and brightens to hot_fg while hovered. Returns the Label.
+    """
+    frame = tk.Frame(master, bg=button_edge(), bd=0, highlightthickness=0)
+    frame.pack(side=side, padx=pack_padx)
+    label = tk.Label(frame, text=text, bg=button_face(), fg=fg, font=font,
+                     cursor="hand2", padx=padx, pady=pady, width=width)
+    label.pack(padx=1, pady=1)
+
+    def edge(hot: bool) -> None:
+        if frame.winfo_exists():
+            frame.configure(bg=button_edge(hot))
+            label.configure(fg=(hot_fg or fg) if hot else fg)
+
+    label.bind("<Button-1>", lambda _e: command())
+    label.bind("<Enter>", lambda _e: edge(True), add="+")
+    label.bind("<Leave>", lambda _e: edge(False), add="+")
+    return label
 
 
 class Tooltip:
@@ -307,8 +373,11 @@ class IconButton(tk.Canvas):
     WIDTH, HEIGHT = 26, 18
 
     def __init__(self, master, icon: str, command):
-        super().__init__(master, width=self.WIDTH, height=self.HEIGHT, bg=PANEL2,
-                         highlightthickness=0, bd=0, cursor="hand2")
+        # The 1 px highlight ring is the button's outline: Tk does draw it on a
+        # Canvas (it does not on Button), and it keeps the icon's bbox untouched.
+        super().__init__(master, width=self.WIDTH, height=self.HEIGHT, bg=button_face(),
+                         highlightthickness=1, highlightbackground=button_edge(),
+                         highlightcolor=button_edge(hot=True), bd=0, cursor="hand2")
         self.command = command
         self.icon = icon
         self.enabled = True          # False = Spotify says this action is blocked
@@ -317,6 +386,10 @@ class IconButton(tk.Canvas):
         self.bind("<ButtonPress-1>", self._down)
         self.bind("<ButtonRelease-1>", self._up)
         self.bind("<Leave>", self._leave)
+        self.bind("<Enter>", lambda _e: self.configure(highlightbackground=button_edge(True)),
+                  add="+")
+        self.bind("<Leave>", lambda _e: self.configure(highlightbackground=button_edge()),
+                  add="+")
 
     def set_icon(self, icon: str) -> None:
         """Swap the artwork (play <-> pause) without rebuilding the widget."""
@@ -332,7 +405,8 @@ class IconButton(tk.Canvas):
             self.draw()
 
     def draw(self) -> None:
-        self.configure(bg=pressed_shade(PANEL2) if self._pressed else PANEL2)
+        face = button_face()
+        self.configure(bg=pressed_shade(face) if self._pressed else face)
         self.delete("all")
         dy = 1 if self._pressed else 0      # the icon sinks a pixel while held
         cx, cy = self.WIDTH // 2, self.HEIGHT // 2
@@ -1004,21 +1078,13 @@ class CuratorApp:
         title_label.place(relx=0.5, rely=0.5, anchor="center")
         self.title_label = title_label
         # Borderless means no OS buttons, so the header carries them: close, then
-        # minimise, then the mic ring, then the status word.
-        def hover(widget, normal: str, hot: str) -> None:
-            widget.bind("<Enter>", lambda _e: widget.configure(fg=hot))
-            widget.bind("<Leave>", lambda _e: widget.configure(fg=normal))
-
-        close_btn = tk.Label(head, text="\u2715", bg=BG, fg=ERR, font=("Segoe UI", 10),
-                             cursor="hand2", padx=7)
-        close_btn.pack(side="right", padx=(0, 0))
-        close_btn.bind("<Button-1>", lambda _e: self.quit())
-        hover(close_btn, ERR, "#ff9fb0")
-        min_btn = tk.Label(head, text="\u2013", bg=BG, fg=MUTED, font=("Segoe UI", 12, "bold"),
-                           cursor="hand2", padx=7)
-        min_btn.pack(side="right")
-        min_btn.bind("<Button-1>", lambda _e: self.minimize())
-        hover(min_btn, MUTED, FG)
+        # minimise, then the mic ring, then the status word. Both use the same
+        # edge frame as the toolbar buttons, so every clickable control reads as
+        # one family.
+        chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.quit,
+                    width=2)
+        chip_button(head, "\u2013", fg=MUTED, hot_fg=FG, font=("Segoe UI", 10, "bold"),
+                    command=self.minimize, width=2)
         # mic indicator: red ring that fills as sound arrives; it stands in for the
         # word "listening".
         self.dot = tk.Canvas(head, width=RING, height=RING, bg=BG, highlightthickness=0)
@@ -1110,27 +1176,15 @@ class CuratorApp:
         # track keep every action reachable without a separate strip.
         tools = tk.Frame(card, bg=PANEL)
         tools.pack(fill="x", padx=7, pady=(3, 6))
-        self.mic_btn = pressable(tk.Button(tools, text="Mic", bg=PANEL2,
-                                           fg=OK if self._wake else WARN, relief="flat",
-                                           font=("Segoe UI", 8), width=4,
-                                           command=self.toggle_mic))
-        self.mic_btn.pack(side="left")
-        pressable(tk.Button(tools, text="Cmds", bg=PANEL2, fg=ACCENT2, relief="flat",
-                            font=("Segoe UI", 8), width=5,
-                            command=self.open_commands)).pack(side="left", padx=3)
-        self.theme_btn = pressable(tk.Button(tools, text="Theme", bg=PANEL2, fg=ACCENT,
-                                             relief="flat", font=("Segoe UI", 8), width=5,
-                                             command=self.open_editor))
-        self.theme_btn.pack(side="left")
-        pressable(tk.Button(tools, text="Setup", bg=PANEL2, fg=MUTED, relief="flat",
-                            font=("Segoe UI", 8), width=5,
-                            command=self.open_settings)).pack(side="left", padx=(3, 0))
+        self.mic_btn = flat_button(tools, "Mic", command=self.toggle_mic, width=4,
+                                   fg=OK if self._wake else WARN)
+        flat_button(tools, "Cmds", command=self.open_commands, fg=ACCENT2, padx=3)
+        self.theme_btn = flat_button(tools, "Theme", command=self.open_editor, fg=ACCENT)
+        flat_button(tools, "Setup", command=self.open_settings, fg=MUTED, padx=(3, 0))
         # Log: expands the merged list from FEED_LINES to up to FEED_EXPANDED rows.
         # The window grows to fit; click again to fold it back.
-        self.log_btn = pressable(tk.Button(tools, text="Log", bg=PANEL2, fg=ACCENT2,
-                                           relief="flat", font=("Segoe UI", 8), width=4,
-                                           command=self.toggle_log))
-        self.log_btn.pack(side="left", padx=(3, 0))
+        self.log_btn = flat_button(tools, "Log", command=self.toggle_log, fg=ACCENT2,
+                                   width=4, padx=(3, 0))
         Tooltip(self.log_btn, "Expand the log to up to 99 entries - click again to collapse")
         self._sync_log_btn()
         # No separate Wake button: Mic *is* the listening switch (the user asked
@@ -1308,7 +1362,7 @@ class CuratorApp:
         """Lit while the log is expanded, quiet when it is back to 5 rows."""
         if getattr(self, "log_btn", None) is None:
             return
-        resting = blend(ACCENT2, PANEL2, 0.25) if self._log_expanded else PANEL2
+        resting = blend(ACCENT2, PANEL2, 0.25) if self._log_expanded else button_face()
         self.log_btn._resting_bg = resting           # noqa: SLF001 - see pressable()
         self.log_btn.configure(bg=resting, fg=ACCENT2,
                                activebackground=pressed_shade(resting))
@@ -1404,10 +1458,7 @@ class CuratorApp:
         bullet.pack(side="left")
         caption = tk.Label(head, text=" Settings", bg=BG, fg=FG, font=("Segoe UI", 11, "bold"))
         caption.pack(side="left")
-        close = tk.Label(head, text="\u2715", bg=BG, fg=ERR, font=("Segoe UI", 10),
-                         padx=6, cursor="hand2")
-        close.pack(side="right")
-        close.bind("<Button-1>", lambda _e: win.destroy())
+        chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=win.destroy)
         attach_drag(win, head, caption, bullet)
 
         body = tk.Frame(win, bg=BG)
@@ -1566,15 +1617,10 @@ class CuratorApp:
 
         bar = tk.Frame(win, bg=BG)
         bar.pack(pady=(2, 6))
-        apply_btn = pressable(tk.Button(bar, text="Apply", width=7, relief="flat",
-                                        font=("Segoe UI", 8), command=apply))
-        apply_btn.pack(side="left", padx=3)
+        apply_btn = flat_button(bar, "Apply", command=apply, width=7, padx=3)
         Tooltip(apply_btn, "Save: writes config.json, re-arms the hold key and restarts "
                            "the listener so device/model changes take effect now.")
-        close_btn = pressable(tk.Button(bar, text="Close", width=7, relief="flat",
-                                        font=("Segoe UI", 8),
-                                        command=lambda: win.destroy()))
-        close_btn.pack(side="left", padx=3)
+        close_btn = flat_button(bar, "Close", command=lambda: win.destroy(), width=7, padx=3)
         Tooltip(close_btn, "Close without saving anything else.")
 
         win.update_idletasks()
@@ -1603,10 +1649,7 @@ class CuratorApp:
         title = tk.Label(head, text="\u25cf Commands", bg=BG, fg=FG,
                          font=("Segoe UI", 13, "bold"))
         title.pack(side="left")
-        close = tk.Label(head, text="\u2715", bg=BG, fg=ERR, cursor="hand2",
-                         font=("Segoe UI", 10), padx=6)
-        close.pack(side="right")
-        close.bind("<Button-1>", lambda _e: win.destroy())
+        chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=win.destroy)
         attach_drag(win, head, title)
         tk.Label(win, text="hold NUM ENTER, say one of these, release \u00b7 Esc closes",
                  bg=BG, fg=MUTED,
@@ -2061,7 +2104,7 @@ class CuratorApp:
         """Lit and accent-coloured while listening, quiet amber when it is off."""
         if getattr(self, "mic_btn", None) is None:
             return
-        resting = blend(ACCENT2, PANEL2, 0.25) if self._wake else PANEL2
+        resting = blend(ACCENT2, PANEL2, 0.25) if self._wake else button_face()
         self.mic_btn._resting_bg = resting           # noqa: SLF001 - see pressable()
         self.mic_btn.configure(bg=resting, fg=ACCENT2 if self._wake else WARN,
                                activebackground=pressed_shade(resting))
@@ -2385,7 +2428,8 @@ class CuratorApp:
             if chosen:
                 pending[key] = chosen
                 swatches[key].configure(bg=chosen, fg=readable_on(chosen), text=chosen,
-                                        activebackground=chosen)
+                                        activebackground=chosen,
+                                        activeforeground=readable_on(chosen))
 
         # Borderless header: the OS caption is gone, so it carries the close
         # button and doubles as the drag handle.
@@ -2396,10 +2440,7 @@ class CuratorApp:
         caption = tk.Label(head, text=" Appearance", bg=BG, fg=FG,
                            font=("Segoe UI", 11, "bold"))
         caption.pack(side="left")
-        close = tk.Label(head, text="\u2715", bg=BG, fg=ERR, cursor="hand2",
-                         font=("Segoe UI", 10), padx=6)
-        close.pack(side="right")
-        close.bind("<Button-1>", lambda _e: self.close_editor())
+        chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.close_editor)
         attach_drag(win, head, caption, bullet)
 
         # Palette as a compact 4-column grid instead of one row per colour.
@@ -2409,10 +2450,18 @@ class CuratorApp:
                 "accent", "accent2", "ok", "err", "warn", "dot")
         for index, key in enumerate(keys):
             value = str(pending.get(key, DEFAULTS[key]))
-            button = tk.Button(palette, text=key, bg=value, fg=readable_on(value), width=8,
-                               relief="flat", font=("Segoe UI", 8), cursor="hand2",
+            cell = tk.Frame(palette, bg=button_edge(), bd=0, highlightthickness=0)
+            cell.grid(row=index // 4, column=index % 4, padx=2, pady=2, sticky="ew")
+            button = tk.Button(cell, text=key, bg=value, fg=readable_on(value), width=8,
+                               relief="flat", bd=0, highlightthickness=0,
+                               activebackground=value, activeforeground=readable_on(value),
+                               font=("Segoe UI", 8), cursor="hand2",
                                command=lambda k=key: pick(k))
-            button.grid(row=index // 4, column=index % 4, padx=2, pady=2, sticky="ew")
+            button.pack(fill="x", padx=1, pady=1)
+            button.bind("<Enter>", lambda _e, c=cell: c.configure(bg=button_edge(True)),
+                        add="+")
+            button.bind("<Leave>", lambda _e, c=cell: c.configure(bg=button_edge()),
+                        add="+")
             swatches[key] = button
 
         nums = tk.Frame(win, bg=BG)
@@ -2451,9 +2500,7 @@ class CuratorApp:
         bar.pack(pady=(1, 3))
         for text, command in (("Apply", apply), ("Reset", self.reset_theme),
                               ("Close", self.close_editor)):
-            pressable(tk.Button(bar, text=text, width=7, relief="flat",
-                                font=("Segoe UI", 8),
-                                command=command)).pack(side="left", padx=3)
+            flat_button(bar, text, command=command, width=7, padx=3)
 
         hint = "visual only - Apply keeps this open"
         note_text, note_colour = ("applied \u2713 saved", OK) if flash else (hint, MUTED)
