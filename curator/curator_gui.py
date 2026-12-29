@@ -1588,13 +1588,14 @@ class CuratorApp:
         personal edit recipes are never touched, and nothing is deleted. The
         running window keeps using what it loaded; the new code runs next launch.
         """
+        token = str(self.session.config.get("github_token") or "")
         try:
-            newer = sc.check_for_update()
+            newer = sc.check_for_update(token=token)
             if not newer:
                 self.debug("auto-update: already on the newest version")
                 return
             self.debug(f"auto-update: version {newer} available - installing")
-            changed = sc.apply_update()
+            changed = sc.apply_update(token=token)
             self.events.put(("info", f"updated to {newer} - restart Curator to use it "
                                      f"({len(changed)} files)"))
         except Exception as exc:  # noqa: BLE001 - an update must never break launch

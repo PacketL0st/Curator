@@ -503,6 +503,39 @@ class UpdateTests(unittest.TestCase):
     def test_local_version_is_read_from_the_version_file(self):
         self.assertRegex(sc.app_version(), r"^\d+\.\d+")
 
+    def test_a_github_token_is_only_sent_when_configured(self):
+        self.assertNotIn("Authorization", sc._update_headers())
+        self.assertEqual(sc._update_headers("tok").get("Authorization"), "Bearer tok")
+
+    def test_certificate_failure_falls_back_to_curl_with_the_token_on_stdin(self):
+        import ssl as _ssl
+        seen = {}
+        old_open, old_run = sc.urllib.request.urlopen, sc.subprocess.run
+
+        def refuse(*_a, **_k):
+            raise sc.urllib.error.URLError(
+                _ssl.SSLCertVerificationError(1, "certificate verify failed: CERTIFICATE_VERIFY_FAILED"))
+
+        class _Done:
+            returncode = 0
+            stdout = b"PK-update-bytes"
+            stderr = b""
+
+        def fake_run(cmd, **kw):
+            seen["cmd"], seen["input"] = cmd, kw.get("input", b"")
+            return _Done()
+
+        sc.urllib.request.urlopen, sc.subprocess.run = refuse, fake_run
+        try:
+            data = sc._http_get("https://example.invalid/VERSION",
+                                {"User-Agent": "curator-updater/1.0", "Authorization": "Bearer tok"}, 5)
+        finally:
+            sc.urllib.request.urlopen, sc.subprocess.run = old_open, old_run
+        self.assertEqual(data, b"PK-update-bytes")
+        self.assertEqual(seen["cmd"][0], "curl.exe")
+        self.assertIn(b"Authorization: Bearer tok", seen["input"])
+        self.assertNotIn("tok", " ".join(seen["cmd"]), "the token never goes on the command line")
+
     def test_protected_user_files_are_never_updated(self):
         for rel in ("curator/config.json", "curator/.curator_token.json",
                     "curator/appearance.json", "curator/snapshots/plays.jsonl",

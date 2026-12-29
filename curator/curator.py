@@ -36,6 +36,7 @@ import json
 import os
 import re
 import secrets
+import ssl
 import subprocess
 import sys
 import threading
@@ -3036,29 +3037,80 @@ def is_newer_version(remote: str, local: str) -> bool:
     return remote_parts > (_version_tuple(local) or (0,))
 
 
+def _update_headers(token: str = "") -> dict:
+    """Request headers; `token` (config.json `github_token`) is only needed while
+    the repo is private - a public repo needs no token at all."""
+    headers = {"User-Agent": "curator-updater/1.0"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _curl_get(url: str, headers: dict, timeout: float) -> bytes:
+    """The curl.exe fallback: Windows' own TLS stack and certificate store.
+
+    Headers (the token) go in through stdin, never the command line.
+    """
+    agent = headers.get("User-Agent", "curator-updater/1.0")
+    config = [f'url = "{url}"', "silent", "show-error", "location",
+              f"max-time = {int(timeout) + 20}", f"max-filesize = {UPDATE_MAX_BYTES}",
+              f'user-agent = "{agent}"']
+    for key, value in headers.items():
+        if key.lower() != "user-agent":
+            config.append(f'header = "{key}: {value}"')
+    try:
+        result = subprocess.run(["curl.exe", "-K", "-"],
+                                input=("\n".join(config) + "\n").encode("utf-8"),
+                                capture_output=True, timeout=timeout + 25)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PlanError(f"no TLS trust for GitHub and curl.exe is unavailable: {exc}") from exc
+    if result.returncode != 0 or not result.stdout:
+        lines = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise PlanError("update download failed: " + (lines[-1] if lines else f"curl exit {result.returncode}"))
+    return result.stdout
+
+
+def _http_get(url: str, headers: dict, timeout: float) -> bytes:
+    """GET `url` -> bytes.
+
+    Python's TLS first; if its certificate store rejects a certificate that
+    Windows trusts (seen on GitHub's api/codeload hosts when Python's bundled CA
+    list lags), retry once through Windows' own curl.exe.
+    """
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read(UPDATE_MAX_BYTES + 1)
+    except urllib.error.HTTPError:
+        raise                      # a real HTTP answer (404, 403), not a TLS problem
+    except (ssl.SSLError, urllib.error.URLError) as exc:
+        if "CERTIFICATE_VERIFY_FAILED" not in str(exc):
+            raise
+    return _curl_get(url, headers, timeout)
+
+
 def fetch_latest_version(repo: str = UPDATE_REPO, branch: str = UPDATE_BRANCH,
-                         timeout: float = UPDATE_TIMEOUT) -> str:
+                         timeout: float = UPDATE_TIMEOUT, token: str = "") -> str:
     """The VERSION file at the top of the update branch (raw.githubusercontent.com)."""
     url = f"https://raw.githubusercontent.com/{repo}/{branch}/VERSION"
-    request = urllib.request.Request(url, headers={"User-Agent": "curator-updater/1.0"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read(64).decode("utf-8", "replace").strip()
+    return _http_get(url, _update_headers(token), timeout)[:64].decode("utf-8", "replace").strip()
 
 
 def check_for_update(repo: str = UPDATE_REPO, branch: str = UPDATE_BRANCH,
-                     timeout: float = UPDATE_TIMEOUT) -> Optional[str]:
+                     timeout: float = UPDATE_TIMEOUT, token: str = "") -> Optional[str]:
     """The remote version when it is newer than this build, else None."""
-    remote = fetch_latest_version(repo, branch, timeout)
+    remote = fetch_latest_version(repo, branch, timeout, token)
     return remote if is_newer_version(remote, app_version()) else None
 
 
 def download_update(repo: str = UPDATE_REPO, branch: str = UPDATE_BRANCH,
-                    timeout: float = UPDATE_TIMEOUT) -> bytes:
+                    timeout: float = UPDATE_TIMEOUT, token: str = "") -> bytes:
     """The newest code: GitHub's zip archive of the branch."""
-    url = f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}"
-    request = urllib.request.Request(url, headers={"User-Agent": "curator-updater/1.0"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        data = response.read(UPDATE_MAX_BYTES + 1)
+    if token:      # the API zipball endpoint is the one that accepts private auth
+        url = f"https://api.github.com/repos/{repo}/zipball/{branch}"
+    else:
+        url = f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}"
+    data = _http_get(url, _update_headers(token), timeout)
     if len(data) > UPDATE_MAX_BYTES:
         raise PlanError("the update archive is unexpectedly large - not installing it")
     return data
@@ -3135,9 +3187,10 @@ def apply_update_zip(data: bytes, root: Optional[Path] = None) -> list:
 
 
 def apply_update(repo: str = UPDATE_REPO, branch: str = UPDATE_BRANCH,
-                 timeout: float = UPDATE_TIMEOUT, root: Optional[Path] = None) -> list:
+                 timeout: float = UPDATE_TIMEOUT, root: Optional[Path] = None,
+                 token: str = "") -> list:
     """Download the newest code and install it; user data, settings and theme stay."""
-    return apply_update_zip(download_update(repo, branch, timeout), root=root)
+    return apply_update_zip(download_update(repo, branch, timeout, token), root=root)
 
 
 def cmd_update(args: argparse.Namespace, session: Optional[Session] = None) -> int:
@@ -3145,9 +3198,15 @@ def cmd_update(args: argparse.Namespace, session: Optional[Session] = None) -> i
     local = app_version()
     say_title("update", f"installed {local}")
     try:
-        remote = fetch_latest_version()
+        token = str(load_config().get("github_token") or "")
+    except Exception:  # noqa: BLE001 - a missing config only means: no token
+        token = ""
+    try:
+        remote = fetch_latest_version(token=token)
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         print(f"  {err('✗')} could not check GitHub: {exc}")
+        if not token and getattr(exc, "code", None) == 404:
+            print(f"  {muted('if the repo is still private, add your token as github_token in config.json')}")
         print(f"  {muted('check the connection and try again')}")
         return 1
     if not is_newer_version(remote, local):
@@ -3159,7 +3218,7 @@ def cmd_update(args: argparse.Namespace, session: Optional[Session] = None) -> i
         print(f"  {muted('run: py -3 curator.py update   to install it')}")
         return 0
     try:
-        changed = apply_update()
+        changed = apply_update(token=token)
     except PlanError as exc:
         print(f"  {err('✗')} {exc}")
         return 1
