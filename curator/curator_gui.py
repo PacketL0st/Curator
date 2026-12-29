@@ -374,22 +374,25 @@ def ring_photo(size: int, pct: float, colour: str, track: str, active: bool):
 
     scale = 4
     big = size * scale
+    unit = size / 32.0                    # strokes were drawn for the old 32 px ring
     img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    pad = 3 * scale
+    pad = max(2, round(3 * unit * scale))
+    line = max(1, round(2 * unit * scale))
     box = (pad, pad, big - pad, big - pad)
-    draw.ellipse(box, outline=track, width=2 * scale)
+    draw.ellipse(box, outline=track, width=line)
     if active:
         if pct > 0.01:
-            draw.arc(box, start=-90, end=-90 + 360 * pct, fill=colour, width=3 * scale)
+            draw.arc(box, start=-90, end=-90 + 360 * pct, fill=colour,
+                     width=max(1, round(3 * unit * scale)))
         if pct > 0.55:                        # solid centre once it is properly loud
-            radius = int((1.5 + 4.5 * pct) * scale)
+            radius = int((1.5 + 4.5 * pct) * unit * scale)
             mid = big // 2
             draw.ellipse((mid - radius, mid - radius, mid + radius, mid + radius), fill=colour)
     else:
         # ring present, recording not: the mute slash
         draw.line((pad * 1.7, big - pad * 1.7, big - pad * 1.7, pad * 1.7),
-                  fill=track, width=2 * scale)
+                  fill=track, width=line)
     return ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
 
 
@@ -465,6 +468,7 @@ def readable_on(colour: str) -> str:
 
 HEADER_FONT = "Bahnschrift SemiLight"      # geometric, a touch heavier (option B)
 HEADER_SIZE = 11                            # was 13 pt bold
+RING = 20                                   # mic ring diameter: 32 made the header 12 px taller
 
 
 def pick_family(preferred: str, fallback: str = "Segoe UI") -> str:
@@ -907,7 +911,7 @@ class CuratorApp:
     # ---------------------------------------------------------------- layout
     def _build(self) -> None:
         head = tk.Frame(self.root, bg=BG)
-        head.pack(fill="x", padx=(14, 6), pady=(9, 5))     # tight right edge: ring sits in the corner
+        head.pack(fill="x", padx=(14, 6), pady=(5, 3))     # tight right edge: ring sits in the corner
         # Centred on the header rather than packed left: place() ignores the
         # widgets queued on the right, so the title sits on the window's midline.
         title_label = tk.Label(head, text="Curator", bg=BG, fg=FG,
@@ -932,8 +936,8 @@ class CuratorApp:
         hover(min_btn, MUTED, FG)
         # mic indicator: red ring that fills as sound arrives; it stands in for the
         # word "listening".
-        self.dot = tk.Canvas(head, width=32, height=32, bg=BG, highlightthickness=0)
-        self.dot.pack(side="right", padx=(8, 3))
+        self.dot = tk.Canvas(head, width=RING, height=RING, bg=BG, highlightthickness=0)
+        self.dot.pack(side="right", padx=(6, 3))
         self.status = tk.Label(head, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9))
         self.status.pack(side="right", padx=(0, 5))
         for widget in (head, title_label):
@@ -1146,14 +1150,14 @@ class CuratorApp:
         self._dot_key = key
         try:
             track = blend(MUTED, BG, 0.55)     # visible, but quiet next to a red arc
-            self._dot_img = ring_photo(32, pct, DOT, track, self.listening)
+            self._dot_img = ring_photo(RING, pct, DOT, track, self.listening)
         except Exception:  # noqa: BLE001 - no PIL: plain canvas fallback
             self.dot.delete("all")
-            self.dot.create_oval(4, 4, 28, 28, width=2,
+            self.dot.create_oval(2, 2, RING - 2, RING - 2, width=2,
                                  outline=DOT if self.listening else MUTED)
             return
         self.dot.delete("all")
-        self.dot.create_image(16, 16, image=self._dot_img)
+        self.dot.create_image(RING // 2, RING // 2, image=self._dot_img)
 
     def write(self, text: str, tag: str) -> None:
         """Append one feedback row to the merged list."""
