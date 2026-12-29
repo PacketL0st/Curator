@@ -108,10 +108,11 @@ The track card: the cover is squared to span from the top of the title down to t
 
 **The two titles never touch.** Both are measured in pixels and cut with a trailing `...` so that at least **5 characters** of empty space stay between the now-playing name and the up-next block (the up-next block itself may take at most 45% of the card, and its own name/artist are cut the same way). This is recalculated whenever a title changes or the window is restyled, so it also holds at the minimum 420 px width. There is no fixed character limit — a short pair keeps its full text.
 
-The box under the track card is one merged list: **commands and their results together**, newest at the bottom (`›` = your command, indented line = what happened). It shows **5 rows at a time but keeps the whole session** (500 rows) so you can read back:
+The box under the track card is one merged list: **commands and their results together**, newest at the bottom (`›` = your command, indented line = what happened). It shows **5 rows at a time** and keeps the whole session (500 rows) so you can read back. **Log** expands the list to the newest **99 entries**: the window grows to fit them, clamped to the monitor's work area, so on a 1080p screen about 60 show at once and you scroll for the rest. Click **Log** again to fold back to 5 rows in the same spot; the button lights up while expanded, and the expanded state survives a Theme Apply.
 
 | Input | Does |
 | --- | --- |
+| **Log** button | expands the log to the newest **99 entries** (window grows, clamped to the monitor; lit while open); click again to collapse to 5 rows where it started |
 | **Mouse wheel** over the log | scrolls it, 2 lines per notch |
 | **↑ / ↓** | recalls the previous/next command into the input box **and** walks the log with it, one line per press |
 | typing a command | jumps the log back to the newest row |

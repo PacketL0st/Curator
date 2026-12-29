@@ -19,7 +19,8 @@ API keys for the voice part.
 - **History & stats**: `what did i play`, skip tracking, `playstats`, an
   all-time "wrapped" top-N of your library.
 - **UI**: borderless dark window, live theme editor, settings panel, push-to-talk
-  that bypasses the need to focus the window (optional).
+  that bypasses the need to focus the window (optional), and a **Log** button that
+  expands the command log from 5 rows to up to 99 entries.
 
 ## Requirements
 

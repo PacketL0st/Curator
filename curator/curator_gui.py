@@ -183,6 +183,7 @@ SHELL_PROCESSES = {"explorer.exe", "python.exe", "pythonw.exe", "cmd.exe", "powe
 
 MIC_RETRIES = 6        # auto-recovery attempts before the ring asks for a click
 FEED_LINES = 5         # rows visible in the merged activity list
+FEED_EXPANDED = 99     # rows shown after pressing the Log button
 FEED_HISTORY = 500     # rows kept, so the log can be scrolled back through
 NEXT_ART = 26          # cover size of the "up next" preview on the right of the card
 BAR_H = 20             # bar row: the playhead's time sits above the track inside it
@@ -812,6 +813,72 @@ def place(window: tk.Misc, geometry: str, bias: float = 0.5):
     return x, y, width, height
 
 
+def window_rect(win: tk.Misc) -> "tuple[int, int, int, int]":
+    """Real on-screen (x, y, width, height) of a Tk window.
+
+    Header drags go straight through Win32, so Tk's own idea of where the window
+    sits can lag; the log expansion sizes and places itself from what Windows
+    reports, and falls back to Tk when Win32 is not available.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+        hwnd = user32.GetParent(int(win.winfo_id())) or int(win.winfo_id())
+        rect = wintypes.RECT()
+        if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+    except Exception:  # noqa: BLE001 - no Win32: fall back to Tk's view
+        pass
+    return win.winfo_rootx(), win.winfo_rooty(), win.winfo_width(), win.winfo_height()
+
+
+def work_area(win: tk.Misc) -> "tuple[int, int, int, int]":
+    """Usable desktop rectangle (left, top, right, bottom) on win's monitor."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.MonitorFromWindow.restype = ctypes.c_void_p
+        user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD),
+                        ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD)]
+
+        hwnd = user32.GetParent(int(win.winfo_id())) or int(win.winfo_id())
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        monitor = user32.MonitorFromWindow(hwnd, 2)       # MONITOR_DEFAULTTONEAREST
+        if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom
+    except Exception:  # noqa: BLE001 - fall back to place()'s own rule
+        pass
+    return 0, 0, win.winfo_screenwidth(), win.winfo_screenheight() - 70
+
+
+def set_window_rect(win: tk.Misc, x: int, y: int, width: int, height: int) -> None:
+    """Put a borderless window on an exact rectangle (same Win32 fix-up as place())."""
+    win.geometry(f"{width}x{height}+{x}+{y}")
+    if not BORDERLESS:
+        return
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetParent(int(win.winfo_id())) or int(win.winfo_id())
+        win.update_idletasks()
+        user32.SetWindowPos(hwnd, 0, x, y, width, height, 0x0004)   # NOZORDER
+    except Exception:  # noqa: BLE001 - not mapped yet, or no Win32
+        pass
+
+
 NOISE_MARKERS = (
     "exception", "error", "categoryinfo", "fullyqualifiederrorid", "at line:",
     "param(", "powershell", "copyright (c)", "cannot ", "does not exist",
@@ -867,6 +934,8 @@ class CuratorApp:
         self.art_source = None       # url of the cover currently on screen
         self.art_img = None
         self.editor = None           # the Appearance Toplevel, if open
+        self._log_expanded = False   # Log button: merged list shows FEED_EXPANDED rows
+        self._collapsed_rect = None  # window rectangle the expanded log was grown from
         self.commands_win = None     # the Commands reference Toplevel, if open
         self.settings_win = None     # the Settings Toplevel, if open
         self._editor_flash = False
@@ -1055,6 +1124,14 @@ class CuratorApp:
         pressable(tk.Button(tools, text="Setup", bg=PANEL2, fg=MUTED, relief="flat",
                             font=("Segoe UI", 8), width=5,
                             command=self.open_settings)).pack(side="left", padx=(3, 0))
+        # Log: expands the merged list from FEED_LINES to up to FEED_EXPANDED rows.
+        # The window grows to fit; click again to fold it back.
+        self.log_btn = pressable(tk.Button(tools, text="Log", bg=PANEL2, fg=ACCENT2,
+                                           relief="flat", font=("Segoe UI", 8), width=4,
+                                           command=self.toggle_log))
+        self.log_btn.pack(side="left", padx=(3, 0))
+        Tooltip(self.log_btn, "Expand the log to up to 99 entries - click again to collapse")
+        self._sync_log_btn()
         # No separate Wake button: Mic *is* the listening switch (the user asked
         # for one control, not two that do the same thing).
         # Transport at the far right of the same row: back, play/pause, next.
@@ -1099,6 +1176,7 @@ class CuratorApp:
                            selectbackground=PANEL, selectforeground=FG,
                            exportselection=False, takefocus=0, cursor="arrow")
         self.log.pack(fill="both", expand=True, padx=14, pady=(0, 5))
+        self._log_font = tkfont.Font(font=self.log.cget("font"))   # row height for Log expand
         self.log.tag_configure("heard", foreground=MUTED)
         self.log.tag_configure("cmd", foreground=ACCENT)
         self.log.tag_configure("muted", foreground=MUTED)
@@ -1193,17 +1271,22 @@ class CuratorApp:
         self._render_feed()
 
     def _render_feed(self) -> None:
-        """Redraw the merged box without moving a view the user scrolled back."""
+        """Redraw the merged box without moving a view the user scrolled back.
+
+        Collapsed it holds the whole session (FEED_HISTORY rows) for scrolling;
+        expanded it holds only the newest FEED_EXPANDED (99) rows.
+        """
         # follow the newest row only when the view already sits at the bottom:
         # reading older results must not be yanked forward by new feedback
         follow = self.log.yview()[1] >= 0.999
         top = self.log.yview()[0]
+        rows = self.feed[-FEED_EXPANDED:] if self._log_expanded else self.feed
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
-        if not self.feed:
+        if not rows:
             self.log.insert("end", "no commands yet \u2014 say or type one", "muted")
         else:
-            for index, (text, tag) in enumerate(self.feed):
+            for index, (text, tag) in enumerate(rows):
                 # no trailing newline: it made a 1-row box show a blank line
                 self.log.insert("end", ("\n" if index else "") + text, tag)
         if follow:
@@ -1211,6 +1294,87 @@ class CuratorApp:
         else:
             self.log.yview_moveto(top)     # stay where the user was reading
         self.log.configure(state="disabled")
+
+    # ---------------------------------------------------------- log expand
+    def toggle_log(self) -> None:
+        """The Log button: show up to 99 entries, or fold back to 5 rows."""
+        if self._log_expanded:
+            self._collapse_log()
+        else:
+            self._expand_log()
+
+    def _sync_log_btn(self) -> None:
+        """Lit while the log is expanded, quiet when it is back to 5 rows."""
+        if getattr(self, "log_btn", None) is None:
+            return
+        resting = blend(ACCENT2, PANEL2, 0.25) if self._log_expanded else PANEL2
+        self.log_btn._resting_bg = resting           # noqa: SLF001 - see pressable()
+        self.log_btn.configure(bg=resting, fg=ACCENT2,
+                               activebackground=pressed_shade(resting))
+
+    def _expand_log(self) -> None:
+        """Grow the window by the rows the log gains; remembers the compact rect."""
+        self._collapsed_rect = window_rect(self.root)
+        self._log_expanded = True
+        self._sync_log_btn()
+        self._render_feed()
+        self._grow_log()
+
+    def _grow_log(self) -> None:
+        """Resize the window to show the expanded log, clamped to the monitor.
+
+        Reads the *current* rectangle as the base, so it also works right after
+        a theme rebuild and from _go_borderless(), whose place() resets the
+        window to the compact size.
+        """
+        if not self._log_expanded or getattr(self, "log", None) is None:
+            return
+        x, y, width, height = window_rect(self.root)
+        self._collapsed_rect = (x, y, width, height)   # the compact size to fold back to
+        left, top, right, bottom = work_area(self.root)
+        extra = (FEED_EXPANDED - FEED_LINES) * self._log_font.metrics("linespace")
+        target = min(height + extra, max(height, bottom - top - 16))
+        # grow downwards from the header; slide up only when the bottom would
+        # pass the work area, so the input box never hides behind the taskbar
+        x = max(left + 8, min(x, right - 8 - width))
+        y = max(top + 8, min(y, bottom - 8 - target))
+        set_window_rect(self.root, x, y, width, target)
+        self._log_to_end()               # always land on the newest row
+
+    def _collapse_log(self) -> None:
+        """Back to the compact 5-row log, in the spot the window grew from."""
+        self._log_expanded = False
+        self._sync_log_btn()
+        self._render_feed()
+        base = self._collapsed_rect
+        self._collapsed_rect = None
+        if base:
+            x, y, base_w, base_h = base
+        else:
+            x, y, _w, _h = window_rect(self.root)
+            try:
+                base_w, base_h = (int(part) for part in WINDOW.lower().split("x", 1))
+            except ValueError:
+                base_w, base_h = self.root.winfo_width(), self.root.winfo_height()
+        base_w, base_h = max(base_w, MIN_W), max(base_h, MIN_H)
+        # the saved spot is normally where it came from; keep it on the monitor
+        left, top, right, bottom = work_area(self.root)
+        x = max(left + 8, min(x, right - 8 - base_w))
+        y = max(top + 8, min(y, bottom - 8 - base_h))
+        set_window_rect(self.root, x, y, base_w, base_h)
+        self._log_to_end()               # the newest row is the one to land on
+
+    def _log_to_end(self) -> None:
+        """Pin the log to the newest row once Tk has applied the new height.
+
+        Tk reshapes the Text widget a moment after the window resize, and that
+        reshape keeps the old top fraction - so scrolling before it would leave
+        the collapsed log showing the middle of the session instead of the end.
+        """
+        def pin() -> None:
+            if getattr(self, "log", None) is not None and self.log.winfo_exists():
+                self.log.yview_moveto(1.0)
+        self.root.after(30, pin)
 
     def _log_scroll(self, lines: int) -> None:
         """Scroll the activity log by `lines` (negative = older)."""
@@ -1404,7 +1568,8 @@ class CuratorApp:
         body = tk.Frame(win, bg=BG)
         body.pack(fill="both", expand=True, padx=16, pady=(0, 12))
         rows = [("keys", ["hold NUM ENTER to talk", "release to send",
-                          "Mic = microphone on/off"])] + list(sc.VOICE_HELP)
+                          "Mic = microphone on/off",
+                          "Log = expand the log to 99 rows"])] + list(sc.VOICE_HELP)
         for index, (group, examples) in enumerate(rows):
             card = tk.Frame(body, bg=PANEL if index % 2 == 0 else PANEL2)
             card.pack(fill="x", pady=2)
@@ -1688,6 +1853,8 @@ class CuratorApp:
             strip_frame(self.root)
             place(self.root, WINDOW)      # the frame's pixels went to the client area
             log_focus("window is borderless")
+            if self._log_expanded:
+                self._grow_log()          # place() dropped back to the compact size
         except Exception as exc:  # noqa: BLE001
             log_focus(f"borderless failed: {exc}")
 
@@ -2275,7 +2442,10 @@ class CuratorApp:
         self.settings_win = None
         self.root.configure(bg=BG)
         place(self.root, WINDOW)                  # stay centred after a resize
+        self._collapsed_rect = None               # the new place() starts compact
         self._build()
+        if self._log_expanded:                    # keep the Log button's state on restyle
+            self._grow_log()
         if self.art_source:                       # art_size changed: re-render the cover
             threading.Thread(target=self.load_art, args=(self.art_source,), daemon=True).start()
         self.set_status(*self._status_text)       # the merged feed survived the rebuild

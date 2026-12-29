@@ -88,7 +88,7 @@ class WindowSmokeTests(unittest.TestCase):
 
     def test_all_the_parts_exist(self):
         for name in ("track", "artist", "progress", "log", "entry", "mic_btn",
-                     "play_btn", "next_title", "next_artist", "status", "dot"):
+                     "log_btn", "play_btn", "next_title", "next_artist", "status", "dot"):
             self.assertTrue(hasattr(self.app, name), name)
         self.assertEqual(self.app.title_label.cget("text"), "Curator")
 
@@ -137,6 +137,44 @@ class WindowSmokeTests(unittest.TestCase):
         for index in range(20):
             self.app._feed_add(f"row {index}", "info")
         self.assertEqual(len(self.app.feed), 20)
+
+    def test_log_button_expands_to_the_newest_99_rows(self):
+        for index in range(150):
+            self.app._feed_add(f"row {index}", "info")
+        time.sleep(0.25)                  # let the borderless pass land first
+        self.root.update()
+        compact = gui.window_rect(self.root)
+        self.app.toggle_log()
+        self.root.update()
+        self.assertTrue(self.app._log_expanded)
+        rows = self.app.log.get("1.0", "end-1c").splitlines()
+        self.assertEqual(len(rows), gui.FEED_EXPANDED)
+        self.assertEqual((rows[0], rows[-1]), ("row 51", "row 149"))
+        expanded = gui.window_rect(self.root)
+        self.assertGreater(expanded[3], compact[3])
+        self.assertEqual(expanded[2], compact[2])
+        _left, _top, _right, bottom = gui.work_area(self.root)
+        self.assertLessEqual(expanded[1] + expanded[3], bottom)
+        self.assertEqual(self.app.log_btn.cget("bg"),
+                         gui.blend(gui.ACCENT2, gui.PANEL2, 0.25))
+
+    def test_log_button_collapses_back_to_the_compact_window(self):
+        for index in range(150):
+            self.app._feed_add(f"row {index}", "info")
+        time.sleep(0.25)
+        self.root.update()
+        compact = gui.window_rect(self.root)
+        self.app.toggle_log()
+        self.root.update()
+        self.app.toggle_log()
+        self.root.update()
+        self.assertFalse(self.app._log_expanded)
+        self.assertEqual(gui.window_rect(self.root), compact)
+        self.assertEqual(len(self.app.log.get("1.0", "end-1c").splitlines()), 150)
+        self.assertEqual(self.app.log_btn.cget("bg"), gui.PANEL2)
+        time.sleep(0.1)                   # the 30 ms pin-to-newest callback lands
+        self.root.update()
+        self.assertGreaterEqual(self.app.log.yview()[1], 0.999)
 
     def test_two_titles_never_touch(self):
         self.app.update_now({"title": "Worth It (from Cyberpunk: Edgerunners)",
