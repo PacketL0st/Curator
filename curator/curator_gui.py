@@ -780,13 +780,16 @@ def ring_photo(size: int, pct: float, colour: str, track: str, active: bool,
     return ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS), master=master)
 
 
-def close_other_instances(wait: float = 2.0) -> bool:
+def close_other_instances(wait: float = 6.0) -> bool:
     """Ask any other curator window to close, so only one ever runs.
 
     The old window is shut down with WM_CLOSE, which runs its own quit path
     (listener terminated, window destroyed) instead of killing the process.
-    Returns False when an older window refused to go away; the caller then exits
-    rather than leaving two windows on screen.
+    The request is re-posted every 1.2 s until the old window is gone: a window
+    that is still starting up can miss the first WM_CLOSE, and giving up after
+    a couple of seconds made the shortcut look dead (window flashes, then both
+    instances are gone). Returns False only when an older window really will
+    not close; the caller then exits rather than leaving two windows on screen.
     """
     try:
         import ctypes
@@ -826,10 +829,14 @@ def close_other_instances(wait: float = 2.0) -> bool:
         others = curator_windows()
         if not others:
             return True
-        for hwnd in others:
-            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
         deadline = time.monotonic() + wait
+        repost_at = 0.0
         while time.monotonic() < deadline:
+            now = time.monotonic()
+            if now >= repost_at:
+                for hwnd in curator_windows():
+                    user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                repost_at = now + 1.2
             if not curator_windows():
                 log_focus(f"closed {len(others)} earlier curator window(s)")
                 return True
@@ -5135,7 +5142,32 @@ class CuratorApp:
             pass
 
 
+def _log_startup_error() -> None:
+    """Write a launch traceback where a pythonw launch cannot lose it."""
+    try:
+        import traceback
+
+        path = Path(__file__).resolve().parent / "snapshots" / "startup-error.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} launch failed =====\n")
+            traceback.print_exc(file=handle)
+    except OSError:
+        pass
+
+
 def main() -> int:
+    """Entry point: anything that kills the launch is logged before it vanishes."""
+    try:
+        return _run()
+    except SystemExit:
+        raise
+    except BaseException:  # noqa: BLE001 - pythonw would swallow it silently
+        _log_startup_error()
+        raise
+
+
+def _run() -> int:
     sc.require_windows()                   # Windows 10+ only
     set_app_id()                           # before Tk: the taskbar button uses this
     if not close_other_instances():        # only one curator at a time
