@@ -1,0 +1,318 @@
+# Curator — command reference
+
+> New here? Read **[GUIDE.md](GUIDE.md)** first: one page covering the window, the
+> voice commands, maintenance and troubleshooting. This file is the deeper reference.
+
+Run everything from the `spotify_curator/` folder.
+Last updated: 2026-12-29
+
+> **To extend this note:** add a line under **Additions** at the bottom:
+> `- **2026-01-15** — `command args` — what it does`
+
+---
+
+## Playback
+
+| Command | Does |
+| --- | --- |
+| `py -3 spotify_curator.py player` | Current track, progress, device, volume, shuffle |
+| `py -3 spotify_curator.py play` / `pause` | Resume / pause |
+| `py -3 spotify_curator.py next` / `prev` | Skip forward / back |
+| `py -3 spotify_curator.py like` / `like --remove` | Like / unlike the playing track |
+| `py -3 spotify_curator.py volume --set 40` / `--down` | Set level, or nudge ±10 |
+| `py -3 spotify_curator.py shuffle on` / `off` | Toggle shuffle |
+| `py -3 spotify_curator.py song "QUERY"` | Search a track and play it |
+| `py -3 spotify_curator.py launch` | Full start: Spotify → placement → Toastify → voice (the shortcut runs this) |
+| `py -3 spotify_curator.py window` | Restore + maximise Spotify on the second display |
+| `py -3 spotify_curator.py mic` | Name the default input device and test whether audio reaches the recogniser |
+
+## Voice
+
+```
+py -3 spotify_curator.py voice
+```
+
+**Phrases:** play · resume · pause · stop · next · skip · previous · back · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
+
+**`system command`** (the catchphrase) and the **Commands** button open the same reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it.
+
+`queue playlist` / `queue artist` add the first **20** tracks one at a time, because Spotify's queue endpoint accepts single tracks only.
+
+- `stop listening` pauses the mic but keeps the window open (Enter resumes).
+- `close` / `shut down` / `exit` ends the program **and closes the window**.
+- `play <playlist>` works for any of your ~40 playlists by name; the listener reloads those names at startup.
+
+- Offline Windows speech engine. Microphone is open **only** while this runs.
+- `voice --typed` runs the same matching from the keyboard.
+
+## Shortcut (taskbar / Start Menu)
+
+**Curator** opens in this order: **Spotify → Toastify → voice commands**.
+Spotify is restored from minimized and **maximized** to fill the **second display** (`spotify_curator.py window`). Waits for Spotify and Toastify are capped at **5 s** each. The placement runs twice in voice mode, because Spotify can re-apply its own window state just after launch.
+
+The shortcut runs `python.exe spotify_curator.py launch` directly — no PowerShell host, one process for the whole sequence.
+
+Measured: **warm start 2.0 s**, **cold start 4.5 s** (Spotify's own startup dominates), placement **1.0 s**, module import **0.29 s**, process check **17 ms**. Was 7.9 s before, and 12.9 s before that.
+
+`launch-curator.ps1` and `spotify-window.ps1` are now unused (kept on disk).
+
+On open it asks how you want it:
+
+| Key | Result |
+| --- | --- |
+| **SPACE** | opens **with** the microphone open (hold numpad Enter to talk) |
+| **ESC** | opens **without** voice (Spotify + Toastify only, then the window **closes itself**) |
+
+Already-running apps are skipped, never restarted. Set `CURATOR_MODE=voice` or `silent` to bypass the prompt. The window closes by itself in both paths — say `close` in voice mode, or wait ~9s after ESC while Spotify is positioned.
+
+## Voice window (GUI)
+
+Borderless: no OS title bar, so the header carries **– minimise** and **✕ close**; drag the header to move the window. Size comes from Appearance → `window` (default `500x284`; art_size is ignored for the main cover, which now matches the title/artist/bar height). Ask Bionic to change it — there are no resize handles.
+
+Under the track sit three compact buttons: **Mic**, **Cmds** (Commands window) and **Theme** (Appearance).
+
+**Mic** is a two-way toggle: **green = recording**, click it to release the mic (**amber**), click it again to re-open the same listener instantly (no restart, so it comes back in well under a second). Releasing does not close the listener — that is what makes the second click instant — so the mic can go on and off all session. `mic on` / `idle — mic released` appear in the log each time.
+
+### Push to talk (numpad Enter)
+
+**Hold numpad Enter → talk → release.** The request is recognised on release and only what you said while the key was down is sent (the buffer is flushed the moment the key goes down, so an earlier sentence can't leak into it). The header reads **Recording** (red) while held, then goes blank again — there is no "listening" state to show.
+
+**This is the only way voice is taken.** Hands-free/always-on listening is off: the listener is started without `-Auto`, so it never fires on its own and only the hold/release pair produces a request. Ambient conversation cannot trigger a command.
+
+| Key | Does |
+| --- | --- |
+| **numpad Enter** (held) | records; sending happens on release |
+| **main Enter** | still submits the text box — unaffected |
+| **Mic** button | microphone on/off: green = holds will capture, amber = the device is released (a hold re-opens it) |
+
+Tk cannot tell numpad Enter from the main Enter (both arrive as keysym `Return`), so the curator watches the physical key with a low-level keyboard hook and swallows it only while its own window is focused — numpad Enter keeps working normally in every other app. Auto-repeat is ignored, and leaving the window ends a hold instead of recording forever.
+
+Right after launch the mic needs ~2.3 s before it can accept a hold; the header says `mic starting…` until then, and a press in that window is held over until the listener is ready rather than being dropped. Measured: hold 1.41 s → clip 1.30 s, release → result **513 ms**.
+
+**Both panels are borderless too** (no OS title bar, no OS buttons). Each one draws its own `● Commands` / `● Appearance` header with a red **✕**, and you drag the panel by that header. There is nothing to maximise or resize by hand: each panel is sized to its own content.
+
+Placement follows the curator, not the screen: **Theme** hugs the curator's right edge and **Cmds** its left edge, each **10 px** away and **vertically centred on the curator** — so neither ever covers the curator, and the two panels can't collide because they sit on opposite sides. If the preferred side is off the desktop (curator dragged against a monitor edge), the panel flips to the other side automatically; if the panel simply doesn't fit anywhere it is clamped onto the screen. Position is recomputed every time a panel opens — move the curator first, then open the panel. Panels do **not** follow the curator while they are already open.
+
+The **Theme** panel is condensed to a **273 × 193** card: an 11-swatch **4-column colour grid** (click a swatch → colour picker), one row for `art` / `font` / `window`, then **Apply · Reset · Close**. Apply redraws the curator and keeps the panel open so colours can be tested back to back; the small line under the buttons says what happened. `window` is clamped up to `420x200` and the panel tells you when it clamped.
+
+**Only one curator runs at a time.** Launching it again sends the existing window a close request (its mic listener shuts down cleanly) and then opens the new one; if the old window refuses to close, the new launch exits instead of leaving two on screen.
+
+The track card: the cover is squared to span from the top of the title down to the bottom of the bar. The bar is **white**, with a slim **black needle** pinned to the exact position and the **current time printed just above the needle**, plus the **total length in white at its far right** — the track stops just short of that text. There is no "time left" label. The needle is redrawn **four times a second** between polls. The **up-next preview** sits above the bar at the far right: `Up Next...` caption, then the next **track name over its artist** with a 26 px faded cover. It refreshes on a track change, every 10 s, or immediately after a queue command — one extra API call each time, since `/me/player` does not include the queue; it is fetched while paused too (`queue empty` when nothing is queued).
+
+**Polling cadence** (`POLL_*` at the top of `curator_gui.py`): **0.8 s while playing**, 2.0 s while paused, 5.0 s after an error so an offline spell or a rate limit cannot turn into a hammering loop. Every command also wakes the poller, so the card shows the result after **one round trip (~0.3 s)** instead of waiting out the interval. Measured: consecutive polls 0.72–0.93 s apart while playing, and `refresh_now` → fresh data in **304 ms**. A single `/me/player` call costs ~0.3 s here, so the request time is subtracted from the wait to keep the cadence honest.
+
+**Queued songs get a settle window** (`QUEUE_SETTLE = 3.0`): Spotify takes a moment to report a song that was just queued, so one immediate read can come back with the old queue and then not be retried for 10 s — that was the visible lag. For three seconds after any queue/play command the queue is re-read on every poll, so a late change is caught within ~0.8 s. Measured after a command: first queue read at **253 ms**, then reads 0.73–0.92 s apart (4 reads in 3.6 s) instead of one read every 10 s.
+
+**What "Up Next" shows.** Spotify's queue endpoint merges the songs you queued by hand with the upcoming tracks of the album/playlist currently playing (up to 20 items), so the preview is the real next song either way — verified against a live playlist context, where it returned 20 playlist tracks. When nothing is next at all it reads `queue empty` **and the cover is blanked** (no leftover art from the previous song).
+
+**The two titles never touch.** Both are measured in pixels and cut with a trailing `...` so that at least **5 characters** of empty space stay between the now-playing name and the up-next block (the up-next block itself may take at most 45% of the card, and its own name/artist are cut the same way). This is recalculated whenever a title changes or the window is restyled, so it also holds at the minimum 420 px width. There is no fixed character limit — a short pair keeps its full text.
+
+The box under the track card is one merged list: **commands and their results together**, newest at the bottom (`›` = your command, indented line = what happened). It shows **5 rows at a time but keeps the whole session** (500 rows) so you can read back:
+
+| Input | Does |
+| --- | --- |
+| **Mouse wheel** over the log | scrolls it, 2 lines per notch |
+| **↑ / ↓** | recalls the previous/next command into the input box **and** walks the log with it, one line per press |
+| typing a command | jumps the log back to the newest row |
+
+If you scroll back, new feedback does **not** yank the view forward — it stays where you are reading until you scroll to the bottom (or type something). Saying or typing `system command` — or pressing **Cmds** — opens the full reference in its own window.
+
+The ring in the top-right shows the microphone:
+
+| Ring | Means |
+| --- | --- |
+| Grey circle | mic is open and idle — hold numpad Enter and the red arc fills as you talk |
+| Red arc / filled dot | your voice is being recorded |
+| Circle with a slash + amber `mic off · typing still works` | nothing is recording; typing still works, and the app retries on its own |
+| Slashed circle + `mic off · click Mic` | retries used up — click **Mic** |
+
+**Mic** toggles the microphone itself: green = the device is open, amber = released. It has nothing to do with when a request is sent — that is only the numpad Enter hold. Pressing it again re-opens the device with a fresh retry budget.
+
+### Voice pipeline: where the delay actually is
+
+Measured on this machine (Ryzen 7 5700X3D, `tiny.en`, 8 s ring buffer):
+
+| Stage | Cost | Notes |
+| --- | --- | --- |
+| Wait for silence after you stop | **~650 ms** | `voice_silence_ms` in `config.json`; the only knob worth touching |
+| Snapshot + normalise + write WAV | ~2 ms | was **~1.5 s**: the PowerShell sample loop was moved into compiled C# |
+| Whisper `tiny.en` transcription | ~0.3 s | `base.en` measured at ~0.6 s with **no** accuracy gain here |
+| Command matching | <1 ms | `_match_phrase` |
+| Spotify API call | ~0.1–0.3 s | network |
+
+So a command now lands ~1.1 s after you stop talking, down from ~2.6 s. If you want it snappier, lower `voice_silence_ms` (500 → ~150 ms faster, but a mid-sentence pause can cut you off). `voice_threshold` (900) decides how loud speech must be to count at all — raise it in a noisy room.
+
+**Accuracy:** the transcriber is primed with the command vocabulary (`STT_PROMPT` in `spotify_curator.py`). Without it, "queue artist killstation" came back as `Q-artist kill station` and matched nothing — 3 of 8 test phrases failed; with it, 8 of 8 resolve. Held-out checks: 6 s of silence and 6 s of room noise both transcribe to **empty**, so the prompt does not invent commands. The matcher also rewrites a leading `Q` / `Q-` / `Cue` to `queue` as a second line of defence.
+
+**Song titles are primed too** (`hotword_titles()`): the prompt carries this track, the next one, and the five most-played songs. This is aimed at the title mishearing class ("worth it" heard as "with it"). Measured on a noisy *play worth it* clip: plain prompt → `play working` (and at higher noise `play, resume, play, resume,`); with the title in the prompt → `play, worth it`. Silence and noise still transcribe to **empty** with the hotwords in place.
+
+Two guards sit around that:
+
+| Guard | Stops |
+| --- | --- |
+| **Echo filter** (`_prompt_echo`) | a 4+ token line made only of prompt words — noise read back as the prompt would otherwise become a real `play:` command |
+| **Fuzzy library fallback** (`_fuzzy_collection_lookup`) | a misheard request falling through to a random catalogue search. Only for explicit `play <song>` / `queue <song>`: the closest library title wins if it scores ≥ 0.78 **and** no different title is within 0.02 of it |
+
+Fuzzy in practice, on your library: `with it` → **Worth It (from Cyberpunk: Edgerunners 2)**, `banana phone` → nothing, `in it` → unchanged, `worth it` → exact match as before. A qualified variant counts as the same song, and copies are ranked by liked-then-most-played, so the version you actually listen to wins.
+
+## Live stats (stats.fm, no Spotify scopes)
+
+| Command | Does |
+| --- | --- |
+| `py -3 spotify_curator.py now` | What's playing right now |
+| `py -3 spotify_curator.py sync` | Append new plays to `snapshots/plays.jsonl` |
+| `py -3 spotify_curator.py playstats` | Plays, minutes, top tracks, skip estimate |
+
+## Playlists
+
+| Command | Does |
+| --- | --- |
+| `py -3 spotify_curator.py playlists` | List playlists with ids |
+| `py -3 spotify_curator.py show "NAME"` | Numbered track list (`--json FILE` to export) |
+| `py -3 spotify_curator.py query "TEXT" [--online]` | Search your own collection (liked · playlists · replay rank) |
+| `py -3 spotify_curator.py search "QUERY"` | Catalog search |
+| `py -3 spotify_curator.py create --file edits/X.json` | Build a playlist from a recipe (`--yes` writes it) |
+| `py -3 spotify_curator.py plan "NAME" --file edits/X.json` | Preview an edit |
+| `py -3 spotify_curator.py apply "NAME" --file edits/X.json --yes` | Apply an edit (backs up first) |
+| `py -3 spotify_curator.py undo "NAME"` | List / restore backups (`--yes` restores) |
+
+### Edit plans (JSON) - the format `plan` / `apply` take
+
+`ops` run **in order**, and `#12` always means the 12th slot *at that moment*, so a
+multi-step edit never needs recomputed indexes.
+
+```json
+{
+  "playlist": "Late Night Drive",
+  "note": "why this change exists",
+  "ops": [
+    { "op": "remove", "match": "#12" },
+    { "op": "remove_artist", "artist": "Nickelback" },
+    { "op": "move", "match": "Midnight City", "position": 1 },
+    { "op": "add", "search": "Tame Impala - Let It Happen", "position": 2 },
+    { "op": "dedupe" },
+    { "op": "trim", "max_minutes": 60 }
+  ],
+  "settings": { "name": "Night Drive", "description": "tight, no filler", "public": false }
+}
+```
+
+| op | fields | does |
+| --- | --- | --- |
+| `remove` | `match`, optional `all` | drop one track (`all: true` drops every match) |
+| `remove_artist` | `artist` | drop every track whose artist matches |
+| `add` | `search`, optional `position` | search Spotify, insert (end by default); skips exact duplicates |
+| `move` | `match`, `position` | move one track to a 1-based slot |
+| `trim` | `max_items` and/or `max_minutes` | cut from the end until under the limit |
+| `dedupe` | - | drop repeated URIs, keep the first |
+
+`match` and `search` accept: `#12` or `12` (1-based slot) - `spotify:track:4uLU6...` (URI) -
+`id:4uLU6...` (bare id) - `"Artist - Title"`, `"Title"` or a fragment like `"midnight"`.
+An ambiguous text match **refuses and lists the candidates** instead of guessing - add
+`"all": true` or use a `#index`.
+
+### Recipes (JSON) - what `create` builds from
+
+```json
+{
+  "name": "Night Drive",
+  "description": "what it is, in one line",
+  "public": false,
+  "tracks": [
+    "Tame Impala - Let It Happen",
+    "spotify:track:4iV5W9uYEdYUVa79Axb7Rh",
+    { "search": "Bad Omens - THE DEATH OF PEACE OF MIND", "note": "why it's here" }
+  ]
+}
+```
+
+Entries resolve by URI or Spotify search (top result). Spotify's filters work inside a
+search entry - `year:1990-1999`, `genre:"alt rock"`, `artist:"Bad Omens"`, `album:...`.
+Duplicates and entries that don't resolve are **reported, not silently dropped**. It
+refuses to create a second playlist with a name you already own. Defaults to private, and
+verifies the finished playlist against the recipe afterwards.
+
+| Flag | Applies to | Effect |
+| --- | --- | --- |
+| `--summary` | plan / apply | hide the full resulting order, show only what changed |
+| `--json FILE` | plan / show | write the resulting order to a file |
+| `--drop-local` | plan / apply | allow dropping local files / unavailable items (they can't be re-added via the API) |
+| `--settings` | undo | also restore name, description, visibility from the backup |
+| `--no-prefix` | create | skip the `Another banger...` description prefix for one run |
+| `--allow-duplicate` | create | allow a second playlist with a name you already own |
+| `--allow-public` | create | allow a recipe that asks for `"public": true` (refused by default) |
+
+**Safety model**
+
+- **The description note is enforced, not remembered.** Every playlist `create` makes begins
+  its description with `Another banger...` (`description_prefix` in `config.json`; never
+  doubled). Titles are left exactly as the recipe says.
+- **Visibility is reported, not assumed.** Spotify accepts `public: false` and ignores it
+  (verified live: the PUT returns 200 and the playlist stays public). `create` sets it,
+  re-reads the playlist, prints the real visibility and warns when it didn't stick.
+  Privacy can only be changed in the Spotify app.
+- **Backup every write.** Before any change, the previous track list, name, description and
+  visibility go to `backups/<playlist-id>-<timestamp>-NN.json`. `undo "NAME" --yes`
+  restores the newest; run it repeatedly to walk further back.
+- **Guards that abort instead of guessing:** refuses to edit a playlist you don't own (and
+  that isn't collaborative), refuses ambiguous matches, refuses to silently drop local or
+  unavailable items, and verifies the playlist afterwards (non-zero exit if it doesn't match).
+
+**Playlist limits (all on Spotify's side)**
+
+- **Rewrites reset "date added".** Applying edits replaces the item list; order and contents
+  are exact, timestamps are not preserved.
+- **No audio features.** Spotify removed `audio-features` and `recommendations` from the API,
+  so nothing can sort by tempo, energy or danceability.
+- **Search returns at most 10 tracks per query** (was 50); writes cap at 100 items per
+  request (chunked automatically).
+- **Refresh tokens expire 180 days** after approval - the tool says so and `login` fixes it.
+- `py -3 spotify_curator.py selftest` runs the edit engine against fixtures, offline, no
+  credentials needed.
+
+(Worked example: `spotify_curator/edits/example-plan.json`.)
+
+## All-time Wrapped
+
+| Command | Does |
+| --- | --- |
+| `py -3 spotify_curator.py collect` | Cache library + playlists + long-term ranking |
+| `py -3 spotify_curator.py wrapped --top 100` | Score a top-N, write a recipe |
+
+## Setup / health
+
+| Command | Does |
+| --- | --- |
+| `py -3 spotify_curator.py login` | Authorize or re-authorize |
+| `py -3 spotify_curator.py me` | Account check |
+| `py -3 spotify_curator.py selftest` | Offline engine test |
+
+## Scheduled tasks
+
+- **Bionic - stats.fm daily sync** — daily 11:30 PM, appends plays to the log
+- **Bionic - Spotify Wrapped reminder** — Thu 31 Dec 2026, 10:00 AM
+- **Bionic - Toastify follows Spotify** — runs at logon, starts Toastify ~10s after Spotify appears (log: `spotify_curator/snapshots/toastify-watch.log`)
+
+## Conventions
+
+- New playlists start their description with `Another banger...`.
+- Spotify ignores visibility through the API → new playlists are public until you toggle them in the app.
+- Every write backs up to `backups/` first; `undo` reverts one step.
+- Answers to yes/no questions can just be **`y`** or **`n`**.
+- Terminal colours: **cyan** headings, **green** success, **red** errors, **amber** warnings, **grey** labels, white values. `CURATOR_COLOR=1` forces colour when piped; `NO_COLOR=1` disables it.
+- Toastify lives at `%LOCALAPPDATA%\Programs\Toastify\Toastify.exe` (moved off Downloads 2026-12-29).
+- `py -3 spotify_curator.py --help` prints a grouped command list (playback · voice · your music · edit playlists · stats · setup).
+- **If voice hears nothing:** check for orphaned listeners (`Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object CommandLine -like '*listen.ps1*'`). They hold the microphone. Listeners are now job-bound and die with the app, so this should not recur. Launch failures are logged to `spotify_curator/snapshots/launch.log`.
+
+---
+
+## Additions
+
+- **2026-12-29** — voice control (`voice`), playback commands (`player play pause next prev like volume shuffle`), stats.fm live stats (`now sync playstats`).
+- **2026-12-29** — playback write path verified live (pause → progress frozen → resume).
+- **2026-12-29** — purple theme + block banners; `voice` pauses instead of exiting (Enter resumes, `q` quits); taskbar shortcut; Toastify now follows Spotify instead of the curator.
+- **2026-12-29** — icon = Toastify mark in purple; shortcut prompt (SPACE = voice, ESC = silent); launch order Spotify → Toastify → voice.
+- **2026-12-29** — voice can now close the app, and play a named playlist or liked songs; palette darkened (97/56/55).
+- **2026-12-29** — Spotify forced to the second display at full size on launch; "play song <title>" voice command; `song` CLI command.
+- **2026-12-29** — block-letter banners replaced by a compact `● title · status` header; narrower 40-column rules; player/now are two lines; pause is a status line.
+

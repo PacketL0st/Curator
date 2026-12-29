@@ -1,0 +1,134 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import spotify_curator as sc  # noqa: E402
+
+
+class PhraseTests(unittest.TestCase):
+    """The matcher is where every voice regression has come from: pin it down."""
+
+    CASES = {
+        # plain transport
+        "next": "next",
+        "skip": "next",
+        "previous": "prev",
+        "back": "prev",
+        "pause": "pause",
+        "stop": "pause",
+        "play": "play",
+        "resume": "play",
+        # volume / likes / shuffle / repeat
+        "louder": "volup",
+        "quieter": "voldown",
+        "like this": "like",
+        "unlike this": "unlike",
+        "shuffle on": "shuffleon",
+        "shuffle off": "shuffleoff",
+        "repeat on": "repeat:on",
+        "repeat off": "repeat:off",
+        "repeat song": "repeat:track",
+        "mute": "mute:1",
+        "unmute": "mute:0",
+        # numbers
+        "volume 50": "volset:50",
+        "volume 0": "volset:0",
+        "turn it volume 50": "volset:50",
+        "skip ahead": "seek:+30",
+        "skip ahead 45": "seek:+45",
+        "go back": "seek:-15",
+        "go back 10": "seek:-10",
+        "rewind 20": "seek:-20",
+        "restart": "seek:0",
+        # arguments
+        "queue nutcase": "queue:nutcase",
+        "queue song fireflies": "queue:fireflies",
+        "play drive": "play:drive",
+        "play song nutcase": "song:nutcase",
+        "play album currents": "album:currents",
+        "play artist bad omens": "artist:bad omens",
+        "queue i,me,myself by g-eazy": "queue:i,me,myself by g-eazy",
+        # whole-string scanning with garbage prefixes
+        "ququeue iqueue i,me,myself by g-eazy": "queue:i,me,myself by g-eazy",
+        "um queue nutcase": "queue:nutcase",
+        "okay next": "next",
+        "hey play song fireflies": "song:fireflies",
+        "can you play album currents": "album:currents",
+        # info / app
+        "what is playing": "player",
+        "what is playing right now": "player",
+        "system command": "help",
+        "close": "close",
+        "exit": "close",
+        "stop listening": "quit",
+    }
+
+    def test_cases(self):
+        for phrase, expected in self.CASES.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(sc._match_phrase(phrase), expected)
+
+    def test_no_match(self):
+        for phrase in ("", "   ", "the merits last", "blah blah"):
+            with self.subTest(phrase=phrase):
+                self.assertIsNone(sc._match_phrase(phrase))
+
+    def test_playing_does_not_match_play(self):
+        # "play" must not be found inside "playing"
+        self.assertEqual(sc._match_phrase("what is playing"), "player")
+
+    def test_bare_queue_has_no_argument(self):
+        self.assertIsNone(sc._match_phrase("queue"))
+
+
+class SkipQueuedTests(unittest.TestCase):
+    class Fake:
+        def __init__(self, playing):
+            self.playing = playing
+            self.calls = []
+
+        def request(self, method, path, params=None, body=None, _retry_auth=True):
+            self.calls.append((method, path))
+            if path == "/me/player":
+                return {"item": {"uri": self.playing}} if self.playing else {}
+            return {}
+
+    def setUp(self):
+        sc._LAST_QUEUED.update({"uri": "spotify:track:SEED", "label": "Solo — Test"})
+
+    def test_refuses_when_not_playing(self):
+        fake = self.Fake("spotify:track:OTHER")
+        with self.assertRaises(sc.PlanError):
+            sc._skip_queued(fake)
+        self.assertEqual(fake.calls, [("GET", "/me/player")])  # no skip issued
+
+    def test_skips_when_playing(self):
+        fake = self.Fake("spotify:track:SEED")
+        self.assertIn("skipped", sc._skip_queued(fake))
+        self.assertIn(("POST", "/me/player/next"), fake.calls)
+
+    def test_refuses_when_nothing_queued(self):
+        sc._LAST_QUEUED.update({"uri": None, "label": None})
+        with self.assertRaises(sc.PlanError):
+            sc._skip_queued(self.Fake(None))
+
+
+class VolumeTests(unittest.TestCase):
+    class Fake:
+        def __init__(self):
+            self.sent = None
+
+        def request(self, method, path, params=None, body=None, _retry_auth=True):
+            self.sent = params
+            return {}
+
+    def test_clamps(self):
+        for target, expected in ((50, 50), (150, 100), (-20, 0), (0, 0), (100, 100)):
+            fake = self.Fake()
+            sc._set_volume(fake, target)
+            self.assertEqual(fake.sent["volume_percent"], expected, target)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

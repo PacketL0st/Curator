@@ -1,0 +1,240 @@
+"""Tests for the voice pipeline: echo guard, matcher, fuzzy library, mix, pre-roll."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+import wave
+from array import array
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+
+import listen_py                      # noqa: E402
+import spotify_curator as sc          # noqa: E402
+
+
+class EchoGuardTests(unittest.TestCase):
+    """Noise read back as the prompt must never become a command."""
+
+    prompt = sc.STT_PROMPT + ", worth it, corbin"
+
+    def test_prompt_echo_is_rejected(self):
+        self.assertTrue(sc._prompt_echo("play, resume, play, resume,", self.prompt))
+
+    def test_short_real_commands_survive(self):
+        for phrase in ("next", "play next", "volume 50", "play worth it",
+                       "queue playlist late night"):
+            self.assertFalse(sc._prompt_echo(phrase, self.prompt), phrase)
+
+
+class MatcherAdditionsTests(unittest.TestCase):
+    def test_mix_amount_first(self):
+        self.assertEqual(sc._match_phrase("mix 25 sarcoma"), "mix:sarcoma|25|queue")
+
+    def test_mix_amount_first_multiword_song(self):
+        self.assertEqual(sc._match_phrase("mix 12 worth it"), "mix:worth it|12|queue")
+
+    def test_mix_old_amount_last_still_works(self):
+        self.assertEqual(sc._match_phrase("mix sarcoma 25"), "mix:sarcoma|25|queue")
+
+    def test_mix_defaults_to_queue(self):
+        # queueing leaves nothing behind, so it is the default
+        self.assertEqual(sc._match_phrase("mix sarcoma"), "mix:sarcoma|queue")
+
+    def test_mix_spoken_amount_word(self):
+        # speech arrives as words: "mix twelve sarcoma" must mean 12, not 20
+        self.assertEqual(sc._match_phrase("mix twelve sarcoma"), "mix:sarcoma|12|queue")
+
+    def test_mix_spoken_compound_amount(self):
+        self.assertEqual(sc._match_phrase("mix twenty five sarcoma"), "mix:sarcoma|25|queue")
+
+    def test_mix_amount_last_as_a_word(self):
+        self.assertEqual(sc._match_phrase("mix sarcoma twelve"), "mix:sarcoma|12|queue")
+
+    def test_mix_amount_with_playlist(self):
+        self.assertEqual(sc._match_phrase("mix 12 sarcoma playlist"), "mix:sarcoma|12|playlist")
+
+    def test_mix_playlist_is_opt_in(self):
+        self.assertEqual(sc._match_phrase("mix sarcoma playlist"), "mix:sarcoma|playlist")
+
+    def test_mix_queue_with_amount(self):
+        self.assertEqual(sc._match_phrase("mix 8 sarcoma queue"), "mix:sarcoma|8|queue")
+
+    def test_mix_alone_is_not_a_command(self):
+        self.assertIsNone(sc._match_phrase("mix"))
+
+    def test_undo(self):
+        self.assertEqual(sc._match_phrase("undo"), "undo")
+
+    def test_history_phrasings(self):
+        for phrase in ("history", "what did i play", "recent plays"):
+            self.assertEqual(sc._match_phrase(phrase), "history", phrase)
+
+    def test_play_last(self):
+        self.assertEqual(sc._match_phrase("play last"), "prev")
+
+    def test_playlist_named_mix_is_not_a_mix_command(self):
+        self.assertEqual(sc._match_phrase("play mix tape"), "play:mix tape")
+
+    def test_queue_garbling_still_works(self):
+        self.assertEqual(sc._match_phrase("Q-artist kill station"),
+                         "queueartist:kill station")
+
+
+class RingBufferTests(unittest.TestCase):
+    """Capture without hardware: the ring logic is what the pre-roll depends on."""
+
+    def make(self, seconds=2):
+        return listen_py.Capture(0, seconds)          # __init__ never opens the mic
+
+    def test_trim_keeps_the_newest_audio(self):
+        cap = self.make()
+        data = bytes(range(256)) * 125                # 32000 bytes = 1 s
+        cap.buffer[:len(data)] = data
+        cap.head = len(data)
+        cap.filled = len(data)
+        cap.trim(10)                                  # 10 ms = 320 bytes
+        self.assertEqual(len(cap.snapshot()), 320)
+        self.assertEqual(cap.snapshot(), b"")
+
+    def test_snapshot_handles_wrap_around(self):
+        cap = self.make()
+        cap.buffer[:] = b"\x01" * len(cap.buffer)
+        cap.head = 100
+        cap.filled = len(cap.buffer)
+        self.assertEqual(len(cap.snapshot()), len(cap.buffer))
+
+    def test_write_wav_normalises_quiet_audio(self):
+        pcm = array("h", [0, 50, -50, 100, -100] * 8).tobytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "clip.wav"
+            peak = listen_py.write_wav(str(path), pcm)
+            self.assertEqual(peak, 100)
+            with wave.open(str(path)) as handle:
+                self.assertEqual(handle.getframerate(), 16000)
+                self.assertEqual(handle.getnchannels(), 1)
+                samples = array("h")
+                samples.frombytes(handle.readframes(handle.getnframes()))
+                # gain is capped at 8x on purpose (peak 100 becomes 800), so the
+                # check is "it was scaled up", not "it reaches full scale"
+                self.assertEqual(max(samples), 800)
+
+
+class HistoryTests(unittest.TestCase):
+    def test_describe_play_is_readable(self):
+        row = {"end_time": "2026-12-29T04:56:07.308Z", "title": "Nutcase",
+               "artists": ["Ryan Caraveo"]}
+        self.assertEqual(sc.describe_play(row), "04:56  Nutcase - Ryan Caraveo")
+
+    def test_recent_plays_newest_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plays.jsonl"
+            rows = [{"title": f"song{i}", "artists": ["a"], "end_time": f"2026-12-29T0{i}:00:00Z"}
+                    for i in range(1, 4)]
+            path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+            original = sc.PLAYS_PATH
+            sc.PLAYS_PATH = path
+            try:
+                newest = sc.recent_plays(2)
+            finally:
+                sc.PLAYS_PATH = original
+            self.assertEqual([r["title"] for r in newest], ["song3", "song2"])
+
+    def test_skip_report_counts_and_orders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skips = Path(tmp) / "skips.jsonl"
+            plays = Path(tmp) / "plays.jsonl"
+            skips.write_text("\n".join(json.dumps({"title": "A", "artists": ["x"]})
+                                       for _ in range(3)), encoding="utf-8")
+            skips.write_text(skips.read_text(encoding="utf-8") + "\n"
+                             + json.dumps({"title": "B", "artists": ["y"]}), encoding="utf-8")
+            plays.write_text(json.dumps({"title": "A", "artists": ["x"]}), encoding="utf-8")
+            old_skips, old_plays = sc.SKIPS_PATH, sc.PLAYS_PATH
+            sc.SKIPS_PATH, sc.PLAYS_PATH = skips, plays
+            try:
+                rows = sc.skip_report()
+            finally:
+                sc.SKIPS_PATH, sc.PLAYS_PATH = old_skips, old_plays
+            self.assertIn("3 skips / 1 plays - A - x", rows[0])
+            self.assertIn("1 skips / 0 plays - B - y", rows[1])
+
+
+#: One verified phrase per help group, so the docs cannot drift from the matcher.
+DOCUMENTED = {
+    "playback": ("next", "next"),
+    "wake": ("wake on", "wakeon"),
+    "music": ("play song sarcoma", "song:sarcoma"),
+    "mix": ("mix 12 sarcoma", "mix:sarcoma|12|queue"),
+    "history": ("what did i play", "history"),
+    "undo": ("undo", "undo"),
+    "queue": ("queue sarcoma", "queue:sarcoma"),
+    "volume": ("volume 50", "volset:50"),
+    "seek": ("skip ahead 30", "seek:+30"),
+    "repeat": ("repeat song", "repeat:track"),
+    "likes": ("like this", "like"),
+    "shuffle": ("shuffle on", "shuffleon"),
+    "info": ("what is playing", "player"),
+    "app": ("system command", "help"),
+}
+
+
+class DocsMatchBehaviourTests(unittest.TestCase):
+    """Every group shown in the Commands panel must actually work."""
+
+    def test_no_help_group_is_missing_a_sample(self):
+        groups = {name for name, _examples in sc.VOICE_HELP}
+        self.assertEqual(groups - set(DOCUMENTED), set(), "add a sample for new groups")
+
+    def test_every_sample_matches_its_action(self):
+        for group, (phrase, expected) in DOCUMENTED.items():
+            self.assertEqual(sc._match_phrase(phrase), expected, group)
+
+    def test_clear_queue_phrasings(self):
+        for phrase in ("clear queue", "clear the queue", "empty the queue"):
+            self.assertEqual(sc._match_phrase(phrase), "clearqueue", phrase)
+
+    def test_play_last_is_documented_and_works(self):
+        self.assertIn("play last", dict(sc.VOICE_HELP)["playback"])
+        self.assertEqual(sc._match_phrase("play last"), "prev")
+
+
+class LibraryTests(unittest.TestCase):
+    """These need the cached library snapshot; they skip without it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tracks = sc._collection_tracks()
+
+    def require_library(self):
+        if not self.tracks:
+            self.skipTest("no snapshots/collection.json")
+
+    def test_hotwords_are_titles_from_the_library(self):
+        self.require_library()
+        words = sc.hotword_titles(3)
+        self.assertTrue(words)
+        self.assertGreaterEqual(len(words), 3)
+
+    def test_misheard_title_falls_back_to_the_real_one(self):
+        self.require_library()
+        found = sc._collection_lookup("with it", fuzzy=True)
+        self.assertIsNotNone(found)
+        self.assertIn("worth it", found[1].lower())
+
+    def test_nonsense_matches_nothing(self):
+        self.require_library()
+        self.assertIsNone(sc._collection_lookup("banana phone", fuzzy=True))
+
+    def test_mix_fills_to_the_requested_size(self):
+        self.require_library()
+        title, uris = sc.mix_candidates("sarcoma", 15)
+        self.assertTrue(title)
+        self.assertEqual(len(uris), 15)
+        self.assertEqual(len(set(uris)), 15)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

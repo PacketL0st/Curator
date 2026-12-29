@@ -1,0 +1,2580 @@
+"""Tkinter front-end for the Spotify curator.
+
+The console app (spotify_curator.py) stays fully functional as the fallback:
+this file only adds a window on top of the same engine functions.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+# pythonw gives us no stdout/stderr at all; the engine prints during normal use,
+# so give it a file instead of letting AttributeError kill the window.
+_LOG = Path(__file__).resolve().parent / "snapshots" / "gui.log"
+_LOG.parent.mkdir(parents=True, exist_ok=True)
+if sys.stdout is None or sys.stderr is None:
+    _stream = open(_LOG, "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stdout or _stream
+    sys.stderr = sys.stderr or _stream
+
+import tkinter as tk  # noqa: E402
+from tkinter import font as tkfont  # noqa: E402
+
+import spotify_curator as sc  # noqa: E402
+
+DEFAULTS = {
+    "bg": "#14121a",
+    "panel": "#1d1a26",
+    "panel2": "#252132",
+    "text": "#e8e6f0",
+    "muted": "#8b879a",
+    "accent": "#5ad1ff",
+    "accent2": "#b06cff",
+    "ok": "#4ade80",
+    "err": "#fb7185",
+    "warn": "#fbbf24",
+    "dot": "#ff2d3f",
+    "art_size": 44,
+    "window": "500x284",
+    "font_size": 10,
+    "wake_mode": False,      # hands-free catchphrase listening, off by default
+}
+
+APPEARANCE = Path(__file__).resolve().parent / "appearance.json"
+
+BG = DEFAULTS["bg"]
+PANEL = DEFAULTS["panel"]
+PANEL2 = DEFAULTS["panel2"]
+FG = DEFAULTS["text"]
+MUTED = DEFAULTS["muted"]
+ACCENT = DEFAULTS["accent"]
+ACCENT2 = DEFAULTS["accent2"]
+OK = DEFAULTS["ok"]
+ERR = DEFAULTS["err"]
+WARN = DEFAULTS["warn"]
+DOT = DEFAULTS["dot"]
+ART_SIZE = DEFAULTS["art_size"]
+WINDOW = DEFAULTS["window"]
+FONT_SIZE = DEFAULTS["font_size"]
+
+
+def load_appearance() -> dict:
+    """Read appearance.json and push it into the module-level theme globals."""
+    global BG, PANEL, PANEL2, FG, MUTED, ACCENT, ACCENT2, OK, ERR, WARN, DOT
+    global ART_SIZE, WINDOW, FONT_SIZE
+    data = dict(DEFAULTS)
+    try:
+        stored = json.loads(APPEARANCE.read_text(encoding="utf-8-sig"))
+        if isinstance(stored, dict):
+            data.update({k: v for k, v in stored.items() if k in DEFAULTS})
+    except (OSError, json.JSONDecodeError):
+        pass
+    BG, PANEL, PANEL2 = data["bg"], data["panel"], data["panel2"]
+    FG, MUTED = data["text"], data["muted"]
+    ACCENT, ACCENT2 = data["accent"], data["accent2"]
+    OK, ERR, WARN = data["ok"], data["err"], data["warn"]
+    DOT = data["dot"]
+    ART_SIZE = int(data["art_size"])
+    WINDOW = str(data["window"])
+    FONT_SIZE = int(data["font_size"])
+    return data
+
+
+def best_art(images: list, target: int) -> "str | None":
+    """Smallest Spotify cover that still covers `target` px (avoids upscaling a 64px thumb)."""
+    cover = None
+    for image in images:
+        width = int(image.get("width") or 0)
+        if width >= target and (cover is None or width < int(cover.get("width") or 0)):
+            cover = image
+    chosen = cover or (images[0] if images else {})
+    return chosen.get("url")
+
+
+MIN_W, MIN_H = 420, 200          # smallest window that still lays out cleanly
+POLL_PLAYING = 0.8               # seconds between /me/player polls while playing
+POLL_PAUSED = 2.0                # ...while paused (same as the old fixed rate)
+POLL_BACKOFF = 5.0               # ...after an error (offline / rate limited)
+POLL_QUEUE = 10.0                # up-next refresh cadence (one extra call each)
+QUEUE_SETTLE = 3.0               # after a queue/play command, re-read the queue this long
+TITLE_GAP_CHARS = 5              # blank space kept between the two titles, in characters
+NEXT_SHARE = 0.45                # most of the card width the up-next block may take
+BORDERLESS = True                # no OS title bar - we draw our own
+CHROME_DROP = 31                 # borderless sits where the title bar used to be
+FOCUS_LOG = Path(__file__).resolve().parent / "snapshots" / "focus.log"
+
+
+def log_focus(message: str) -> None:
+    """Append a line to snapshots/focus.log - used to chase focus steals."""
+    try:
+        FOCUS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with FOCUS_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {message}\n")
+    except OSError:
+        pass
+
+
+def foreground_is(widget: tk.Misc) -> bool:
+    """True when the OS foreground window is this Tk window or its editor."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        mine = user32.GetAncestor(int(widget.winfo_id()), 2)      # GA_ROOT
+        current = user32.GetForegroundWindow()
+        if current in (mine, user32.GetParent(mine), user32.GetParent(user32.GetParent(mine))):
+            return True
+        return user32.GetWindowThreadProcessId(current, None) == os.getpid()
+    except Exception:  # noqa: BLE001 - diagnostics must never break the app
+        return True
+
+
+def previous_window() -> int:
+    """Whatever had focus before this process opened its window."""
+    try:
+        import ctypes
+
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def owning_process(hwnd: int) -> str:
+    """Lower-case exe name behind a window handle."""
+    if not hwnd:
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        handle = k32.OpenProcess(0x1000, False, pid.value)      # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = ctypes.c_ulong(1024)
+            if not k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return ""
+            return buf.value.rsplit("\\", 1)[-1].lower()
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+SHELL_PROCESSES = {"explorer.exe", "python.exe", "pythonw.exe", "cmd.exe", "powershell.exe"}
+
+MIC_RETRIES = 6        # auto-recovery attempts before the ring asks for a click
+FEED_LINES = 5         # rows visible in the merged activity list
+FEED_HISTORY = 500     # rows kept, so the log can be scrolled back through
+NEXT_ART = 26          # cover size of the "up next" preview on the right of the card
+BAR_H = 20             # bar row: the playhead's time sits above the track inside it
+WHITE = "#ffffff"
+
+
+def hand_focus_back(previous: int) -> None:
+    """Option B: give focus back to the app that had it before we opened.
+
+    Skipped when the previous window belongs to the shell or a console, because
+    that means the curator was launched deliberately and should keep focus.
+    """
+    if not previous:
+        return
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        if not user32.IsWindow(previous):
+            return
+        owner = owning_process(previous)
+        if not owner or owner in SHELL_PROCESSES:
+            log_focus(f"kept focus (previous window was {owner or 'unknown'})")
+            return
+        user32.SetForegroundWindow(previous)
+        log_focus(f"handed focus back to {owner}")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def blend(fg: str, bg: str, t: float) -> str:
+    """Mix two hex colours: t=0 gives bg, t=1 gives fg."""
+    try:
+        f = [int(fg[i:i + 2], 16) for i in (1, 3, 5)]
+        b = [int(bg[i:i + 2], 16) for i in (1, 3, 5)]
+        return "#%02x%02x%02x" % tuple(int(bc + (fc - bc) * t) for fc, bc in zip(f, b))
+    except (ValueError, IndexError, TypeError):
+        return bg
+
+
+def pressed_shade(colour: str) -> str:
+    """A visibly darker version of a button colour, for the pressed state."""
+    return blend(BG, colour, 0.62)
+
+
+def pressable(button) -> "tk.Button":
+    """Make a flat button look depressed while the mouse is held down on it.
+
+    Only the fill changes: Tk draws a light border for relief="sunken" on a
+    dark theme, which flashed white, so the edges are removed and the colour does
+    the work. activebackground is pinned too, or Tk's own press state fights it.
+    """
+    # the resting colour lives on the widget so a toggle button (Wake) can change
+    # it without the press handler snapping back to the old one
+    button._resting_bg = button.cget("bg")          # noqa: SLF001 - widget state
+    held = pressed_shade(button._resting_bg)
+    button.configure(bd=0, highlightthickness=0, activebackground=held,
+                     activeforeground=button.cget("fg"), relief="flat")
+
+    def down(_event=None) -> None:
+        button.configure(bg=pressed_shade(button._resting_bg))
+
+    def up(_event=None) -> None:
+        button.configure(bg=button._resting_bg)
+
+    button.bind("<ButtonPress-1>", down)
+    button.bind("<ButtonRelease-1>", up)
+    button.bind("<Leave>", up)          # released off the widget: un-depress
+    return button
+
+
+class Tooltip:
+    """Small delayed tooltip - Tk has none, and the settings need explaining."""
+
+    def __init__(self, widget, text: str, delay: int = 450):
+        self.widget, self.text, self.delay = widget, text, delay
+        self.tip = None
+        self._after = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _event=None) -> None:
+        self._after = self.widget.after(self.delay, self._show)
+
+    def _show(self) -> None:
+        self._after = None
+        if self.tip or not self.widget.winfo_exists():
+            return
+        x = self.widget.winfo_rootx() + 10
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        try:
+            self.tip.attributes("-topmost", True)
+        except Exception:  # noqa: BLE001 - cosmetic
+            pass
+        tk.Label(self.tip, text=self.text, bg=PANEL2, fg=FG, justify="left",
+                 wraplength=320, padx=7, pady=4, bd=0,
+                 font=("Segoe UI", 8)).pack()
+        self.tip.wm_geometry(f"+{x}+{y}")
+
+    def _hide(self, _event=None) -> None:
+        if self._after:
+            self.widget.after_cancel(self._after)
+            self._after = None
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+
+class IconButton(tk.Canvas):
+    """Flat button that draws its own icon, centred by geometry, not font metrics.
+
+    Text glyphs sit wherever the font decides, which is why the old transport
+    arrows looked off-centre. Drawing at exact coordinates fixes that and gives
+    the minimal look: thin bars and clean triangles.
+    """
+
+    WIDTH, HEIGHT = 26, 18
+
+    def __init__(self, master, icon: str, command):
+        super().__init__(master, width=self.WIDTH, height=self.HEIGHT, bg=PANEL2,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self.command = command
+        self.icon = icon
+        self.enabled = True          # False = Spotify says this action is blocked
+        self._pressed = False
+        self.draw()
+        self.bind("<ButtonPress-1>", self._down)
+        self.bind("<ButtonRelease-1>", self._up)
+        self.bind("<Leave>", self._leave)
+
+    def set_icon(self, icon: str) -> None:
+        """Swap the artwork (play <-> pause) without rebuilding the widget."""
+        if icon != self.icon:
+            self.icon = icon
+            self.draw()
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Greyed-out and inert when the player forbids the action."""
+        if enabled != self.enabled:
+            self.enabled = enabled
+            self.configure(cursor="hand2" if enabled else "")
+            self.draw()
+
+    def draw(self) -> None:
+        self.configure(bg=pressed_shade(PANEL2) if self._pressed else PANEL2)
+        self.delete("all")
+        dy = 1 if self._pressed else 0      # the icon sinks a pixel while held
+        cx, cy = self.WIDTH // 2, self.HEIGHT // 2
+        colour = FG if self.enabled else blend(MUTED, PANEL2, 0.55)
+        if self.icon == "prev":
+            self.create_line(cx - 5, cy - 4 + dy, cx - 5, cy + 4 + dy, fill=colour, width=2)
+            self.create_polygon(cx + 5, cy - 4 + dy, cx - 4, cy + dy, cx + 5, cy + 4 + dy,
+                                fill=colour, outline="")
+        elif self.icon == "next":
+            self.create_polygon(cx - 5, cy - 4 + dy, cx + 4, cy + dy, cx - 5, cy + 4 + dy,
+                                fill=colour, outline="")
+            self.create_line(cx + 5, cy - 4 + dy, cx + 5, cy + 4 + dy, fill=colour, width=2)
+        elif self.icon == "play":
+            self.create_polygon(cx - 3, cy - 5 + dy, cx + 5, cy + dy, cx - 3, cy + 5 + dy,
+                                fill=colour, outline="")
+        else:                               # pause
+            self.create_line(cx - 2, cy - 5 + dy, cx - 2, cy + 5 + dy, fill=colour, width=2)
+            self.create_line(cx + 2, cy - 5 + dy, cx + 2, cy + 5 + dy, fill=colour, width=2)
+
+    def _down(self, _event=None) -> None:
+        if not self.enabled:
+            return
+        self._pressed = True
+        self.draw()
+
+    def _up(self, _event=None) -> None:
+        was, self._pressed = self._pressed, False
+        self.draw()
+        if was and self.enabled and self.command:
+            self.command()
+
+    def _leave(self, _event=None) -> None:
+        if self._pressed:
+            self._pressed = False
+            self.draw()
+
+
+def ring_photo(size: int, pct: float, colour: str, track: str, active: bool):
+    """Antialiased mic ring: drawn at 4x then downsampled.
+
+    Tk canvas arcs are not antialiased - that is why the old ring looked
+    pixelated. PIL + LANCZOS gives clean edges and a red arc that actually reads
+    at low mic levels.
+    """
+    from PIL import Image, ImageDraw, ImageTk  # noqa: PLC0415 - optional at import time
+
+    scale = 4
+    big = size * scale
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    pad = 3 * scale
+    box = (pad, pad, big - pad, big - pad)
+    draw.ellipse(box, outline=track, width=2 * scale)
+    if active:
+        if pct > 0.01:
+            draw.arc(box, start=-90, end=-90 + 360 * pct, fill=colour, width=3 * scale)
+        if pct > 0.55:                        # solid centre once it is properly loud
+            radius = int((1.5 + 4.5 * pct) * scale)
+            mid = big // 2
+            draw.ellipse((mid - radius, mid - radius, mid + radius, mid + radius), fill=colour)
+    else:
+        # ring present, recording not: the mute slash
+        draw.line((pad * 1.7, big - pad * 1.7, big - pad * 1.7, pad * 1.7),
+                  fill=track, width=2 * scale)
+    return ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
+
+
+def close_other_instances(wait: float = 2.0) -> bool:
+    """Ask any other curator window to close, so only one ever runs.
+
+    The old window is shut down with WM_CLOSE, which runs its own quit path
+    (listener terminated, window destroyed) instead of killing the process.
+    Returns False when an older window refused to go away; the caller then exits
+    rather than leaving two windows on screen.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        WM_CLOSE = 0x0010
+
+        def curator_windows() -> list:
+            found = []
+
+            def visit(hwnd, _lparam):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value == os.getpid():
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length:
+                    title = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, title, length + 1)
+                    if title.value == "Curator":
+                        found.append(hwnd)
+                return True
+
+            user32.EnumWindows(
+                ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(visit), 0)
+            return found
+
+        others = curator_windows()
+        if not others:
+            return True
+        for hwnd in others:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not curator_windows():
+                log_focus(f"closed {len(others)} earlier curator window(s)")
+                return True
+            time.sleep(0.1)
+        log_focus("an earlier curator window refused to close - this launch exits")
+        return False
+    except Exception as exc:  # noqa: BLE001 - never block startup on this
+        log_focus(f"single-instance check failed: {exc}")
+        return True
+
+
+def mmss(ms: float) -> str:
+    """Milliseconds as m:ss."""
+    seconds = max(0, int(ms // 1000))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def readable_on(colour: str) -> str:
+    """Black or white text for a swatch, so a hex code stays legible on any colour."""
+    try:
+        r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+    except (ValueError, IndexError, TypeError):
+        return "#111111"
+    return "#111111" if (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 else "#f2f2f2"
+
+
+HEADER_FONT = "Bahnschrift SemiLight"      # geometric, a touch heavier (option B)
+HEADER_SIZE = 11                            # was 13 pt bold
+
+
+def pick_family(preferred: str, fallback: str = "Segoe UI") -> str:
+    """Use `preferred` if this Windows install actually has it."""
+    try:
+        return preferred if preferred in tkfont.families() else fallback
+    except Exception:  # noqa: BLE001 - font probing is cosmetic
+        return fallback
+
+
+def clip_text(text: str, font: "tkfont.Font", avail: int) -> str:
+    """Shorten text with a trailing '...' until it measures `avail` pixels.
+
+    Character counts are not a safe way to fit text here: the track title is
+    11 pt bold and the up-next line is 8 pt, so the same number of characters
+    is a very different number of pixels.
+    """
+    if not text or avail <= 0:
+        return ""
+    if font.measure(text) <= avail:
+        return text
+    for cut in range(len(text) - 1, 0, -1):
+        candidate = text[:cut].rstrip() + "..."
+        if font.measure(candidate) <= avail:
+            return candidate
+    return ""
+
+
+class HoldKeyWatch:
+    """Push-to-talk detector for whichever key the user picked.
+
+    Tk cannot tell numpad Enter from the main Enter - both arrive as keysym
+    "Return" with keycode 13 - so the physical key is watched with a low-level
+    keyboard hook: numpad Enter is VK_RETURN with the extended flag set, other
+    keys are matched on their virtual-key code alone.
+
+    While the curator is the foreground window the press is swallowed, so it
+    records instead of typing. With `foreground_only=False` (the "hold works from
+    any app" setting) the key still starts a recording in the background but is
+    *not* swallowed elsewhere, so the other app keeps its keystroke.
+
+    The hook runs on its own thread with its own message loop and only ever puts
+    "down"/"up" on a queue; Tk is never touched from there.
+    """
+
+    VK_RETURN, EXTENDED = 0x0D, 0x01
+    DOWN, UP = (0x0100, 0x0104), (0x0101, 0x0105)
+
+    def __init__(self, hwnd: int, events: "queue.Queue", vk: int = VK_RETURN,
+                 extended: "bool | None" = True, foreground_only: bool = True):
+        self.hwnd = hwnd
+        self.events = events
+        self.vk = vk
+        self.extended = extended         # None = either variant of the key
+        self.foreground_only = foreground_only
+        self.ok = False
+        self.hook = None
+        self.thread_id = 0
+        self._callback = None            # the hook keeps a pointer: never let it die
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+
+        class KBDLLHOOKSTRUCT(ctypes.Structure):
+            _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+
+        # Without argtypes the 64-bit lParam overflows c_int and every key that
+        # is passed through throws, which silently breaks the hook.
+        user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                          wintypes.WPARAM, wintypes.LPARAM]
+        user32.CallNextHookEx.restype = ctypes.c_ssize_t
+
+        hookproc = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int,
+                                      wintypes.WPARAM, wintypes.LPARAM)
+
+        def callback(code, wparam, lparam):
+            if code >= 0:
+                key = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                matches = key.vkCode == self.vk and (
+                    self.extended is None
+                    or bool(key.flags & self.EXTENDED) == self.extended)
+                if matches:
+                    foreground = user32.GetForegroundWindow()
+                    ours = (foreground == self.hwnd
+                            or user32.GetAncestor(foreground, 2) == self.hwnd)
+                    if ours:                       # only while we are the active window
+                        if wparam in self.DOWN:
+                            self.events.put("down")
+                        elif wparam in self.UP:
+                            self.events.put("up")
+                        return 1                   # swallowed: no Enter for the text box
+                    if not self.foreground_only:   # global hold: record, don't swallow
+                        if wparam in self.DOWN:
+                            self.events.put("down")
+                        elif wparam in self.UP:
+                            self.events.put("up")
+            return user32.CallNextHookEx(None, code, wparam, lparam)
+
+        self.thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
+        self._callback = hookproc(callback)
+        self.hook = user32.SetWindowsHookExW(13, self._callback, 0, 0)   # WH_KEYBOARD_LL
+        self.ok = bool(self.hook)
+        if not self.ok:
+            return
+        message = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(message), 0, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(message))
+            user32.DispatchMessageW(ctypes.byref(message))
+
+    def stop(self) -> None:
+        """Unhook and end the hook thread (used when the key is changed)."""
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            if self.hook:
+                user32.UnhookWindowsHookEx(ctypes.c_void_p(self.hook))
+                self.hook = None
+            if self.thread_id:
+                user32.PostThreadMessageW(self.thread_id, 0x0012, 0, 0)   # WM_QUIT
+                self.thread_id = 0
+        except Exception:  # noqa: BLE001 - closing down, nothing to recover
+            pass
+
+
+NumpadWatch = HoldKeyWatch      # old name, kept so nothing else breaks
+
+
+def fit_geometry(geometry: str) -> "tuple[str, bool]":
+    """Clamp a WxH string up to the minimum usable size; says whether it clamped."""
+    try:
+        width, height = (int(part) for part in str(geometry).lower().split("x", 1))
+    except (TypeError, ValueError):
+        return f"{MIN_W}x{MIN_H}", True
+    fitted = f"{max(width, MIN_W)}x{max(height, MIN_H)}"
+    return fitted, fitted != f"{width}x{height}"
+
+
+def strip_frame(win: tk.Misc) -> None:
+    """Remove the OS title bar and thick frame, keeping the taskbar button.
+
+    overrideredirect() would also remove the taskbar entry, so the styles are
+    stripped directly instead: no caption, no resize frame, still minimisable.
+    """
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        # Tk writes its own caption style the first time a window is mapped, so a
+        # strip that runs before the window appears is silently undone. Map first.
+        win.update_idletasks()
+        hwnd = user32.GetParent(int(win.winfo_id())) or int(win.winfo_id())
+        GWL_STYLE, WS_CAPTION, WS_THICKFRAME = -16, 0x00C00000, 0x00040000
+        style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+        user32.SetWindowLongW(hwnd, GWL_STYLE, style & ~(WS_CAPTION | WS_THICKFRAME))
+        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0020 | 0x0001 | 0x0004)
+    except Exception:  # noqa: BLE001 - borderless is cosmetic
+        pass
+
+
+def move_window(win: tk.Misc, x: int, y: int) -> None:
+    """Move a borderless window without letting Windows copy its old pixels."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetParent(int(win.winfo_id())) or int(win.winfo_id())
+        user32.SetWindowPos(hwnd, 0, x, y, 0, 0, 0x0001 | 0x0004 | 0x0100)   # NOSIZE|NOZORDER|NOCOPYBITS
+    except Exception:  # noqa: BLE001
+        win.geometry(f"+{x}+{y}")
+
+
+def attach_drag(win: tk.Misc, *widgets) -> None:
+    """Let a borderless window be dragged by its header widgets."""
+    state = {"offset": None}
+
+    def start(event) -> None:
+        state["offset"] = (event.x_root - win.winfo_rootx(), event.y_root - win.winfo_rooty())
+
+    def move(event) -> None:
+        offset = state["offset"]
+        if offset:
+            move_window(win, event.x_root - offset[0], event.y_root - offset[1])
+
+    def end(_event=None) -> None:
+        state["offset"] = None
+
+    for widget in widgets:
+        widget.configure(cursor="fleur")
+        widget.bind("<Button-1>", start)
+        widget.bind("<B1-Motion>", move)
+        widget.bind("<ButtonRelease-1>", end)
+
+
+def virtual_screen() -> "tuple[int, int, int, int]":
+    """(x, y, width, height) of the whole desktop, so a second monitor counts."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        return (user32.GetSystemMetrics(76), user32.GetSystemMetrics(77),
+                user32.GetSystemMetrics(78), user32.GetSystemMetrics(79))
+    except Exception:  # noqa: BLE001
+        return (0, 0, 1920, 1080)
+
+
+def panel_beside(anchor: tk.Misc, width: int, height: int,
+                 prefer: str = "right") -> "tuple[int, int]":
+    """Top-left corner for a panel that hugs `anchor` without ever covering it.
+
+    The panel stands `gap` px off the anchor and is centred on the anchor
+    vertically (not on the screen), so it stays level with the curator wherever
+    the curator sits. If the preferred side would run off the desktop the other
+    side is used; if neither fits - only when the panel is wider than the whole
+    desktop - it is clamped into the screen.
+    """
+    gap = 10
+    vx, vy, vw, vh = virtual_screen()
+    ax, ay = anchor.winfo_rootx(), anchor.winfo_rooty()
+    aw, ah = anchor.winfo_width(), anchor.winfo_height()
+    right, left = ax + aw + gap, ax - gap - width
+    order = (right, left) if prefer == "right" else (left, right)
+    x = next((edge for edge in order
+              if edge >= vx + 8 and edge + width <= vx + vw - 8), None)
+    if x is None:                          # no room either side: stay on screen
+        x = max(vx + 8, min(order[0], vx + vw - width - 8))
+    y = ay + (ah - height) // 2            # level with the curator
+    y = max(vy + 8, min(y, vy + vh - height - 60))
+    return x, y
+
+
+def panel_place(window: tk.Misc, width: int, height: int, side: str = "left",
+                anchor: "tk.Misc | None" = None) -> None:
+    """Park a secondary window beside the curator, or on a screen half.
+
+    With `anchor` the panel hugs that window - centred on it vertically, `gap`
+    px away - so it is close to the curator and never covers it. Without an
+    anchor it falls back to the old quarter/three-quarter screen split.
+    """
+    screen_w = window.winfo_screenwidth()
+    screen_h = window.winfo_screenheight() - 70      # keep the taskbar visible
+    width = max(200, min(int(width), screen_w - 16))
+    height = max(150, min(int(height), screen_h))
+    if anchor is not None and anchor.winfo_exists():
+        x, y = panel_beside(anchor, width, height, side)
+    else:
+        centre = screen_w * (0.25 if side == "left" else 0.75)
+        x = int(centre - width / 2)
+        x = max(8, min(x, screen_w - width - 8))
+        y = max(8, (screen_h - height) // 2)
+    window.geometry(f"{width}x{height}+{x}+{y}")
+    window.update_idletasks()          # maps the panel and lets Tk write its own style
+    strip_frame(window)                # then drop the caption: panels are borderless too
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetParent(int(window.winfo_id())) or int(window.winfo_id())
+        user32.SetWindowPos(hwnd, 0, x, y, width, height, 0x0004)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def place(window: tk.Misc, geometry: str, bias: float = 0.5):
+    """Resize the window to `WxH` and centre it on the primary screen.
+
+    Returns the (x, y, width, height) it applied so the borderless path can
+    re-issue the same size through Win32.
+    """
+    try:
+        width, height = (int(part) for part in str(geometry).lower().split("x", 1))
+    except (TypeError, ValueError):
+        window.geometry(str(geometry))
+        return None
+    screen_w = window.winfo_screenwidth()
+    screen_h = window.winfo_screenheight() - 70      # keep the taskbar visible
+    width = max(MIN_W, min(width, screen_w - 16))
+    height = max(MIN_H, min(height, screen_h - 16))
+    x = max(0, (screen_w - width) // 2)
+    y = max(0, int((screen_h - height) * bias))
+    if BORDERLESS:
+        # the frame is gone, so drop the window to keep the content where it was
+        y = min(y + CHROME_DROP, max(0, screen_h - height))
+    window.geometry(f"{width}x{height}+{x}+{y}")
+    if BORDERLESS:
+        # Tk re-issues a move/resize with the frame metrics it remembers, and this
+        # window no longer has a frame - every place() used to add ~16 px of width.
+        # Set the exact rect through Win32 so the size really is what was asked.
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetParent(int(window.winfo_id())) or int(window.winfo_id())
+            # Tk applies its own geometry on the next idle pass, with the frame it
+            # still remembers - so let it land first, then correct the rect.
+            window.update_idletasks()
+            user32.SetWindowPos(hwnd, 0, x, y, width, height, 0x0004)   # NOZORDER
+        except Exception:  # noqa: BLE001 - not mapped yet, or no Win32
+            pass
+    return x, y, width, height
+
+
+NOISE_MARKERS = (
+    "exception", "error", "categoryinfo", "fullyqualifiederrorid", "at line:",
+    "param(", "powershell", "copyright (c)", "cannot ", "does not exist",
+    "-file position", "-file parameter", "missing an argument",
+)
+
+
+def plausible_speech(line: str) -> bool:
+    """Reject the diagnostics that the listener merges into its stdout.
+
+    The listener runs with stderr piped into stdout so real failures surface, but
+    that also makes PowerShell banners, file paths and error text look exactly
+    like a recognised phrase - they used to land in the transcript *and* the
+    command history, which is what made the app look broken with no headset on.
+    """
+    text = " ".join(str(line).split())
+    if not text or len(text) > 90:
+        return False
+    low = text.lower()
+    if any(marker in low for marker in NOISE_MARKERS):
+        return False
+    return "\\" not in text          # a file path is never a spoken command
+
+
+def save_appearance(data: dict) -> None:
+    try:
+        APPEARANCE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+class CuratorApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.session = sc.Session(sc.load_config())
+        self.events: "queue.Queue" = queue.Queue()
+        self.control = sc.HERE / "snapshots" / "voice.control"
+        self.proc = None
+        self.listening = False
+        self._connecting = False     # listener being built off-thread
+        self.pending = None          # destructive action awaiting confirmation
+
+        self._user_idled = False
+        self._mic_off = False        # listener failed or died: drives the mute indicator
+        self._mic_retries = 0        # bounded auto-recovery attempts for a dead mic
+        self._last_mic_error = ""
+        self._connect_failed_at = 0.0
+        self.history: list = []      # this session's commands, oldest first
+        self.hist_pos = 0
+        self.feed: list = []         # merged command + feedback rows, newest last
+        self._dot_peak = 600         # auto-gain reference for the mic ring
+        self.art_url = None
+        self.art_source = None       # url of the cover currently on screen
+        self.art_img = None
+        self.editor = None           # the Appearance Toplevel, if open
+        self.commands_win = None     # the Commands reference Toplevel, if open
+        self.settings_win = None     # the Settings Toplevel, if open
+        self._editor_flash = False
+        self._progress_pct = 0.0
+        self._time_font = tkfont.Font(family="Segoe UI", size=7)
+        self._now_title = "nothing playing"
+        self._next_title = ""
+        self._next_artist = ""
+        self._fit_pending = False
+        self._holding = False        # push-to-talk key is down
+        self._last_action = ""       # what `undo` reverts
+        self._allow_prev = True      # Spotify's disallows for the current context
+        self._allow_next = True
+        self._wake = bool(load_appearance().get("wake_mode", False))  # hands-free wake word
+        self._voice_lock = threading.Lock()   # one listener at a time, always
+        self._feed_last = 0.0        # anti-spam clock for repeated identical rows
+        self._track_history: list = []   # (uri, title) recently seen, for undo
+        self._from_hold_at = 0.0     # push-to-talk bypasses the wake filter
+        self._track_state = None     # last seen track, for skip tracking
+        self._mic_ready = False      # listener has announced it is polling
+        self._hold_pending = False   # key pressed before the listener was ready
+        self._keys: "queue.Queue" = queue.Queue()
+        self._numpad = None          # the numpad-Enter hook, if it installed
+        self._total_ms = 0           # countdown state, refreshed by every poll
+        self._progress_ms = 0
+        self._playing = False
+        self._synced = time.monotonic()
+        self._queue_at = 0.0         # last /me/player/queue fetch
+        self._queue_dirty = 0.0      # re-fetch the queue every poll until this time
+        self._poll_now = threading.Event()   # wake the poller after a command
+        self._queue_track = None
+        self._next_art_url = None
+        self.next_art_img = None
+
+        self.theme = load_appearance()
+        root.title("Curator")
+        root.configure(bg=BG)
+        place(root, WINDOW)
+        root.minsize(MIN_W, MIN_H)
+        # pack() would otherwise grow the window back to its content's requested
+        # size; the compact window is sized from appearance.json and stays there.
+        root.pack_propagate(False)
+        self._status_text = ("", MUTED)     # no listening label any more
+
+        self._build()
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+        sc.preload_local_stt(self.session.config)   # avoid a slow first command
+        self.start_voice()
+        threading.Thread(target=self.poll_player, daemon=True).start()
+        root.after(100, self.pump)
+        root.after(500, self._tick_progress)
+        root.after(900, self._tick_mic)
+        root.after(300, self._start_numpad_watch)   # needs a mapped window handle
+        self._pump_after = root.after(20, self._pump_keys)
+
+    # ---------------------------------------------------------------- layout
+    def _build(self) -> None:
+        head = tk.Frame(self.root, bg=BG)
+        head.pack(fill="x", padx=(14, 6), pady=(9, 5))     # tight right edge: ring sits in the corner
+        # Centred on the header rather than packed left: place() ignores the
+        # widgets queued on the right, so the title sits on the window's midline.
+        title_label = tk.Label(head, text="Curator", bg=BG, fg=FG,
+                               font=(pick_family(HEADER_FONT), HEADER_SIZE))
+        title_label.place(relx=0.5, rely=0.5, anchor="center")
+        self.title_label = title_label
+        # Borderless means no OS buttons, so the header carries them: close, then
+        # minimise, then the mic ring, then the status word.
+        def hover(widget, normal: str, hot: str) -> None:
+            widget.bind("<Enter>", lambda _e: widget.configure(fg=hot))
+            widget.bind("<Leave>", lambda _e: widget.configure(fg=normal))
+
+        close_btn = tk.Label(head, text="\u2715", bg=BG, fg=ERR, font=("Segoe UI", 10),
+                             cursor="hand2", padx=7)
+        close_btn.pack(side="right", padx=(0, 0))
+        close_btn.bind("<Button-1>", lambda _e: self.quit())
+        hover(close_btn, ERR, "#ff9fb0")
+        min_btn = tk.Label(head, text="\u2013", bg=BG, fg=MUTED, font=("Segoe UI", 12, "bold"),
+                           cursor="hand2", padx=7)
+        min_btn.pack(side="right")
+        min_btn.bind("<Button-1>", lambda _e: self.minimize())
+        hover(min_btn, MUTED, FG)
+        # mic indicator: red ring that fills as sound arrives; it stands in for the
+        # word "listening".
+        self.dot = tk.Canvas(head, width=32, height=32, bg=BG, highlightthickness=0)
+        self.dot.pack(side="right", padx=(8, 3))
+        self.status = tk.Label(head, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9))
+        self.status.pack(side="right", padx=(0, 5))
+        for widget in (head, title_label):
+            widget.configure(cursor="fleur")
+            widget.bind("<Button-1>", self._drag_start)
+            widget.bind("<B1-Motion>", self._drag_move)
+            widget.bind("<ButtonRelease-1>", self._drag_end)
+
+        card = tk.Frame(self.root, bg=PANEL)
+        card.pack(fill="x", padx=14, pady=3)
+        body = tk.Frame(card, bg=PANEL)
+        body.pack(fill="x", padx=7, pady=(3, 0))
+        # Exact pixel box for the cover: a text-unit width/height would leave dead
+        # bands around the image and clamp it. pack_propagate keeps it square. Its
+        # size is set further down so it spans title-top to bar-bottom exactly.
+        holder = tk.Frame(body, bg=PANEL2, width=ART_SIZE, height=ART_SIZE)
+        holder.pack(side="left", padx=(0, 7))
+        holder.pack_propagate(False)
+        self.art = tk.Label(holder, bg=PANEL2, text="♪", fg=MUTED, bd=0,
+                            font=("Segoe UI", max(14, ART_SIZE // 4)))
+        self.art.pack(fill="both", expand=True)
+
+        right = tk.Frame(body, bg=PANEL)
+        right.pack(side="left", fill="both", expand=True)
+        upper = tk.Frame(right, bg=PANEL)
+        upper.pack(fill="x")
+        # Up next sits ABOVE the bar, far right, so the bar itself can run the
+        # full width of the card underneath it.
+        nxt = tk.Frame(upper, bg=PANEL)
+        nxt.pack(side="right")
+        self.next_block = nxt
+        # The caption carries the queue position: "Up Next... [1/2]" is the first
+        # of two queued songs. Kept as an attribute so update_next can rewrite it.
+        self.next_caption = tk.Label(nxt, text="Up Next...", bg=PANEL,
+                                     fg=blend(MUTED, PANEL, 0.7), font=("Segoe UI", 7))
+        self.next_caption.pack(anchor="e")
+        line = tk.Frame(nxt, bg=PANEL)
+        line.pack(anchor="e")
+        # Name over artist, so the preview has room to say who it is - the text
+        # block takes whatever the card can spare to the left of the cover.
+        words = tk.Frame(line, bg=PANEL)
+        words.pack(side="left", fill="x", expand=True, padx=(0, 5))
+        self.next_title = tk.Label(words, text="", bg=PANEL, fg=blend(MUTED, PANEL, 0.85),
+                                   font=("Segoe UI", 8), anchor="e")
+        self.next_title.pack(fill="x")
+        self.next_artist = tk.Label(words, text="", bg=PANEL, fg=blend(MUTED, PANEL, 0.6),
+                                    font=("Segoe UI", 7), anchor="e")
+        self.next_artist.pack(fill="x")
+        nxt_holder = tk.Frame(line, bg=PANEL2, width=NEXT_ART, height=NEXT_ART)
+        nxt_holder.pack(side="right")
+        nxt_holder.pack_propagate(False)
+        self.next_art_holder = nxt_holder
+        self.next_art = tk.Label(nxt_holder, bg=PANEL2, text="", bd=0)
+        self.next_art.pack(fill="both", expand=True)
+
+        info = tk.Frame(upper, bg=PANEL)
+        info.pack(side="left", fill="both", expand=True, pady=(3, 0))
+        row = tk.Frame(info, bg=PANEL)
+        row.pack(fill="x")
+        self.track = tk.Label(row, text="nothing playing", bg=PANEL, fg=FG,
+                              font=("Segoe UI", 11, "bold"), anchor="w")
+        self.track.pack(side="left")
+        self.artist = tk.Label(info, text="", bg=PANEL, fg=MUTED, font=("Segoe UI", 9), anchor="w")
+        self.artist.pack(fill="x")
+        self.right = right
+        # Real font objects: the titles are fitted in pixels, so their metrics
+        # have to be measurable, not just a size tuple.
+        self._track_font = tkfont.Font(font=self.track.cget("font"))
+        self._next_font = tkfont.Font(font=self.next_title.cget("font"))
+        self._next_artist_font = tkfont.Font(font=self.next_artist.cget("font"))
+
+        # White bar on a quiet track, with a black playhead carrying the current
+        # time and the total length printed at the far right.
+        self.progress = tk.Canvas(right, height=BAR_H, bg=PANEL, highlightthickness=0)
+        self.progress.pack(fill="x", pady=(2, 0))
+        self.progress.bind("<Configure>", lambda e: self._draw_progress())
+
+        # The cover spans title-top to bar-bottom: measure the stacked rows and
+        # square the art to them, so the three edges line up on any font size.
+        self.root.update_idletasks()
+        self._art_px = max(24, upper.winfo_reqheight() + 2 + BAR_H)
+        holder.configure(width=self._art_px, height=self._art_px)
+
+        # The old footer row lived here instead: three compact buttons under the
+        # track keep every action reachable without a separate strip.
+        tools = tk.Frame(card, bg=PANEL)
+        tools.pack(fill="x", padx=7, pady=(3, 6))
+        self.mic_btn = pressable(tk.Button(tools, text="Mic", bg=PANEL2,
+                                           fg=OK if self._wake else WARN, relief="flat",
+                                           font=("Segoe UI", 8), width=4,
+                                           command=self.toggle_mic))
+        self.mic_btn.pack(side="left")
+        pressable(tk.Button(tools, text="Cmds", bg=PANEL2, fg=ACCENT2, relief="flat",
+                            font=("Segoe UI", 8), width=5,
+                            command=self.open_commands)).pack(side="left", padx=3)
+        self.theme_btn = pressable(tk.Button(tools, text="Theme", bg=PANEL2, fg=ACCENT,
+                                             relief="flat", font=("Segoe UI", 8), width=5,
+                                             command=self.open_editor))
+        self.theme_btn.pack(side="left")
+        pressable(tk.Button(tools, text="Setup", bg=PANEL2, fg=MUTED, relief="flat",
+                            font=("Segoe UI", 8), width=5,
+                            command=self.open_settings)).pack(side="left", padx=(3, 0))
+        # No separate Wake button: Mic *is* the listening switch (the user asked
+        # for one control, not two that do the same thing).
+        # Transport at the far right of the same row: back, play/pause, next.
+        # The middle glyph follows the real player state, not a local guess.
+        transport = tk.Frame(tools, bg=PANEL)
+        transport.pack(side="right")
+        self.prev_btn = IconButton(transport, "prev", lambda: self.playback("prev"))
+        self.prev_btn.pack(side="left", padx=(0, 3))
+        self.play_btn = IconButton(transport, "play", self.toggle_playing)
+        self.play_btn.pack(side="left", padx=(0, 3))
+        self.next_btn = IconButton(transport, "next", lambda: self.playback("next"))
+        self.next_btn.pack(side="left")
+
+        # Pack the fixed-height pieces BEFORE the expanding transcript: in Tk the
+        # first packed widget gets its space first, so an expand=True text box
+        # packed early starves everything after it.
+        entry_row = tk.Frame(self.root, bg=PANEL2)
+        entry_row.pack(side="bottom", fill="x", padx=14, pady=(0, 4))
+        prompt = tk.Label(entry_row, text="›", bg=PANEL2, fg=ACCENT, anchor="center",
+                          font=("Consolas", 12))
+        prompt.pack(side="left", fill="y", padx=(8, 5))    # centred on the input's height
+        self.entry = tk.Entry(entry_row, bg=PANEL2, fg=FG, insertbackground=ACCENT, relief="flat",
+                              font=("Consolas", FONT_SIZE))
+        self.entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 8))
+        self.entry.bind("<Return>", self.submit_typed)
+        self.entry.bind("<Up>", self.history_back)
+        self.entry.bind("<Down>", self.history_forward)
+        self.entry.focus_set()
+        # Enter works from anywhere in the window, so a stolen focus (device toast,
+        # alt-tab, clicking the transcript) never makes typing look broken.
+        self.root.bind("<Return>", self.submit_typed)
+        self.root.bind("<Button-1>", lambda _e: self.entry.focus_set(), add="+")
+        self.root.bind("<FocusIn>", self._focus_entry)
+        self.root.after(180, self._go_borderless)
+        self.root.bind("<FocusOut>", self._focus_out)
+        self.entry.bind("<KeyPress>", self._entry_key)
+
+        # One merged activity box: commands and their feedback share a single
+        # last-5 list, so the same thing is never listed twice in two places.
+        self.log = tk.Text(self.root, height=FEED_LINES, width=1, bg=PANEL, fg=FG, relief="flat",
+                           font=("Consolas", FONT_SIZE - 1), wrap="word", padx=8, pady=5,
+                           selectbackground=PANEL, selectforeground=FG,
+                           exportselection=False, takefocus=0, cursor="arrow")
+        self.log.pack(fill="both", expand=True, padx=14, pady=(0, 5))
+        self.log.tag_configure("heard", foreground=MUTED)
+        self.log.tag_configure("cmd", foreground=ACCENT)
+        self.log.tag_configure("muted", foreground=MUTED)
+        self.log.tag_configure("ok", foreground=OK)
+        self.log.tag_configure("err", foreground=ERR)
+        self.log.tag_configure("info", foreground=ACCENT)
+        self.log.configure(state="disabled")
+        self.log.bind("<MouseWheel>", self._log_wheel)   # scroll back through results
+        self._render_feed()
+        self._fit_soon()              # a theme rebuild can change the card width
+
+    # ------------------------------------------------------------- drawing
+    def _draw_progress(self) -> None:
+        """White bar, slim black playhead, current time above it, total at the right.
+
+        The tick is a 2 px needle pinned to the exact position, and the time sits
+        above the track instead of inside a black box, so the needle never grows
+        into a wide block. The track stops short of the total-length text.
+        """
+        bar = self.progress
+        bar.delete("all")
+        width, height = bar.winfo_width(), bar.winfo_height()
+        if width <= 1 or height <= 1:
+            return
+        mid = height - 4                     # track sits low: the time lives above
+        label = mmss(self._total_ms) if self._total_ms else ""
+        gap = self._time_font.measure(label) + 7 if label else 0
+        end = max(10, width - gap)           # right end of the track itself
+        bar.create_rectangle(0, mid - 2, end, mid + 2,
+                             fill=blend(MUTED, PANEL, 0.25), outline="")
+        done = min(int(round(end * self._progress_pct)), end)
+        bar.create_rectangle(0, mid - 2, done, mid + 2, fill=WHITE, outline="")
+        if not self._total_ms:
+            return
+        bar.create_text(width - 1, mid, text=label, anchor="e",
+                        fill=WHITE, font=("Segoe UI", 7))
+        now = mmss(self._elapsed_ms())
+        half = self._time_font.measure(now) / 2
+        text_x = max(half + 1, min(done, width - half - 1))
+        bar.create_line(done, 11, done, mid + 2, fill="#000000", width=2)
+        bar.create_text(text_x, 0, text=now, anchor="n", fill=WHITE,
+                        font=("Segoe UI", 7))
+
+    def _elapsed_ms(self) -> float:
+        """Position in the track right now, extrapolated from the last poll."""
+        if not self._playing:
+            return self._progress_ms
+        return self._progress_ms + (time.monotonic() - self._synced) * 1000
+
+    def _draw_dot(self, level: int = 0) -> None:
+        """Antialiased ring that fills clockwise with the mic level.
+
+        A square-root curve over a decaying peak: quiet mics still produce a
+        visible red arc instead of sitting at one notch, and a mute slash shows
+        when nothing is being recorded.
+        """
+        pct = 0.0
+        if self.listening:
+            self._dot_peak = max(level, self._dot_peak * 0.985, 120)
+            pct = min(1.0, (level / self._dot_peak) ** 0.5) if level else 0.0
+        key = (round(pct, 2), self.listening)
+        if key == getattr(self, "_dot_key", None):
+            return                            # nothing changed: skip the redraw
+        self._dot_key = key
+        try:
+            track = blend(MUTED, BG, 0.55)     # visible, but quiet next to a red arc
+            self._dot_img = ring_photo(32, pct, DOT, track, self.listening)
+        except Exception:  # noqa: BLE001 - no PIL: plain canvas fallback
+            self.dot.delete("all")
+            self.dot.create_oval(4, 4, 28, 28, width=2,
+                                 outline=DOT if self.listening else MUTED)
+            return
+        self.dot.delete("all")
+        self.dot.create_image(16, 16, image=self._dot_img)
+
+    def write(self, text: str, tag: str) -> None:
+        """Append one feedback row to the merged list."""
+        self._feed_add(f"  {text}", tag)
+
+    def _feed_add(self, text: str, tag: str) -> None:
+        """Add a row; the whole session stays scrollable, newest at the bottom.
+
+        Identical rows arriving back to back are dropped: a retry loop used to fill
+        the whole box with the same line.
+        """
+        now = time.monotonic()
+        if self.feed and self.feed[-1][0] == text and now - self._feed_last < 3.0:
+            return
+        self._feed_last = now
+        self.feed.append((text, tag))
+        del self.feed[:-FEED_HISTORY]
+        self._render_feed()
+
+    def _render_feed(self) -> None:
+        """Redraw the merged box without moving a view the user scrolled back."""
+        # follow the newest row only when the view already sits at the bottom:
+        # reading older results must not be yanked forward by new feedback
+        follow = self.log.yview()[1] >= 0.999
+        top = self.log.yview()[0]
+        self.log.configure(state="normal")
+        self.log.delete("1.0", "end")
+        if not self.feed:
+            self.log.insert("end", "no commands yet \u2014 say or type one", "muted")
+        else:
+            for index, (text, tag) in enumerate(self.feed):
+                # no trailing newline: it made a 1-row box show a blank line
+                self.log.insert("end", ("\n" if index else "") + text, tag)
+        if follow:
+            self.log.see("end")
+        else:
+            self.log.yview_moveto(top)     # stay where the user was reading
+        self.log.configure(state="disabled")
+
+    def _log_scroll(self, lines: int) -> None:
+        """Scroll the activity log by `lines` (negative = older)."""
+        self.log.yview_scroll(int(lines), "units")
+
+    def _log_wheel(self, event) -> str:
+        """Mouse wheel over the log scrolls the log, not the window."""
+        steps = max(1, abs(int(getattr(event, "delta", 0))) // 120)
+        self._log_scroll(-2 * steps if event.delta > 0 else 2 * steps)
+        return "break"
+
+    def open_settings(self) -> None:
+        """Input device, hold key and recognition settings, without editing JSON."""
+        if self.settings_win is not None and self.settings_win.winfo_exists():
+            self.settings_win.lift()
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Settings")
+        win.configure(bg=BG)
+        self.settings_win = win
+        config = dict(sc.load_config())
+
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=8, pady=(7, 3))
+        bullet = tk.Label(head, text="\u25cf", bg=BG, fg=ACCENT2, font=("Segoe UI", 10))
+        bullet.pack(side="left")
+        caption = tk.Label(head, text=" Settings", bg=BG, fg=FG, font=("Segoe UI", 11, "bold"))
+        caption.pack(side="left")
+        close = tk.Label(head, text="\u2715", bg=BG, fg=ERR, font=("Segoe UI", 10),
+                         padx=6, cursor="hand2")
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda _e: win.destroy())
+        attach_drag(win, head, caption, bullet)
+
+        body = tk.Frame(win, bg=BG)
+        body.pack(padx=10, pady=(2, 4))
+
+        def row(label: str) -> tk.Frame:
+            line = tk.Frame(body, bg=BG)
+            line.pack(fill="x", pady=2)
+            tk.Label(line, text=label, bg=BG, fg=MUTED, width=12, anchor="w",
+                     font=("Segoe UI", 8)).pack(side="left")
+            return line
+
+        def pick(line: tk.Frame, values: list, current: str):
+            """Dropdown plus its widget (the tooltip needs the widget)."""
+            var = tk.StringVar(value=current)
+            menu = tk.OptionMenu(line, var, *values)
+            menu.configure(bg=PANEL2, fg=FG, activebackground=PANEL2, activeforeground=FG,
+                           highlightthickness=0, bd=0, width=24, anchor="w",
+                           font=("Segoe UI", 8))
+            menu["menu"].configure(bg=PANEL2, fg=FG, activebackground=ACCENT,
+                                   activeforeground=BG, font=("Segoe UI", 8))
+            menu.pack(side="left")
+            return var, menu
+
+        def field(line: tk.Frame, value):
+            var = tk.StringVar(value=str(value))
+            entry = tk.Entry(line, textvariable=var, width=8, bg=PANEL2, fg=FG, bd=0,
+                             insertbackground=FG, font=("Segoe UI", 8))
+            entry.pack(side="left")
+            return var, entry
+
+        devices = sc.list_input_devices()
+        labels = [f"{index} \u00b7 {name[:21]}" for index, name in devices] \
+            or ["0 \u00b7 default device"]
+        current_device = config.get("mic_device", 0)
+        device_var, device_widget = pick(
+            row("input device"), labels,
+            next((lab for lab in labels if lab.split(" ")[0] == str(current_device)), labels[0]))
+        Tooltip(device_widget,
+                "Which microphone records your commands.\n"
+                "Pick your headset or SteelSeries Sonar here; Apply restarts the listener.")
+
+        by_label = {spec[2]: name for name, spec in sc.HOLD_KEYS.items()}
+        chosen_key = config.get("hold_key", "numpad_enter")
+        key_var, key_widget = pick(
+            row("hold key"), list(by_label),
+            sc.HOLD_KEYS.get(chosen_key, sc.HOLD_KEYS["numpad_enter"])[2])
+        Tooltip(key_widget,
+                "Push-to-talk key: hold it, speak, release.\n"
+                "Numpad Enter keeps the regular Enter free for typing. "
+                "Numpad Enter needs the extended key flag, which is why the plain "
+                "Enter still submits the text box.")
+
+        global_var = tk.BooleanVar(value=bool(config.get("hold_key_global")))
+        global_widget = tk.Checkbutton(
+            row("works from"), text="any app (key keeps working there)",
+            variable=global_var, bg=BG, fg=FG, selectcolor=PANEL2,
+            activebackground=BG, activeforeground=FG, highlightthickness=0,
+            bd=0, font=("Segoe UI", 8))
+        global_widget.pack(side="left")
+        Tooltip(global_widget,
+                "Off: a hold only records while the Curator window is focused.\n"
+                "On: it records from any app. The key is not swallowed there, so the "
+                "other app still receives it.")
+
+        model_var, model_widget = pick(
+            row("whisper model"), ["tiny.en", "base.en", "small.en"],
+            str((config.get("local_stt") or {}).get("model") or "tiny.en"))
+        Tooltip(model_widget,
+                "tiny.en - fastest (~0.3 s), ~75 MB, what this app ships with.\n"
+                "base.en - about 2x slower, noticeably better with noise and names.\n"
+                "small.en - most accurate, roughly 4x slower on CPU; heavy for a 500 ms "
+                "command.\nSwitching downloads the model once (no account needed).")
+        tk.Label(body, bg=BG, fg=blend(MUTED, BG, 0.75), justify="left", wraplength=300,
+                 font=("Segoe UI", 7),
+                 text="tiny.en fastest  \u00b7  base.en better on noise, ~2x slower  "
+                      "\u00b7  small.en most accurate, ~4x slower").pack(anchor="w")
+
+        threshold_var, threshold_widget = field(row("wake level"),
+                                                config.get("voice_threshold", 900))
+        Tooltip(threshold_widget,
+                "How loud the microphone must be for wake mode to count it as speech "
+                "(peak level). 900 is the default; raise it in a noisy room, lower it "
+                "for a quiet mic.")
+
+        silence_var, silence_widget = field(row("pause ms"),
+                                            config.get("voice_silence_ms", 650))
+        Tooltip(silence_widget,
+                "How long you have to stop talking before wake mode sends the clip. "
+                "650 ms is the default; lower is snappier but can cut you off mid-sentence.")
+
+        def apply() -> None:
+            try:
+                device = int(device_var.get().split(" ")[0])
+            except ValueError:
+                device = 0
+            config.update({
+                "mic_device": device,
+                "hold_key": by_label.get(key_var.get(), "numpad_enter"),
+                "hold_key_global": bool(global_var.get()),
+                "voice_threshold": int(threshold_var.get() or 900),
+                "voice_silence_ms": int(silence_var.get() or 650),
+            })
+            stt = dict(config.get("local_stt") or {})
+            stt.update({"enabled": True, "model": model_var.get()})
+            config["local_stt"] = stt
+            sc.save_config(config)
+            self._start_numpad_watch()      # new key takes effect immediately
+            self.restart_listener()         # new device / model takes effect too
+            self.write("settings saved - key, device and model applied", "info")
+
+        bar = tk.Frame(win, bg=BG)
+        bar.pack(pady=(2, 6))
+        apply_btn = pressable(tk.Button(bar, text="Apply", width=7, relief="flat",
+                                        font=("Segoe UI", 8), command=apply))
+        apply_btn.pack(side="left", padx=3)
+        Tooltip(apply_btn, "Save: writes config.json, re-arms the hold key and restarts "
+                           "the listener so device/model changes take effect now.")
+        close_btn = pressable(tk.Button(bar, text="Close", width=7, relief="flat",
+                                        font=("Segoe UI", 8),
+                                        command=lambda: win.destroy()))
+        close_btn.pack(side="left", padx=3)
+        Tooltip(close_btn, "Close without saving anything else.")
+
+        win.update_idletasks()
+        panel_place(win, win.winfo_reqwidth() + 20, win.winfo_reqheight(), "right",
+                    anchor=self.root)
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+
+    def open_commands(self) -> None:
+        """The reference behind the Commands button and "system command".
+
+        One card per group, built from VOICE_HELP, so the list can never drift
+        from what the matcher actually accepts. Reopening just raises it.
+        """
+        if self.commands_win is not None and self.commands_win.winfo_exists():
+            self.commands_win.deiconify()
+            self.commands_win.lift()
+            self.commands_win.focus_force()
+            return
+        win = tk.Toplevel(self.root)
+        self.commands_win = win
+        win.title("Commands")
+        win.configure(bg=BG)
+        win.transient(self.root)
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=14, pady=(10, 3))
+        title = tk.Label(head, text="\u25cf Commands", bg=BG, fg=FG,
+                         font=("Segoe UI", 13, "bold"))
+        title.pack(side="left")
+        close = tk.Label(head, text="\u2715", bg=BG, fg=ERR, cursor="hand2",
+                         font=("Segoe UI", 10), padx=6)
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda _e: win.destroy())
+        attach_drag(win, head, title)
+        tk.Label(win, text="hold NUM ENTER, say one of these, release \u00b7 Esc closes",
+                 bg=BG, fg=MUTED,
+                 font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(0, 8))
+        body = tk.Frame(win, bg=BG)
+        body.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+        rows = [("keys", ["hold NUM ENTER to talk", "release to send",
+                          "Mic = microphone on/off"])] + list(sc.VOICE_HELP)
+        for index, (group, examples) in enumerate(rows):
+            card = tk.Frame(body, bg=PANEL if index % 2 == 0 else PANEL2)
+            card.pack(fill="x", pady=2)
+            tk.Label(card, text=group.upper(), bg=card["bg"], fg=ACCENT2, anchor="nw",
+                     width=10, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(10, 6), pady=7)
+            tk.Label(card, text="   \u00b7   ".join(examples), bg=card["bg"], fg=FG, anchor="w",
+                     justify="left", wraplength=470,
+                     font=("Segoe UI", 10)).pack(side="left", fill="x", expand=True, pady=7)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+        win.update_idletasks()
+        height = min(win.winfo_reqheight(), self.root.winfo_screenheight() - 120)
+        # hugs the curator on its left: the editor hugs the right, so the two
+        # panels never land on each other and neither covers the curator
+        panel_place(win, 620, height, "left", anchor=self.root)
+        win.lift()
+        win.focus_set()               # so Esc reaches the window that was just opened
+
+    #: What each refused player action means to a human. Spotify answers with a
+    #: bare "Restriction violated" 403, which told the user nothing.
+    RESTRICTION_MESSAGES = {
+        "play": "Spotify won't resume right now (an ad, or the device is restricted)",
+        "pause": "Spotify won't pause right now",
+        "next": "Spotify won't skip forward - nothing after this track",
+        "prev": "Spotify won't go back - this is the start of the playlist",
+        "seek": "Spotify won't seek in this track",
+        "repeat": "Spotify won't change repeat right now",
+        "shuffle": "Spotify won't change shuffle right now",
+        "volume": "this device won't take a volume change",
+        "like": "Spotify refused the library change",
+    }
+
+    def remembered_previous(self) -> str:
+        """URI of the song the app saw playing before the current one, if any."""
+        current = (self._track_state or {}).get("uri") or ""
+        return next((uri for uri, _title in reversed(self._track_history)
+                     if uri and uri != current), "")
+
+    def playback(self, action: str) -> None:
+        """Run a player action off the UI thread; the API call takes ~0.3 s."""
+        # Asking to pause what is already paused (or play what is already playing)
+        # was a pointless call that Spotify sometimes refuses - answer it locally.
+        if action == "play" and self._playing:
+            self.events.put(("info", "already playing"))
+            return
+        if action == "pause" and not self._playing:
+            self.events.put(("info", "already paused"))
+            return
+        if action == "prev":
+            previous = self.remembered_previous()
+            if previous:                       # Spotify refuses `previous` here
+                self.play_uri(previous, "back to the earlier song")
+                return
+        before = (self._track_state or {}).get("uri") or ""
+
+        def run() -> None:
+            try:
+                self.events.put(("ok", sc._do(action, self.session)))
+            except sc.SpotifyError as exc:
+                self.events.put(("err", self.friendly_error(action, exc)))
+            except sc.PlanError as exc:
+                self.events.put(("err", str(exc)))
+            finally:
+                self.refresh_now(queue=False)
+
+        threading.Thread(target=run, daemon=True).start()
+        if action in ("next", "prev"):
+            self.root.after(1500, lambda: self._explain_no_change(action, before))
+
+    def play_uri(self, uri: str, message: str) -> None:
+        """Play one track by URI in a worker thread (used as the 'go back' fallback)."""
+        def run() -> None:
+            try:
+                self.session.request("PUT", "/me/player/play", body={"uris": [uri]})
+                self.events.put(("ok", message))
+            except sc.SpotifyError as exc:
+                self.events.put(("err", self.friendly_error("play", exc)))
+            finally:
+                self.refresh_now(queue=False)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def friendly_error(self, action: str, exc) -> str:
+        """Turn Spotify's raw status text into something the user can act on."""
+        status = getattr(exc, "status", 0)
+        text = str(exc)
+        if status == 404:
+            return "no active device - open Spotify on this PC first"
+        if status == 403:
+            if "Restriction" in text:
+                return self.RESTRICTION_MESSAGES.get(
+                    action, f"Spotify refused this action ({action})")
+            if "scope" in text.lower():
+                return f"Spotify needs more permissions for {action} - run: py -3 spotify_curator.py login"
+        return text
+
+    def _explain_no_change(self, action: str, before: str) -> None:
+        """Spotify accepts a skip that cannot move. For `next`, make one happen.
+
+        With nothing queued and no playlist context there is genuinely nowhere to
+        go, so the curator lines up the closest song by the same artists (the same
+        similarity `mix` uses) and skips onto it. `prev` cannot be manufactured
+        that way, so it just says why.
+        """
+        after = (self._track_state or {}).get("uri") or ""
+        if not before or after != before:
+            return
+        if action == "next":
+            threading.Thread(target=self._continue_spotify_order, daemon=True).start()
+            return
+        self.write("nothing before this track", "info")
+
+    def _continue_spotify_order(self) -> None:
+        """Continue in Spotify's own order when there is no queue to skip into.
+
+        The obvious thing - "whatever Spotify would play next" - is autoplay, and
+        that is not exposed by the Web API. What is available is the album's own
+        sequence: start the album as the context at the *next* track, so playback
+        carries on the way Spotify itself would. No curated similarity involved.
+        """
+        state = self._track_state or {}
+        album = state.get("album_uri") or ""
+        number = int(state.get("track_number") or 0)
+        total = int(state.get("album_total") or 0)
+        try:
+            if album and 0 < number < total:
+                # offset.position is 0-based; the current track is number-1, so the
+                # next track sits exactly at `number`
+                self.session.request("PUT", "/me/player/play",
+                                     body={"context_uri": album,
+                                           "offset": {"position": number}})
+                self.events.put(("ok", "nothing queued - continuing the album"))
+                self.refresh_now(queue=True)
+                return
+            self.events.put(("info", "end of the album - queue a song or open a playlist"))
+        except sc.SpotifyError as exc:
+            self.events.put(("err", self.friendly_error("next", exc)))
+
+    def wake_phrase(self) -> str:
+        """The catchphrase that starts a hands-free request."""
+        return "system command"
+
+    def strip_wake(self, phrase: str) -> "str | None":
+        """Text after the catchphrase, or None when it was not spoken.
+
+        "system command play worth it" -> "play worth it"; the phrase alone -> "".
+        """
+        text = " ".join(str(phrase).lower().split())
+        wake = self.wake_phrase()
+        if text.startswith(wake):
+            return text[len(wake):].strip(" ,.-")
+        found = text.find(wake)
+        if found >= 0:
+            return text[found + len(wake):].strip(" ,.-")
+        return None
+
+    def set_wake(self, on: bool) -> None:
+        """Turn hands-free wake-word listening on or off (restarts the listener)."""
+        if on == self._wake:
+            return
+        self._wake = on
+        self.save_setting("wake_mode", on)
+        self.write("wake mode on - say 'system command' then your request" if on
+                   else "wake mode off - push-to-talk only", "info")
+        self._sync_mic_btn()
+        self.restart_listener()
+        # after the restart: starting the listener sets "connecting mic", which
+        # would otherwise wipe the wake indicator a moment later
+        self.set_status("wake" if on else "listening", ACCENT2 if on else OK)
+
+    def restart_listener(self) -> None:
+        """Drop the current listener and start one with the right mode.
+
+        Waits for the old process to actually exit: starting the replacement while
+        the old one is still alive gave two listeners on one control file, and
+        every utterance was then transcribed (and acted on) twice.
+        """
+        proc, self.proc = self.proc, None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:  # noqa: BLE001 - never block a restart on a dead pid
+                pass
+        self.listening = False
+        self._mic_ready = False
+        self._mic_retries = 0
+        self._user_idled = False
+        self.start_voice()
+
+    def save_setting(self, key: str, value) -> None:
+        """Persist one setting in appearance.json next to the theme."""
+        data = dict(load_appearance())
+        data[key] = value
+        save_appearance(data)
+
+
+    def undo_last_action(self) -> str:
+        """Undo the last command, restoring the earlier song by URI when needed.
+
+        Spotify refuses `previous` at the start of a context (403), which is what
+        made undo fail; the URI the app saw playing a moment ago always works.
+        """
+        previous = self.remembered_previous()
+        action = self._last_action
+        uses_track = action not in ("play", "pause", "like", "unlike")
+        return sc.undo_last(self.session, action, previous if uses_track else "")
+
+    def _sync_transport(self) -> None:
+        """Grey out a skip the current context forbids (Spotify would 403 it)."""
+        if getattr(self, "prev_btn", None) is None:
+            return
+        self.prev_btn.set_enabled(self._allow_prev)
+        self.next_btn.set_enabled(self._allow_next)
+
+    def toggle_playing(self) -> None:
+        """Play/pause button: acts on the state the poller last reported."""
+        self.playback("pause" if self._playing else "play")
+
+    def _sync_play_btn(self) -> None:
+        """Pause icon while playing, play icon while paused."""
+        if getattr(self, "play_btn", None) is None:
+            return
+        self.play_btn.set_icon("pause" if self._playing else "play")
+
+    def set_status(self, text: str, colour: str = MUTED) -> None:
+        self._status_text = (text, colour)
+        # the red ring now says "listening"; anything else keeps its own word
+        self.status.configure(text="" if text == "listening" else text, fg=colour)
+        self._sync_mic_btn()
+        self._draw_dot(0)
+
+    def _tick_mic(self) -> None:
+        """Keep the microphone healthy without announcing a listening state.
+
+        Voice only happens while numpad Enter is held, so a quiet window is the
+        normal state and there is nothing to print. This tick only reports the
+        odd states (recording, still starting, dead) and retries a listener that
+        is not up or died - e.g. a headset re-plugged mid-session - up to
+        MIC_RETRIES attempts.
+        """
+        dead_mic = self._mic_off and not self.listening
+        if self._holding:
+            self.status.configure(text="Recording", fg=DOT)
+        elif not self._mic_ready and not dead_mic:
+            self.status.configure(text="mic starting\u2026", fg=WARN)
+        elif dead_mic:
+            text = ("mic off \u00b7 click Mic" if self._mic_retries >= MIC_RETRIES
+                    else "mic off \u00b7 typing still works")
+            self.status.configure(text=text, fg=WARN)
+        else:
+            # back to whatever the app last said - usually nothing at all
+            self.set_status(*self._status_text)
+        self.root.after(1000, self._tick_mic)     # reschedule first: never die here
+        if (not self.listening and not self._connecting and not self._user_idled
+                and self.proc is None and self._mic_retries < MIC_RETRIES
+                and time.time() - self._connect_failed_at > 4):
+            self.start_voice()
+
+    # ------------------------------------------------------------ borderless
+    def _go_borderless(self) -> None:
+        """Drop the OS title bar and resize frame, keeping the taskbar button.
+
+        overrideredirect() would also remove the taskbar entry, so the styles are
+        stripped directly instead: no caption, no thick frame, still minimisable.
+        """
+        if not BORDERLESS:
+            return
+        try:
+            strip_frame(self.root)
+            place(self.root, WINDOW)      # the frame's pixels went to the client area
+            log_focus("window is borderless")
+        except Exception as exc:  # noqa: BLE001
+            log_focus(f"borderless failed: {exc}")
+
+    def minimize(self) -> None:
+        """Header button: minimise to the taskbar (the OS button is gone)."""
+        try:
+            self.root.iconify()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _drag_start(self, event) -> None:
+        self._drag_offset = (event.x_root - self.root.winfo_rootx(),
+                             event.y_root - self.root.winfo_rooty())
+        self._drag_last = 0.0
+
+    def _drag_move(self, event) -> None:
+        """Move the window while dragging the header.
+
+        Moving through Win32 with SWP_NOCOPYBITS rather than wm geometry: the
+        default move copies the old client pixels into the new position, and Tk
+        does not repaint the parts it thinks are unchanged, which left a trail
+        of stale pixels (the smearing). Forcing the client to be invalidated
+        makes it repaint every move. Moves are also capped at ~80/s, because
+        a mouse can fire far more motion events than the window can paint.
+        """
+        offset = getattr(self, "_drag_offset", None)
+        if not offset:
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_drag_last", 0.0) < 0.012:
+            return
+        self._drag_last = now
+        move_window(self.root, event.x_root - offset[0], event.y_root - offset[1])
+
+    def _drag_end(self, event=None) -> None:
+        """Finish the drag.
+
+        Tk is deliberately not told the new position: wm geometry re-issues the
+        size along with the move, and the frame metrics it remembers for this
+        borderless window add ~16 px of width. The position is read back from
+        Windows on the next drag, and anything that places the window (theme
+        change, restart) recomputes an absolute spot anyway.
+        """
+        self._drag_offset = None
+
+    def _focus_entry(self, event=None) -> None:
+        """Keep the input box focused whenever the window itself takes focus."""
+        if event is None or event.widget is self.root:
+            log_focus(f"window focused -> caret to input (event={getattr(event, 'widget', None)!r})")
+            self.entry.focus_set()
+
+    def _entry_key(self, event=None) -> None:
+        """Log keystrokes that arrive while another window is foreground."""
+        if event is not None and not foreground_is(self.root):
+            log_focus(f"KEY {event.keysym!r} arrived while another window was foreground")
+
+    # --------------------------------------------------------------- voice
+    def listen_click(self) -> None:
+        """A deliberate start, so it gets a fresh retry budget."""
+        self._mic_retries = 0
+        self.start_voice()
+
+    # ------------------------------------------------------- push to talk
+    def _start_numpad_watch(self) -> None:
+        """Install (or re-install) the hold-key hook from the current config."""
+        try:
+            import ctypes
+
+            hwnd = (int(ctypes.windll.user32.GetParent(int(self.root.winfo_id())))
+                    or int(self.root.winfo_id()))
+        except Exception as exc:  # noqa: BLE001
+            log_focus(f"hold-key hook: no window handle ({exc})")
+            return
+        config = sc.load_config()
+        choice = str(config.get("hold_key") or "numpad_enter")
+        vk, extended, _label = sc.HOLD_KEYS.get(choice, sc.HOLD_KEYS["numpad_enter"])
+        previous = getattr(self, "_numpad", None)
+        if previous is not None:
+            previous.stop()                     # the old key must stop working
+        self._numpad = HoldKeyWatch(hwnd, self._keys, vk=vk, extended=extended,
+                                    foreground_only=not bool(config.get("hold_key_global")))
+        self._numpad.start()
+
+    def _pump_keys(self) -> None:
+        """Drain the hook queue on the Tk thread; the hook itself never calls Tk."""
+        if not self.root.winfo_exists():
+            return                      # window closed: stop rescheduling
+        try:
+            while True:
+                if self._keys.get_nowait() == "down":
+                    self._hold_start()
+                else:
+                    self._hold_end()
+        except queue.Empty:
+            pass
+        self._pump_after = self.root.after(20, self._pump_keys)
+
+    def _hold_start(self) -> None:
+        """Numpad Enter down: start an empty clip and record until it is released."""
+        if self._holding:
+            return                       # auto-repeat while the key is held
+        if self.proc is None or self.proc.poll() is not None:
+            self.proc = None
+            self.listen_click()          # no listener: start one, this press is lost
+            return
+        if not self._mic_ready:
+            # the listener is still compiling; a control file written now would be
+            # overwritten by the release, so wait for READY instead
+            self._hold_pending = True
+            self.set_status("mic starting \u00b7 hold again in a moment", WARN)
+            return
+        self._holding = True
+        self._user_idled = False
+        self._mic_off = False
+        self.listening = True            # 'hold' re-opens a released mic itself
+        self._write_control("hold")
+        self.set_status("Recording", DOT)
+
+    def _hold_end(self) -> None:
+        """Numpad Enter released: hand the held clip over for recognition."""
+        self._from_hold_at = time.monotonic()   # this clip bypasses the wake filter
+        if self._hold_pending:
+            self._hold_pending = False    # released before the listener was ready
+            return
+        if not self._holding:
+            return
+        self._holding = False
+        self._write_control("send")
+        if self._wake:
+            self.set_status("wake", ACCENT2)      # keep the wake indicator visible
+        else:
+            self.set_status("listening", OK)
+
+    def _write_control(self, text: str) -> None:
+        """Tell the listener to pause, resume, hold or send."""
+        try:
+            self.control.write_text(text, encoding="utf-8")
+        except OSError as exc:  # noqa: BLE001
+            self.set_status(f"mic control failed \u00b7 {exc}", ERR)
+
+    def _focus_out(self, _event=None) -> None:
+        """Leaving the window must end a hold, or the mic would record forever."""
+        log_focus("window lost focus")
+        if self._holding:
+            self._hold_end()
+
+    def toggle_mic(self) -> None:
+        """The Mic button: listening on/off.
+
+        On = wake mode (hands-free, acts on "system command ..."); off = push-to-
+        talk only. Same switch as saying `wake on` / `wake off`, so there is one
+        notion of "listening" instead of two.
+        """
+        self.set_wake(not self._wake)
+
+
+    def _sync_mic_btn(self) -> None:
+        """Lit and accent-coloured while listening, quiet amber when it is off."""
+        if getattr(self, "mic_btn", None) is None:
+            return
+        resting = blend(ACCENT2, PANEL2, 0.25) if self._wake else PANEL2
+        self.mic_btn._resting_bg = resting           # noqa: SLF001 - see pressable()
+        self.mic_btn.configure(bg=resting, fg=ACCENT2 if self._wake else WARN,
+                               activebackground=pressed_shade(resting))
+
+    def start_voice(self) -> None:
+        """Kick the listener off in a worker thread.
+
+        Building the listener touches the audio device, and with a headset off
+        that call can take seconds - doing it here used to freeze the whole
+        window, which made typing look broken.
+        """
+        with self._voice_lock:
+            if self.listening or self.proc is not None or self._connecting:
+                return
+            self._connecting = True
+        self._mic_ready = False
+        self._user_idled = False          # an explicit Listen overrides an earlier Idle
+        self.set_status("connecting mic", WARN)
+        threading.Thread(target=self._connect_voice, daemon=True).start()
+
+    def _connect_voice(self) -> None:
+        cfg = self.session.config
+        try:
+            self.control.unlink(missing_ok=True)   # never let a stale command fire
+        except OSError:
+            pass
+        local = bool((cfg.get("local_stt") or {}).get("enabled"))
+        cloud = bool((cfg.get("cloud_stt") or {}).get("api_key"))
+        try:
+            proc = sc._start_listener(
+                int(cfg.get("mic_device", 0)),
+                auto=self._wake,          # hands-free only in wake mode
+                control=self.control,
+                threshold=int(cfg.get("voice_threshold", 900)),
+                silence_ms=int(cfg.get("voice_silence_ms", 300)),
+                buffer_seconds=int(cfg.get("voice_buffer_seconds", 8)),
+                emit_wav=local or cloud,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._connecting = False
+            self._mic_off = True
+            self._mic_retries += 1
+            self._connect_failed_at = time.time()
+            message = f"listener failed: {exc}"
+            if message != self._last_mic_error:      # retries must not spam the log
+                self._last_mic_error = message
+                self.events.put(("err", message))
+            self.events.put(("state", ("mic off \u00b7 typing still works", WARN)))
+            return
+        self._connecting = False
+        self.proc = proc
+        self.listening = True
+        self._mic_off = False
+        self._mic_retries = 0
+        self.events.put(("state", ("wake", ACCENT2) if self._wake else ("listening", OK)))
+        self.read_listener(proc)
+
+    def read_listener(self, proc) -> None:
+        for raw in proc.stdout:
+            line = raw.strip()
+            if line.startswith("ERROR="):
+                message = line[6:].strip()
+                if "already running" in message:
+                    # A stray listener from an earlier run holds the mic. Ask it to
+                    # stand down (control file "quit") and retry, rather than
+                    # printing the same red line on every retry.
+                    try:
+                        self.control.write_text("quit", encoding="utf-8")
+                    except OSError:
+                        pass
+                    self.events.put(("info", "stray listener found - reclaiming the mic"))
+                else:
+                    self.events.put(("err", message))
+                continue
+            if line == "READY":
+                self._mic_ready = True      # commands are only safe from here on
+                self.set_status(*self._status_text)   # drop "mic starting..." at once
+                if self._hold_pending:      # key went down during startup
+                    self._hold_pending = False
+                    self._hold_start()
+                continue
+            if not line or line in ("END", "PAUSED", "RESUMED"):
+                continue
+            if line.startswith("LEVEL="):
+                text = line[6:].strip()
+                if text.isdigit():
+                    self.events.put(("level", int(text)))
+                continue
+            if line.startswith("WAV="):
+                clip = Path(line[4:].strip())
+                hotwords = self._hotwords()     # bias towards what this user plays
+                spoken = (sc._local_transcribe(clip, self.session.config, hotwords)
+                          or sc._cloud_transcribe(clip, self.session.config, hotwords))
+                if spoken:
+                    self.events.put(("heard", spoken))
+                    self.handle(spoken)
+                else:
+                    # push-to-talk on an empty clip (key held silently) must say so
+                    self.events.put(("info", "heard nothing"))
+                continue
+            if line.startswith("DICT="):
+                line = line[5:].strip()
+            if not line or not plausible_speech(line):
+                continue                      # diagnostics, not speech
+            self.events.put(("heard", line))
+            self.handle(line)
+        self.events.put(("off", ("mic off \u00b7 typing still works", WARN)))
+
+    def handle(self, phrase: str, explicit: bool = False) -> None:
+        """Run one command.
+
+        `explicit` marks input the user typed or sent with the push-to-talk key: in
+        wake mode those never need the catchphrase, and anything *without* it is
+        ignored before it can clutter the log.
+        """
+        from_hold = explicit or (time.monotonic() - self._from_hold_at < 8)
+        self._from_hold_at = 0.0
+        if self._wake and not from_hold:
+            stripped = self.strip_wake(phrase)
+            if stripped is None:
+                return                     # no catchphrase: ignored, not logged
+            phrase = stripped
+            if not phrase:
+                self.events.put(("help", None))   # just the catchphrase: show the list
+                return
+        self.events.put(("history", phrase))
+        try:
+            self._handle(phrase)
+        except Exception as exc:  # noqa: BLE001 - a worker must never fail silently
+            self.events.put(("err", f"{type(exc).__name__}: {exc}"))
+        finally:
+            self.refresh_now()             # show the result without waiting
+
+
+    def _handle(self, phrase: str) -> None:
+        action = sc._match_phrase(phrase)
+        if self.pending:
+            wanted, self.pending = self.pending, None
+            if phrase.strip().lower().startswith(("confirm", "yes", "do it")):
+                action = wanted
+            else:
+                self.events.put(("err", f"cancelled {wanted}"))
+                return
+        if action in ("close", "skipqueued", "clearqueue") and \
+                self.session.config.get("confirm_destructive", True):
+            self.pending = action
+            self.events.put(("info", f"say 'confirm' to {action}"))
+            return
+        if action is None:
+            # not a command: try the user's own library before giving up
+            found = sc._collection_lookup(phrase)
+            if found:
+                uri, label = found
+                try:
+                    self.session.request("PUT", "/me/player/play", body={"uris": [uri]})
+                    self.events.put(("ok", f"playing {label} (your library)"))
+                except sc.SpotifyError as exc:
+                    self.events.put(("err", str(exc)))
+            else:
+                self.events.put(("info", "no action"))
+            return
+        if action == "close":
+            self.events.put(("close", None))
+            return
+        try:
+            if action != "undo":
+                self._last_action = action     # what a later `undo` reverts
+            if action == "player":
+                self.poll_player(once=True)
+                self.events.put(("ok", "now playing refreshed"))
+            elif action.startswith("play:"):
+                self.events.put(("ok", sc._play_named(self.session, action[5:])))
+            elif action.startswith("song:"):
+                self.events.put(("ok", sc._play_song(self.session, action[5:])))
+            elif action.startswith("queueplaylist:"):
+                self.events.put(("ok", sc._queue_context(self.session, "playlist", action[14:])))
+            elif action.startswith("queueartist:"):
+                self.events.put(("ok", sc._queue_context(self.session, "artist", action[12:])))
+            elif action.startswith("queue:"):
+                self.events.put(("ok", sc._queue_song(self.session, action[6:])))
+            elif action.startswith("seek:"):
+                self.events.put(("ok", sc._seek(self.session, int(action[5:]) * 1000)))
+            elif action.startswith("repeat:"):
+                self.events.put(("ok", sc._repeat(self.session, action[7:])))
+            elif action.startswith("volset:"):
+                self.events.put(("ok", sc._set_volume(self.session, int(action[7:]))))
+            elif action.startswith("mute:"):
+                self.events.put(("ok", sc._mute(self.session, action[5:] == "1")))
+            elif action.startswith(("album:", "artist:")):
+                kind, _, name = action.partition(":")
+                self.events.put(("ok", sc._play_context_search(self.session, kind, name)))
+            elif action.startswith("mix:"):
+                parts = action[4:].split("|")
+                seed = parts[0].strip()
+                count = next((int(p) for p in parts[1:] if p.isdigit()), 20)
+                if "playlist" in parts[1:]:
+                    self.events.put(("ok", sc.build_mix(self.session, seed, count)))
+                else:
+                    self.events.put(("ok", sc.queue_mix(self.session, seed, count)))
+            elif action == "history":
+                rows = sc.recent_plays(8)
+                if not rows:
+                    self.events.put(("info", "no plays logged yet - run: py -3 spotify_curator.py sync"))
+                for row in rows:
+                    self.events.put(("info", sc.describe_play(row)))
+            elif action == "undo":
+                self.events.put(("ok", self.undo_last_action()))
+            elif action == "clearqueue":
+                self.events.put(("ok", sc.clear_queue(self.session)))
+            elif action == "wakeon":
+                self.set_wake(True)
+            elif action == "wakeoff":
+                self.set_wake(False)
+            elif action in ("next", "prev"):
+                self.playback(action)          # same path as the buttons
+            elif action == "help":
+                self.events.put(("help", None))
+            else:
+                self.events.put(("ok", sc._do(action, self.session)))
+        except (sc.SpotifyError, sc.PlanError) as exc:
+            self.events.put(("err", str(exc)))
+
+    # -------------------------------------------------------------- history
+    def remember(self, phrase: str) -> None:
+        """Record a command (spoken or typed) in the merged list.
+
+        A spoken command arrives twice - once as the row the mic heard, once as
+        the command itself - so the raw "heard" row is replaced, not repeated.
+        """
+        phrase = " ".join(str(phrase).split())
+        if not phrase or (self.history and self.history[-1] == phrase):
+            self.hist_pos = len(self.history)
+            return
+        self.history.append(phrase)
+        del self.history[:-50]                 # keep this session's last 50
+        self.hist_pos = len(self.history)
+        if self.feed and self.feed[-1][1] == "heard" and phrase in self.feed[-1][0]:
+            self.feed.pop()
+        shown = phrase if len(phrase) <= 60 else phrase[:59] + "\u2026"
+        self._feed_add("\u203a " + shown, "cmd")
+        self.log.see("end")                # a new command jumps to the newest row
+
+    def _show_entry(self) -> None:
+        self.entry.delete(0, "end")
+        if self.hist_pos < len(self.history):
+            self.entry.insert(0, self.history[self.hist_pos])
+
+    def history_back(self, event=None) -> str:
+        """Up: recall the previous command and walk the log back with it."""
+        self._log_scroll(-1)
+        if self.history:
+            self.hist_pos = max(0, self.hist_pos - 1)
+            self._show_entry()
+        return "break"
+
+    def history_forward(self, event=None) -> str:
+        """Down: recall the next command and walk the log forward again."""
+        self._log_scroll(1)
+        if self.history:
+            self.hist_pos = min(len(self.history), self.hist_pos + 1)
+            self._show_entry()
+        return "break"
+
+    def submit_typed(self, event=None) -> None:
+        text = self.entry.get().strip()
+        if not text:
+            return
+        log_focus(f"submit {text!r} (foreground={foreground_is(self.root)})")
+        self.hist_pos = len(self.history)
+        self.entry.delete(0, "end")
+        self.log.see("end")                # typing a command returns to the newest row
+        self.events.put(("heard", text))
+        threading.Thread(target=self.handle, args=(text,), kwargs={"explicit": True},
+                         daemon=True).start()
+
+    # ----------------------------------------------------------- appearance
+    def open_editor(self) -> None:
+        """Visual-only editor: colours, art size, window size, log font."""
+        if self.editor is not None and self.editor.winfo_exists():
+            self.editor.lift()
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Appearance")
+        win.configure(bg=BG)
+        self.editor = win
+        self._editor_body(win)
+        self._place_editor(win)           # panel_place strips the frame
+        win.protocol("WM_DELETE_WINDOW", self.close_editor)
+
+    def close_editor(self) -> None:
+        if self.editor is not None and self.editor.winfo_exists():
+            self.editor.destroy()
+        self.editor = None
+
+    def _place_editor(self, win: tk.Toplevel) -> None:
+        """Hug the curator's right edge with the editor, sized to its content."""
+        win.update_idletasks()
+        # sized to the content itself: a fixed floor used to clip the last row
+        panel_place(win, win.winfo_reqwidth(), win.winfo_reqheight(), "right",
+                    anchor=self.root)
+
+    def _editor_body(self, win: tk.Toplevel) -> None:
+        """(Re)draw the editor inside an existing Toplevel - used after Apply."""
+        from tkinter import colorchooser
+
+        for child in win.winfo_children():
+            child.destroy()
+        win.configure(bg=BG)
+        flash = self._editor_flash
+        self._editor_flash = False
+        warning = getattr(self, "_editor_warning", "")
+        self._editor_warning = ""
+        pending = dict(self.theme)
+        fields: dict = {}
+        swatches: dict = {}
+
+        def pick(key: str) -> None:
+            current = pending.get(key)
+            current = current if isinstance(current, str) else DEFAULTS[key]
+            chosen = colorchooser.askcolor(color=current, parent=win)[1]
+            if chosen:
+                pending[key] = chosen
+                swatches[key].configure(bg=chosen, fg=readable_on(chosen), text=chosen,
+                                        activebackground=chosen)
+
+        # Borderless header: the OS caption is gone, so it carries the close
+        # button and doubles as the drag handle.
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=8, pady=(7, 3))
+        bullet = tk.Label(head, text="\u25cf", bg=BG, fg=ACCENT2, font=("Segoe UI", 10))
+        bullet.pack(side="left")
+        caption = tk.Label(head, text=" Appearance", bg=BG, fg=FG,
+                           font=("Segoe UI", 11, "bold"))
+        caption.pack(side="left")
+        close = tk.Label(head, text="\u2715", bg=BG, fg=ERR, cursor="hand2",
+                         font=("Segoe UI", 10), padx=6)
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda _e: self.close_editor())
+        attach_drag(win, head, caption, bullet)
+
+        # Palette as a compact 4-column grid instead of one row per colour.
+        palette = tk.Frame(win, bg=BG)
+        palette.pack(padx=8, pady=(0, 3))
+        keys = ("bg", "panel", "panel2", "text", "muted",
+                "accent", "accent2", "ok", "err", "warn", "dot")
+        for index, key in enumerate(keys):
+            value = str(pending.get(key, DEFAULTS[key]))
+            button = tk.Button(palette, text=key, bg=value, fg=readable_on(value), width=8,
+                               relief="flat", font=("Segoe UI", 8), cursor="hand2",
+                               command=lambda k=key: pick(k))
+            button.grid(row=index // 4, column=index % 4, padx=2, pady=2, sticky="ew")
+            swatches[key] = button
+
+        nums = tk.Frame(win, bg=BG)
+        nums.pack(padx=8, pady=(0, 3))
+        for label, key, low, high in (("art", "art_size", 32, 160),
+                                      ("font", "font_size", 8, 18)):
+            tk.Label(nums, text=label, bg=BG, fg=MUTED,
+                     font=("Segoe UI", 8)).pack(side="left", padx=(0, 3))
+            var = tk.StringVar(value=str(pending.get(key, DEFAULTS[key])))
+            fields[key] = var
+            tk.Spinbox(nums, from_=low, to=high, textvariable=var, width=4,
+                       font=("Segoe UI", 8)).pack(side="left", padx=(0, 8))
+        tk.Label(nums, text="window", bg=BG, fg=MUTED,
+                 font=("Segoe UI", 8)).pack(side="left", padx=(0, 3))
+        wvar = tk.StringVar(value=str(pending.get("window", DEFAULTS["window"])))
+        fields["window"] = wvar
+        tk.Entry(nums, textvariable=wvar, width=9,
+                 font=("Segoe UI", 8)).pack(side="left")
+
+        def apply() -> None:
+            for key in ("art_size", "font_size"):
+                try:
+                    pending[key] = int(fields[key].get())
+                except ValueError:
+                    pass
+            typed = fields["window"].get().strip()
+            if typed:
+                window, clamped = fit_geometry(typed)
+                pending["window"] = window
+                self._editor_warning = (f"'{typed}' isn't usable - using {window} "
+                                        f"(minimum {MIN_W}x{MIN_H})") if clamped else ""
+            self._editor_flash = True
+            self.apply_theme(pending)      # editor stays open and redraws
+
+        bar = tk.Frame(win, bg=BG)
+        bar.pack(pady=(1, 3))
+        for text, command in (("Apply", apply), ("Reset", self.reset_theme),
+                              ("Close", self.close_editor)):
+            pressable(tk.Button(bar, text=text, width=7, relief="flat",
+                                font=("Segoe UI", 8),
+                                command=command)).pack(side="left", padx=3)
+
+        hint = "visual only - Apply keeps this open"
+        note_text, note_colour = ("applied \u2713 saved", OK) if flash else (hint, MUTED)
+        if warning:
+            note_text, note_colour = warning, WARN
+        note = tk.Label(win, bg=BG, fg=note_colour, font=("Segoe UI", 7), text=note_text,
+                        wraplength=310)
+        note.pack(pady=(0, 6))
+        if flash or warning:
+            win.after(3200, lambda: note.winfo_exists()
+                      and note.configure(fg=MUTED, text=hint))
+
+    def reset_theme(self) -> None:
+        self._editor_flash = True
+        self.apply_theme(dict(DEFAULTS))
+
+    def apply_theme(self, data: dict) -> None:
+        save_appearance(data)
+        self.theme = load_appearance()
+        self.rebuild()
+
+    def rebuild(self) -> None:
+        """Recreate the window with the current theme, keeping the activity list."""
+        editor = self.editor
+        if editor is not None and not editor.winfo_exists():
+            editor = self.editor = None
+        for child in self.root.winfo_children():
+            if editor is not None and child is editor:
+                continue                          # keep the editor alive
+            child.destroy()
+        self.commands_win = None                  # restyle drops the old reference
+        self.settings_win = None
+        self.root.configure(bg=BG)
+        place(self.root, WINDOW)                  # stay centred after a resize
+        self._build()
+        if self.art_source:                       # art_size changed: re-render the cover
+            threading.Thread(target=self.load_art, args=(self.art_source,), daemon=True).start()
+        self.set_status(*self._status_text)       # the merged feed survived the rebuild
+        if editor is not None:                    # restyle it in place, keep it on top
+            self._editor_body(editor)
+            self._place_editor(editor)
+            editor.lift()
+
+
+    # --------------------------------------------------------------- player
+    def refresh_now(self, queue: bool = True) -> None:
+        """Make the card catch up straight away instead of at the next tick.
+
+        Called after every command: the request round trip is ~0.3 s, so the
+        screen shows the result immediately rather than up to a full poll later.
+
+        The queue also gets a *settle window*: Spotify takes a moment to report a
+        song that was just queued, so a single immediate fetch can come back with
+        the old list and then not be retried for POLL_QUEUE seconds. For the next
+        few seconds the queue is re-fetched on every poll, which turns that into
+        a sub-second correction.
+        """
+        if queue:
+            self._queue_at = 0.0          # re-fetch the up-next preview now...
+            self._queue_dirty = time.monotonic() + QUEUE_SETTLE  # ...and for a bit
+        self._poll_now.set()
+
+    def poll_player(self, once: bool = False) -> None:
+        while True:
+            started = time.monotonic()
+            interval = POLL_PAUSED
+            try:
+                state = self.session.request("GET", "/me/player") or {}
+                item = state.get("item") or {}
+                images = ((item.get("album") or {}).get("images")) or []
+                self.events.put(("now", {
+                    "title": item.get("name") or "nothing playing",
+                    "artists": ", ".join(a.get("name", "") for a in (item.get("artists") or [])),
+                    "progress": int(state.get("progress_ms") or 0),
+                    "total": int(item.get("duration_ms") or 0),
+                    "playing": bool(state.get("is_playing")),
+                    "album_uri": (item.get("album") or {}).get("uri") or "",
+                    "track_number": int(item.get("track_number") or 0),
+                    "album_total": int((item.get("album") or {}).get("total_tracks") or 0),
+                    "allow_prev": not bool((state.get("actions") or {})
+                                           .get("disallows", {}).get("skipping_prev")),
+                    "allow_next": not bool((state.get("actions") or {})
+                                           .get("disallows", {}).get("skipping_next")),
+                    "uri": item.get("uri") or "",
+                    "art": best_art(images, self._art_px),
+                }))
+                # Up next costs one extra call per 20 s (or a track change), not
+                # one per poll - /me/player itself does not carry the queue.
+                track_id = item.get("id")
+                stale = (time.monotonic() - self._queue_at > POLL_QUEUE
+                         or time.monotonic() < self._queue_dirty)
+                # fetched while paused too: the queue is valid without playback,
+                # and the 20 s staleness check keeps the call rate down
+                if stale or track_id != self._queue_track:
+                    self._queue_at = time.monotonic()
+                    self._queue_track = track_id
+                    queue_state = self.session.request("GET", "/me/player/queue") or {}
+                    upcoming = (queue_state.get("queue") or [{}])
+                    upcoming = upcoming[0] if upcoming else {}
+                    self.events.put(("next", {
+                        "position": 1,
+                        "total": len(queue_state.get("queue") or []),
+                        "title": upcoming.get("name") or "",
+                        "artists": ", ".join(a.get("name", "")
+                                             for a in (upcoming.get("artists") or [])),
+                        "art": best_art(((upcoming.get("album") or {}).get("images")) or [], NEXT_ART),
+                    }))
+                interval = POLL_PLAYING if self._playing else POLL_PAUSED
+            except Exception:  # noqa: BLE001 - offline, no device, rate limit
+                interval = POLL_BACKOFF
+            if once:
+                return
+            # Wait for the next tick, minus however long the request itself took,
+            # and wake early when a command needs the screen to catch up.
+            self._poll_now.wait(max(0.05, interval - (time.monotonic() - started)))
+            self._poll_now.clear()
+
+    # ----------------------------------------------------------------- pump
+    def pump(self) -> None:
+        # Reschedule BEFORE handling anything: if one event raises, the pump used
+        # to die with it, which froze every update in the window from then on.
+        self._pump_id = self.root.after(100, self.pump)
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "level":
+                    self._draw_dot(payload)
+                elif kind == "history":
+                    self.remember(payload)
+                elif kind == "help":
+                    self.open_commands()
+                elif kind == "now":
+                    self.update_now(payload)
+                elif kind == "art":
+                    self.art_img = payload
+                    self.art.configure(image=payload, text="")
+                elif kind == "next":
+                    self.update_next(payload)
+                elif kind == "next_art":
+                    self.next_art_img = payload
+                    self.next_art.configure(image=payload, text="")
+                elif kind == "heard":
+                    self.write(payload, "heard")
+                elif kind in ("ok", "err", "info"):
+                    self.write(payload, kind)
+                elif kind == "state":
+                    self.set_status(*payload)
+                elif kind == "off":
+                    text, colour = payload
+                    self.proc = None
+                    self._mic_ready = False
+                    self.listening = False          # flip first, so the ring redraws muted
+                    self._mic_off = True
+                    self._mic_retries += 1
+                    self.set_status(text, colour)
+                elif kind == "close":
+                    self.quit()
+                    return
+        except queue.Empty:
+            pass
+
+    def _hotwords(self) -> str:
+        """Titles fed to the recognizer so it hears song names correctly.
+
+        This song and the next one, then the user's most-played songs: Whisper
+        misheard "worth it" as "with it", which no amount of matching can undo
+        once the wrong words are written down.
+        """
+        parts = [self._now_title, self._next_title]
+        try:
+            parts.append(sc.hotword_titles(5))
+        except Exception:  # noqa: BLE001 - biasing is best-effort
+            pass
+        seen: set[str] = set()
+        titles: list[str] = []
+        for part in parts:
+            for chunk in str(part).split(","):
+                chunk = chunk.strip()
+                key = chunk.casefold()
+                if chunk and key not in seen and key not in {"nothing playing", "queue empty"}:
+                    seen.add(key)
+                    titles.append(chunk)
+        return ", ".join(titles)[:140]
+
+    def _fit_soon(self) -> None:
+        """Queue one title fit for the next idle moment (never inside a callback)."""
+        if self._fit_pending:
+            return
+        self._fit_pending = True
+        self.root.after_idle(self._fit_titles)
+
+    def _fit_titles(self) -> None:
+        """Keep the two titles a clear gap apart, trailing off with '...'.
+
+        The now-playing name is 11 pt bold and the up-next name is 8 pt, so both
+        are measured in pixels against the space the card actually has: the
+        up-next block may take at most NEXT_SHARE of the card, and what is left
+        must still clear TITLE_GAP_CHARS characters of the title font before the
+        now-playing name may use it. Anything that does not fit is cut and ends
+        in '...', so the pair can never touch.
+        """
+        self._fit_pending = False
+        if not hasattr(self, "track") or self.right.winfo_width() <= 1:
+            return
+        card = self.right.winfo_width()
+        gap = self._track_font.measure("n") * TITLE_GAP_CHARS
+        budget = max(0, int(card * NEXT_SHARE) - NEXT_ART - 5)    # up-next text room
+        for widget, text, font in (
+                (self.next_title, self._next_title, self._next_font),
+                (self.next_artist, self._next_artist, self._next_artist_font)):
+            fitted = clip_text(text, font, budget)
+            if widget.cget("text") != fitted:
+                widget.configure(text=fitted)
+        self.root.update_idletasks()          # the up-next block just changed width
+        room = max(0, self.next_block.winfo_x() - gap)
+        now = clip_text(self._now_title, self._track_font, room)
+        if self.track.cget("text") != now:
+            self.track.configure(text=now)
+
+    def update_now(self, data: dict) -> None:
+        self._now_title = data["title"]
+        self.track.configure(text=data["title"])
+        self.artist.configure(text=data["artists"])
+        if data.get("uri") and (not self._track_history
+                                or self._track_history[-1][0] != data["uri"]):
+            self._track_history.append((data["uri"], data["title"]))
+            del self._track_history[:-8]      # undo only needs a few steps back
+        # Skip tracking: a track abandoned well before its end counts as a skip.
+        # The stored progress is the last value seen for the *previous* track.
+        if self._track_state and data.get("uri") and data["uri"] != self._track_state["uri"]:
+            old = self._track_state
+            if old.get("duration") and old.get("progress", 0) < old["duration"] * 0.85:
+                sc.log_skip({"at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                             "uri": old.get("uri", ""), "title": old.get("title", ""),
+                             "artists": old.get("artists", ""),
+                             "progress_ms": old.get("progress", 0),
+                             "duration_ms": old.get("duration", 0)})
+        self._track_state = {"uri": data.get("uri") or "", "title": data["title"],
+                             "artists": data["artists"], "progress": data["progress"],
+                             "duration": data["total"],
+                             "album_uri": data.get("album_uri") or "",
+                             "track_number": int(data.get("track_number") or 0),
+                             "album_total": int(data.get("album_total") or 0)}
+        self._total_ms = data["total"]
+        self._progress_ms = data["progress"]
+        self._playing = data["playing"]
+        self._allow_prev = bool(data.get("allow_prev", True))
+        self._allow_next = bool(data.get("allow_next", True))
+        self._sync_play_btn()
+        self._sync_transport()
+        self._synced = time.monotonic()
+        self._show_progress()
+        if data["title"] == "nothing playing":
+            self._next_title = self._next_artist = ""
+            self.next_title.configure(text="")
+            self.next_artist.configure(text="")
+            self.clear_next_art()
+        self._fit_soon()
+        if data["art"] and data["art"] != self.art_url:
+            self.art_url = data["art"]
+            threading.Thread(target=self.load_art, args=(data["art"],), daemon=True).start()
+
+    def update_next(self, data: dict) -> None:
+        """The faded up-next preview on the right of the card, with its position.
+
+        `total` is how many songs are queued; the preview is always the first of
+        them, so the caption reads "Up Next... [1/N]" and plain "Up Next..." when
+        nothing is queued.
+
+        Spotify's queue endpoint merges the manually queued items with the
+        upcoming tracks of the album/playlist being played (up to 20), so the
+        first entry really is the next thing that will play.
+
+        There is no character cap here: _fit_titles() shortens both titles in
+        pixels, which is the only way to guarantee they stay apart.
+        """
+        total = int(data.get("total") or 0)
+        position = max(1, int(data.get("position") or 1))
+        self.next_caption.configure(
+            text=f"Up Next... [{position}/{total}]" if total else "Up Next...")
+        self._next_title = data.get("title") or "queue empty"
+        self._next_artist = data.get("artists") or ""
+        self.next_title.configure(text=self._next_title)
+        self.next_artist.configure(text=self._next_artist)
+        self._fit_soon()
+        art = data.get("art")
+        if not art:
+            self.clear_next_art()      # nothing queued: no stale cover left behind
+        elif art != self._next_art_url:
+            self._next_art_url = art
+            self.next_art_holder.configure(bg=PANEL2)
+            self.next_art.configure(bg=PANEL2)
+            threading.Thread(target=self.load_next_art, args=(art,), daemon=True).start()
+
+    def clear_next_art(self) -> None:
+        """Blank the preview cover and its placeholder when no song is queued.
+
+        Runs on every idle update, deliberately: the placeholder frame is created
+        with the PANEL2 tint at build time, so an early return here would leave a
+        visible empty square whenever the preview has never held a cover.
+        """
+        self._next_art_url = None
+        self.next_art_img = None
+        self.next_art.configure(image="", text="", bg=PANEL)
+        self.next_art_holder.configure(bg=PANEL)
+
+    def _show_progress(self) -> None:
+        """Repaint the bar from the last poll, adjusted for time since it."""
+        if not self._total_ms:
+            self._draw_progress()
+            return
+        elapsed = (time.monotonic() - self._synced) * 1000 if self._playing else 0
+        self._progress_pct = min(1.0, (self._progress_ms + elapsed) / self._total_ms)
+        self._draw_progress()
+
+    def _tick_progress(self) -> None:
+        """Move the bar and its playhead four times a second between polls.
+
+        Elapsed time is measured from the moment of the last poll, so the needle
+        tracks the track instead of jumping every two seconds.
+        """
+        self.root.after(250, self._tick_progress)   # reschedule first
+        self._show_progress()
+
+    def load_next_art(self, url: str) -> None:
+        try:
+            from PIL import Image, ImageTk
+
+            raw = urllib.request.urlopen(url, timeout=10).read()
+            image = Image.open(io.BytesIO(raw)).convert("RGB")
+            resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+            image = image.resize((NEXT_ART, NEXT_ART), resample)
+            self.events.put(("next_art", ImageTk.PhotoImage(image)))
+        except Exception:  # noqa: BLE001 - art is cosmetic
+            pass
+
+    def load_art(self, url: str) -> None:
+        try:
+            from PIL import Image, ImageTk
+
+            raw = urllib.request.urlopen(url, timeout=10).read()
+            image = Image.open(io.BytesIO(raw)).convert("RGB")
+            size = self._art_px
+            if image.size != (size, size):
+                resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+                image = image.resize((size, size), resample)
+            self.art_source = url
+            self.events.put(("art", ImageTk.PhotoImage(image)))
+        except Exception:  # noqa: BLE001 - art is cosmetic
+            pass
+
+    # ----------------------------------------------------------------- exit
+    def quit(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+        # Every recurring tick (pump, key poller, progress, mic, borderless...)
+        # would otherwise fire after the window is gone and spray
+        # "invalid command name" into the log, so cancel them all first.
+        try:
+            for task in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+                self.root.after_cancel(task)
+        except Exception:  # noqa: BLE001 - shutdown must never fail
+            pass
+        self.root.destroy()
+
+
+def main() -> int:
+    sc.require_windows()                   # Windows 10+ only
+    if not close_other_instances():        # only one curator at a time
+        return 0
+    previous = previous_window()           # captured before Tk maps anything
+    root = tk.Tk()
+    app = CuratorApp(root)
+    if "--editor" in sys.argv[1:] or "--appearance" in sys.argv[1:]:
+        root.after(400, app.open_editor)   # open straight into the visual editor
+    root.after(650, lambda: hand_focus_back(previous))
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+
+
+

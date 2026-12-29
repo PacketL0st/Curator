@@ -1,0 +1,145 @@
+# Curator
+
+Voice control for Spotify on Windows. Hold a key, say what you want, let go:
+play, skip, queue, mix, undo - plus a live now-playing card, a searchable command
+log and a local library index. Speech recognition runs **locally**; no cloud, no
+API keys for the voice part.
+
+![Curator](docs/screenshot.png)
+
+## What it does
+
+- **Push-to-talk** on a key you choose (Numpad Enter by default), or hands-free
+  **wake mode**: say `system command ...` and only those phrases are acted on.
+- **Playback**: play, pause, next, back, volume, seek, like, shuffle, repeat.
+- **Queue**: queue a song, a playlist or an artist; `skip queued` drops the last
+  one; `clear queue` empties it.
+- **Mixes**: `mix 12 sarcoma` queues 12 songs from the neighbourhood of a song in
+  your own library (same artists, then artists you play in the same playlists).
+- **History & stats**: `what did i play`, skip tracking, `playstats`, an
+  all-time "wrapped" top-N of your library.
+- **UI**: borderless dark window, live theme editor, settings panel, push-to-talk
+  that bypasses the need to focus the window (optional).
+
+## Requirements
+
+- **Windows 10 or 11, 64-bit.** Windows 8.1 and older are not supported (audio capture, global hotkey and window code are Win32 only)
+- Python 3.10+ (developed and tested on 3.11)
+- A microphone
+- A Spotify account. **Premium** is required by Spotify for playback control;
+  reading and searching the library works without it.
+
+## Setup (bring your own Spotify app)
+
+Each user runs their own Spotify app, so there is no shared key and no
+25-user development limit. **The Spotify app is the only thing you must set up** - every
+other personal input (stats.fm, cloud speech, Toastify, hold key, ...) is optional and
+off by default. Full checklist of what is required, what is optional, and what stays on
+your machine: **[SETUP.md](SETUP.md)**.
+
+1. **Install the dependencies**
+
+   ```
+   py -3 -m pip install -r requirements.txt
+   ```
+
+2. **Create a Spotify app** at <https://developer.spotify.com/dashboard> ->
+   *Create app*. Add the redirect URI `http://127.0.0.1:8888/callback` (exact string -
+   `localhost` is rejected by Spotify), tick **Web API**, save, then copy the
+   **Client ID** (no client secret needed). The account that owns the app needs
+   **Premium** for playback control.
+
+3. **Make your config**
+
+   ```
+   copy spotify_curator\config.example.json spotify_curator\config.json
+   ```
+
+   Open `spotify_curator\config.json` and paste your client ID into `client_id`.
+
+4. **Authorize**
+
+   ```
+   py -3 spotify_curator.py login
+   ```
+
+   A browser opens; approve, and a token is saved locally.
+
+5. **Index your library** (one-off, powers matching, mixes and undo)
+
+   ```
+   py -3 spotify_curator.py collect
+   ```
+
+6. **Run it**
+
+   ```
+   py -3 spotify_curator\curator_gui.py
+   ```
+
+   (Or create a shortcut to `pythonw.exe` with `curator_gui.py` as the argument.)
+
+   Or use the CLI: `py -3 spotify_curator.py --help`.
+
+## Talking to it
+
+| Do this | Result |
+| --- | --- |
+| Hold **Numpad Enter**, speak, release | that clip is recognised and run |
+| Say **`wake on`** (or click **Mic**) | hands-free: only `system command ...` acts |
+| Type in the box and press Enter | same commands, no microphone |
+
+Examples: `play sarcoma`, `play liked songs`, `queue artist killstation`,
+`volume 40`, `skip ahead 30`, `like this`, `mix 12 sarcoma`, `what did i play`,
+`undo`, `clear queue`, `system command` (shows every command).
+
+Full reference: **[GUIDE.md](GUIDE.md)** (usage, settings, troubleshooting) and
+**[COMMANDS.md](COMMANDS.md)** (every CLI flag and command).
+
+## Settings
+
+Click **Setup** in the app: input device (enumerated from Windows), hold key
+(Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), "works from any app",
+whisper model, wake level, pause length. **Apply** writes `config.json` and
+restarts the listener.
+
+| Model | Size | Speed | Use |
+| --- | --- | --- | --- |
+| `tiny.en` | ~75 MB | fastest (~0.3 s) | default |
+| `base.en` | ~145 MB | ~2x slower | better with noise and names |
+| `small.en` | ~480 MB | ~4x slower | most accurate, heavy for short commands |
+
+## Known limitations
+
+- **Windows 10+ only.** No macOS/Linux backend; older Windows exits with a clear message.
+- **Playlist restrictions.** Spotify lets this app create playlists and add
+  songs, but renaming/visibility/deleting are refused for many apps. `mix <song>`
+  therefore only *queues*; `mix <song> playlist` creates a real playlist that has
+  to be deleted by hand in Spotify.
+- **No clear-queue API.** `clear queue` has to skip through the queue, which also
+  moves playback forward.
+- **Autoplay recommendations are not in the API.** With an empty queue, `next`
+  continues the current album instead.
+- **A device must be active.** Keep Spotify open on the machine for transport
+  commands.
+
+## Privacy
+
+- Voice is transcribed **locally** with faster-whisper. Nothing is uploaded
+  unless you deliberately configure a cloud key.
+- `spotify_curator/config.json`, `.spotify_token.json` and `snapshots/` (play
+  history, library index) stay on your machine and are git-ignored.
+- `stats.fm` is optional: with `statsfm_user` empty, nothing is sent anywhere and the
+  `now` / `sync` / `playstats` commands simply say there is no user set.
+
+## Tests
+
+```
+py -3 spotify_curator\tests\test_matcher.py
+py -3 spotify_curator\tests\test_voice.py
+py -3 spotify_curator\tests\test_gui_smoke.py
+```
+
+## License
+
+MIT - see [LICENSE](LICENSE). Not affiliated with or endorsed by Spotify.

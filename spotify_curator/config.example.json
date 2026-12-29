@@ -1,0 +1,23 @@
+{
+  "client_id": "PASTE_YOUR_SPOTIFY_CLIENT_ID_HERE",
+  "redirect_port": 8888,
+  "description_prefix": "Another banger...",
+  "statsfm_user": "",
+  "mic_device": 0,
+  "voice_threshold": 900,
+  "voice_silence_ms": 650,
+  "voice_min_speech_ms": 350,
+  "voice_buffer_seconds": 8,
+  "idle_seconds": 10,
+  "confirm_destructive": true,
+  "hold_key": "numpad_enter",
+  "hold_key_global": false,
+  "local_stt": {
+    "enabled": true,
+    "model": "tiny.en"
+  },
+  "cloud_stt": {
+    "api_key": "",
+    "model": "whisper-1"
+  }
+}

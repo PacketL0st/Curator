@@ -1,0 +1,17 @@
+{
+  "bg": "#0a0812",
+  "panel": "#17122a",
+  "panel2": "#221a3a",
+  "text": "#f6f2ff",
+  "muted": "#a99bc7",
+  "accent": "#a855f7",
+  "accent2": "#f472b6",
+  "ok": "#34d399",
+  "err": "#fb7185",
+  "warn": "#fbbf24",
+  "dot": "#ff2d55",
+  "art_size": 44,
+  "window": "500x284",
+  "font_size": 10,
+  "wake_mode": false
+}

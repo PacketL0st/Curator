@@ -1,0 +1,218 @@
+# Curator - Guide
+
+Everything the tool does, in one place. `COMMANDS.md` is the deep reference; this
+page is the map.
+
+---
+
+## 1. What it is
+
+A small always-on window that drives Spotify: hold one key, say what you want,
+release. It also types, shows your library stats, and builds playlists.
+
+**Start it:** the taskbar shortcut (Spotify -> Toastify -> Curator).
+**Talk to it:** **hold numpad Enter**, speak, **release**.
+**Type to it:** click the `> ` box, type, press Enter.
+
+---
+
+## 2. The window
+
+```
+  ┌─────────────────────────────────────────┐
+  │           Curator              ( ) — ✕  │  title, mic ring, minimise, close
+  ├─────────────────────────────────────────┤
+  │ [art]  Track title            Up Next...│  cover | title | up-next preview
+  │        Artist                 next song │
+  │        ▁▁▁▁▁▁▁▁▁▁▁▁▁▁ 1:07 / 3:54     │  progress bar + times
+  │  [Mic][Cmds][Theme]      ◀◀  ⏸  ▶▶     │  buttons left, transport right
+  ├─────────────────────────────────────────┤
+  │  > your last commands and results       │  5 rows visible, scrollable
+  │                                         │
+  ├─────────────────────────────────────────┤
+  │ > type here                             │
+  └─────────────────────────────────────────┘
+```
+
+| Part | What it does |
+| --- | --- |
+| **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off |
+| **`Mic`** | opens/closes the microphone (green/amber). Not needed to talk - holds work anyway |
+| **`Cmds`** | full command reference card (also by saying `system command`) |
+| **`Theme`** | live appearance editor: colours, art size, font size, window size |
+| **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms. Apply writes `config.json` and restarts the listener - no hand-editing |
+| **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row. The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next always advances**: with an empty queue and no playlist it continues **Spotify's own album order** (starts the album as context at the next track) - never a curated pick. At the last track it says so instead |
+| **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued. Plain `Up Next...` when nothing is queued |
+| **log** | last commands + results. Wheel scrolls back, `↑`/`↓` recall + scroll |
+| **input** | type a command and press Enter. `↑`/`↓` walk this session |
+
+---
+
+## 3. Talking to it
+
+| Do this | Result |
+| --- | --- |
+| **Hold numpad Enter**, speak, **release** | that clip is recognised and run |
+| Press **main Enter** | still submits the text box (typing is unaffected) |
+| Click **Mic** | **toggles listening**: lit = listening (wake mode, hands-free), quiet amber = push-to-talk only. Same switch as `wake on` / `wake off` |
+| Say `wake on` | turns on **wake mode** (see below) for when you are away from the PC |
+
+- Only what you say **while holding** is sent; the buffer starts fresh on key-down
+  and keeps 150 ms of run-up so the first syllable is not clipped.
+- By default nothing listens hands-free: ambient conversation cannot trigger a
+  command.
+- The hold only works while the Curator window is focused; numpad Enter behaves
+  normally in every other app.
+
+### Wake mode (away from the keyboard)
+
+For when you are wearing the headset but not at the machine:
+
+```
+wake on
+system command play sarcoma
+system command skip ahead 30
+wake off
+```
+
+- With wake mode on the microphone listens hands-free, and **only** utterances
+  containing **“system command”** do anything. Everything else is ignored and not
+  even written to the log.
+- The catchphrase is stripped first, so `system command skip ahead 30` behaves
+  exactly like `skip ahead 30`.
+- The catchphrase **on its own** opens the command list.
+- **Push-to-talk and typing still work without the catchphrase** — a held clip or
+  a typed line counts as an explicit request.
+- The header shows `wake` while it is on, and it survives a restart
+  (`appearance.json` → `wake_mode`).
+- Cost: wake mode keeps the mic open and transcribes everything it hears (locally,
+  via `tiny.en`) — turn it off when you do not need it.
+
+---
+
+## 4. What you can say
+
+**Playback** - `play` · `pause` · `resume` · `next` · `back` · `skip` · `stop`
+
+**Music** - `play <playlist>` · `play liked songs` · `play song <title>` ·
+`play album <name>` · `play artist <name>` · `play last`
+
+**Queue** - `queue <song>` · `queue playlist <name>` · `queue artist <name>` ·
+`skip queued` (removes the last queued song)
+
+**New** - `mix <song>` (20 songs) · `mix <song> 30` · `what did i play` ·
+`history` · `undo`
+
+**Volume** - `volume 50` · `louder` · `quieter` · `mute` · `unmute`
+
+**Position** - `skip ahead 30` · `go back 15` · `restart`
+
+**Other** - `repeat on|off|song` · `like this` · `unlike this` ·
+`shuffle on|off` · `what is playing` · `system command` · `close`
+
+### What the new ones do
+
+| Command | Behaviour |
+| --- | --- |
+| `mix [n] <song>` | **Queues** n songs near `<song>`, e.g. `mix 12 sarcoma` (default 20). Spoken amounts work too: `mix twelve sarcoma`. Nothing is left in your account |
+| `mix <song> playlist` | Opt in to creating a playlist "Mix - <song>" instead (see the limitation below) |
+| `what did i play` | The last 8 entries from the local play log, newest first |
+| `undo` | Reverts the previous command: pause<->play, like<->unlike, anything that changed track replays the **song you were on before** (by URI, because Spotify refuses `previous` at the start of a context) |
+| `clear queue` | Empties the queue. Spotify has **no clear-queue API**, so this physically skips through every queued song (capped at 25) and leaves you on the last one. Asks for `confirm` first |
+
+Similarity for both mix forms: same artists first, then artists you play in the same
+playlists, then your most-played — Spotify's audio-features API is closed to this
+app, so it uses your listening history instead.
+
+> **Playlist limitation (measured on this account):** the app can *create* a
+> playlist and *add songs*, and after a fresh `login` it can also **rename** it.
+> It still cannot change a playlist's visibility (`public: false` is accepted with
+> 200 but silently ignored) or delete one (`DELETE …/followers` → 403). So a created
+> mix always lands **public** and has to be removed by hand in the Spotify app.
+> That is why `mix` queues by default and creating is opt-in.
+
+---
+
+## 5. How it works (short version)
+
+```
+numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify API
+                         140 ms ready      ~0.3 s           <1 ms      ~0.2 s
+```
+
+- **Listener**: `listen_py.py`, Python + winmm. Reaches ready in **140 ms**
+  (the old PowerShell listener needed 2.3 s; it is gone now). Runs its own process; the GUI talks to it
+  through a small control file (`hold`, `send`, `pause`, `resume`).
+- **Transcription**: faster-whisper `tiny.en` on CPU, primed with the command
+  vocabulary plus your own track titles (`hotword_titles`) so song names are heard
+  correctly. A prompt-echo guard throws away noise that comes back as the prompt.
+- **Matching**: `_match_phrase` finds the intent anywhere in the sentence, and for
+  explicit `play/queue` requests falls back to the nearest library title
+  ("with it" -> *Worth It*).
+- **Polling**: 0.8 s while playing, 2 s paused, 5 s after an error. Every command
+  wakes the poller, so the card updates in ~0.3 s. Queue reads get a 3 s settle
+  window so a just-queued song appears immediately.
+
+---
+
+## 6. Maintenance
+
+| Command | Does |
+| --- | --- |
+| `py -3 spotify_curator.py doctor` | Checks Windows version, python, listener, whisper model, mic, login, library snapshot |
+| `py -3 spotify_curator.py backup --note "before-x"` | Zips the code into `backups/code-<stamp>.zip` |
+| `py -3 spotify_curator.py rollback --list` | Lists code backups |
+| `py -3 spotify_curator.py rollback` | Restores the newest (asks first; `--yes` to skip) |
+| `py -3 spotify_curator.py skips` | Songs you skip most often, from the local logs |
+| `py -3 spotify_curator.py sync` | Appends new plays from stats.fm to the play log |
+| `py -3 spotify_curator.py playstats` | Plays, minutes, top tracks |
+| `py -3 spotify_curator.py collect` | Refreshes the library snapshot used for matching and mixes |
+
+**Tests:** `py -3 spotify_curator\tests\test_voice.py` (19),
+`test_matcher.py` (8), `test_gui_smoke.py` (6).
+
+**Installing elsewhere:** `py -3 -m pip install -r requirements.txt`.
+
+### Settings you can edit by hand (`config.json`)
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mic_device` | 0 | capture device index (0 = default) |
+| `voice_threshold` | 900 | how loud speech must be for hands-free mode |
+| `voice_silence_ms` | 650 | pause that ends an utterance (hands-free only) |
+| `voice_buffer_seconds` | 8 | how much audio the ring keeps |
+| `confirm_destructive` | true | ask before `close` / `skip queued` |
+| `local_stt.model` | tiny.en | `base.en` is ~2x slower with no measured gain |
+
+---
+
+## 7. Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `mic starting...` never clears | `py -3 spotify_curator.py doctor`, then restart the curator |
+| Nothing happens on numpad Enter | click the Curator window first (the hook ignores other apps) |
+| Says "heard nothing" | you released before speaking, or the mic is muted in Windows |
+| `py ...` says "Python was not found" | use `py -3` - bare `py` with a script argument hits the Microsoft Store stub on some PCs |
+| Command runs but the card lags | it should not - check `doctor`; polling is 0.8 s |
+| Wrong song plays | say the artist too (`play worth it corbin`), or add it to a playlist (library wins) |
+| `Up Next` says "queue empty" | nothing is queued and nothing follows (single track, no playlist) |
+| `back` / `prev` errors or does nothing | Spotify refuses `previous` at the start of a playlist, so the app replays the song it saw you on before, by URI. If it says nothing to go back to, there is no earlier song this session |
+| Any "Spotify refused" message | `py -3 spotify_curator.py doctor` prints the device and what Spotify is refusing right now (`refuses now: pausing, skipping_prev, ...`) |
+
+Logs: `snapshots/gui.log`, `snapshots/focus.log`.
+
+---
+
+## 8. Files
+
+| File | What it is |
+| --- | --- |
+| `curator_gui.py` | The window (Tk), keyboard hook, panels |
+| `spotify_curator.py` | Engine: Spotify API, matcher, mixes, history, CLI |
+| `listen_py.py` | Current microphone listener (Python) |
+| `mic-check.ps1` | Optional: the `mic` command's level test |
+| `config.json` | Settings (hand-editable) |
+| `appearance.json` | Colours and window size from the Theme panel |
+| `snapshots/` | Logs, library snapshot, play log, skip log, voice phrases |
+| `backups/` | Pre-edit playlist snapshots and code backups |

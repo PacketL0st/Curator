@@ -1,0 +1,334 @@
+"""Smoke tests: the window builds, and the pieces the GUI depends on behave."""
+from __future__ import annotations
+
+import queue
+import sys
+import time
+import tkinter as tk
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+
+import curator_gui as gui          # noqa: E402
+
+
+class WindowSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # No real processes during tests: a leaked listener keeps the single-instance
+        # mutex and blocks the app's own listener afterwards.
+        cls._original = gui.CuratorApp.start_voice
+        cls._original_restart = gui.CuratorApp.restart_listener
+        cls._original_save = gui.CuratorApp.save_setting
+        gui.CuratorApp.start_voice = lambda self: None
+        gui.CuratorApp.restart_listener = lambda self: None
+        gui.CuratorApp.save_setting = lambda self, key, value: None   # don't touch
+
+    @classmethod
+    def tearDownClass(cls):
+        gui.CuratorApp.start_voice = cls._original
+        gui.CuratorApp.restart_listener = cls._original_restart
+        gui.CuratorApp.save_setting = cls._original_save
+
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:        # headless runner (CI): skip, do not fail
+            self.skipTest(f"no display: {exc}")
+        self.app = gui.CuratorApp(self.root)
+        self.app._wake = False           # each test starts from "not listening"
+        self.app._sync_mic_btn()
+        self.root.update_idletasks()
+
+    def tearDown(self):
+        self.app.quit()
+
+    def test_all_the_parts_exist(self):
+        for name in ("track", "artist", "progress", "log", "entry", "mic_btn",
+                     "play_btn", "next_title", "next_artist", "status", "dot"):
+            self.assertTrue(hasattr(self.app, name), name)
+        self.assertEqual(self.app.title_label.cget("text"), "Curator")
+
+    def test_play_button_follows_the_player_state(self):
+        self.app._playing = True
+        self.app._sync_play_btn()
+        self.assertEqual(self.app.play_btn.icon, "pause")
+        self.app._playing = False
+        self.app._sync_play_btn()
+        self.assertEqual(self.app.play_btn.icon, "play")
+
+    def test_transport_icon_is_centred_in_its_button(self):
+        # the whole point of drawing the icons: exact centring, not font metrics
+        button = self.app.play_btn
+        self.root.update_idletasks()
+        box = button.bbox("all")
+        self.assertIsNotNone(box)
+        left, top, right, bottom = box
+        self.assertAlmostEqual((left + right) / 2, button.WIDTH / 2, delta=1.5)
+        self.assertAlmostEqual((top + bottom) / 2, button.HEIGHT / 2, delta=1.5)
+
+    def test_toggle_playing_picks_the_opposite_action(self):
+        calls: list[str] = []
+        self.app.playback = calls.append          # don't touch Spotify in a test
+        self.app._playing = True
+        self.app.toggle_playing()
+        self.app._playing = False
+        self.app.toggle_playing()
+        self.assertEqual(calls, ["pause", "play"])
+
+    def test_window_size_comes_from_the_theme(self):
+        self.assertEqual((self.root.winfo_width(), self.root.winfo_height()),
+                         (500, 284))
+
+    def test_identical_rows_do_not_spam_the_log(self):
+        # a retry loop used to fill the box with the same red line
+        self.app._feed_add("  another listener is already running", "err")
+        self.app._feed_add("  another listener is already running", "err")
+        self.app._feed_add("  another listener is already running", "err")
+        self.assertEqual(len(self.app.feed), 1)
+        self.app._feed_last = 0.0                 # allow the same text later
+        self.app._feed_add("  another listener is already running", "err")
+        self.assertEqual(len(self.app.feed), 2)
+
+    def test_log_keeps_more_than_it_shows(self):
+        for index in range(20):
+            self.app._feed_add(f"row {index}", "info")
+        self.assertEqual(len(self.app.feed), 20)
+
+    def test_two_titles_never_touch(self):
+        self.app.update_now({"title": "Worth It (from Cyberpunk: Edgerunners)",
+                             "artists": "Corbin", "total": 161000, "progress": 1000,
+                             "playing": True, "uri": "spotify:track:x", "art": None})
+        self.app.update_next({"title": "I Never Stay In Love No Matter How Hard I Try",
+                              "artists": "Some Very Long Artist Name", "art": None})
+        for _ in range(4):
+            self.root.update()
+        gap = self.app.next_block.winfo_x() - self.app._track_font.measure(
+            self.app.track.cget("text"))
+        self.assertGreaterEqual(gap, self.app._track_font.measure("n") * 5)
+
+    def test_transport_is_inert_when_spotify_forbids_the_skip(self):
+        calls: list[str] = []
+        self.app.playback = calls.append
+        self.app._allow_prev = False
+        self.app._sync_transport()
+        self.assertFalse(self.app.prev_btn.enabled)
+        self.app.prev_btn._down()
+        self.app.prev_btn._up()
+        self.assertEqual(calls, [])          # greyed out and inert
+        self.app._allow_prev = True
+        self.app._sync_transport()
+        self.assertTrue(self.app.prev_btn.enabled)
+
+    def test_wake_phrase_is_stripped(self):
+        self.assertIsNone(self.app.strip_wake("play sarcoma"))
+        self.assertEqual(self.app.strip_wake("system command play sarcoma"), "play sarcoma")
+        self.assertEqual(self.app.strip_wake("System command, skip ahead 30"), "skip ahead 30")
+        self.assertEqual(self.app.strip_wake("system command"), "")
+
+    def test_wake_mode_ignores_speech_without_the_catchphrase(self):
+        handled: list[str] = []
+        self.app._match_phrase_target = None
+        original = gui.CuratorApp._handle.__get__(self.app)
+        self.app._wake = True
+        try:
+            # a plain utterance must do nothing at all in wake mode
+            self.app.handle("turn the lights off")
+            self.root.update(); self.app.pump()
+        finally:
+            self.app._wake = False
+        self.assertEqual([t for t, _ in self.app.feed], [])
+
+    def test_wake_mode_runs_the_request_after_the_catchphrase(self):
+        calls: list[str] = []
+        original_play = gui.sc._do
+        gui.sc._do = lambda action, session: (calls.append(action) or action)
+        self.app._wake = True
+        try:
+            self.app.handle("system command next")
+            self.root.update(); self.app.pump(); self.root.update()
+        finally:
+            self.app._wake = False
+            gui.sc._do = original_play
+        self.assertIn("next", calls)
+
+    def test_mic_button_toggles_listening(self):
+        """Mic is the listening switch: on = wake mode, off = push-to-talk."""
+        restarts: list[bool] = []
+        self.app.restart_listener = lambda: restarts.append(self.app._wake)
+        self.assertFalse(self.app._wake)              # off by default in tests
+        self.assertEqual(self.app.mic_btn.cget("bg"), gui.PANEL2)   # quiet
+        self.app.toggle_mic()
+        self.assertTrue(self.app._wake)
+        lit = self.app.mic_btn.cget("bg")
+        self.assertNotEqual(lit, gui.PANEL2)          # visibly lit while listening
+        self.assertEqual(self.app.mic_btn.cget("fg"), gui.ACCENT2)
+        self.app.toggle_mic()
+        self.assertFalse(self.app._wake)
+        self.assertEqual(self.app.mic_btn.cget("bg"), gui.PANEL2)
+        self.assertEqual(self.app.mic_btn.cget("fg"), gui.WARN)
+        self.assertEqual(restarts, [True, False])
+
+    def test_wake_toggle_restarts_the_listener(self):
+        restarts: list[bool] = []
+        self.app.restart_listener = lambda: restarts.append(self.app._wake)
+        self.app.set_wake(True)
+        self.assertTrue(self.app._wake)
+        self.app.set_wake(False)
+        self.assertFalse(self.app._wake)
+        self.assertEqual(restarts, [True, False])
+
+    def test_prev_plays_the_remembered_song_instead_of_being_refused(self):
+        # Spotify returns 403 for `previous` at the start of a context, so the app
+        # replays the song it saw playing a moment ago instead.
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
+        try:
+            self.app._track_history = [("spotify:track:old", "Old"),
+                                       ("spotify:track:new", "New")]
+            self.app._track_state = {"uri": "spotify:track:new"}
+            self.app.playback("prev")
+            for _ in range(20):
+                self.root.update(); time.sleep(0.02)
+            self.app.pump()
+        finally:
+            self.app.session.request = original
+        self.assertEqual(calls[0][1], "/me/player/play")
+        self.assertEqual(calls[0][2]["body"], {"uris": ["spotify:track:old"]})
+        self.assertIn("earlier song", self.app.feed[-1][0])
+
+    def test_play_and_pause_answer_locally_when_already_there(self):
+        calls: list[str] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append(path) or {})
+        try:
+            self.app._playing = True
+            self.app.playback("play")
+            self.app.pump()
+            self.app._playing = False
+            self.app.playback("pause")
+            self.app.pump()
+        finally:
+            self.app.session.request = original
+        self.assertEqual(calls, [])                 # no pointless API calls
+        self.assertIn("already paused", self.app.feed[-1][0])
+
+    def test_partial_track_state_cannot_crash_the_update_path(self):
+        # a half-filled state (no duration/progress) used to raise KeyError inside
+        # update_now, and that also killed the event pump for the rest of the session
+        self.app._track_state = {"uri": "spotify:track:old"}
+        self.app.update_now({"title": "New", "artists": "A", "total": 1000,
+                             "progress": 100, "playing": True,
+                             "uri": "spotify:track:new", "art": None})
+        self.assertEqual(self.app.track.cget("text"), "New")
+
+    def test_every_refusal_has_a_human_message(self):
+        class Refused(Exception):
+            status = 403
+
+        for action in gui.CuratorApp.RESTRICTION_MESSAGES:
+            message = self.app.friendly_error(action, Refused("...Restriction violated..."))
+            self.assertNotIn("Restriction", message, action)
+            self.assertGreater(len(message), 20, action)
+        class Missing(Exception):
+            status = 404
+        self.assertIn("no active device", self.app.friendly_error("play", Missing("x")))
+
+    def test_undo_restores_the_earlier_song_by_uri(self):
+        # Spotify refuses `previous` at the start of a context; the app remembers
+        # the last track and plays it directly instead.
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
+        try:
+            self.app._track_history = [("spotify:track:old", "Old"),
+                                       ("spotify:track:new", "New")]
+            self.app._track_state = {"uri": "spotify:track:new"}
+            self.app._last_action = "next"
+            message = self.app.undo_last_action()
+        finally:
+            self.app.session.request = original
+        self.assertEqual(calls[0][1], "/me/player/play")
+        self.assertEqual(calls[0][2]["body"], {"uris": ["spotify:track:old"]})
+        self.assertIn("earlier song", message)
+
+    def test_next_continues_the_album_when_nothing_is_queued(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
+        try:
+            self.app._track_state = {"title": "Faucet Failure", "artists": "X",
+                                     "uri": "spotify:track:x", "progress": 1,
+                                     "duration": 1000, "album_uri": "spotify:album:abc",
+                                     "track_number": 3, "album_total": 9}
+            self.app._continue_spotify_order()
+        finally:
+            self.app.session.request = original
+        method, path, kw = calls[0]
+        self.assertEqual((method, path), ("PUT", "/me/player/play"))
+        self.assertEqual(kw["body"], {"context_uri": "spotify:album:abc",
+                                       "offset": {"position": 3}})   # 0-based = track 4
+
+    def test_next_says_so_at_the_end_of_an_album(self):
+        self.app._track_state = {"album_uri": "spotify:album:abc", "track_number": 9,
+                                 "album_total": 9, "title": "last", "artists": "X",
+                                 "uri": "spotify:track:z", "progress": 1, "duration": 10}
+        self.app._continue_spotify_order()
+        self.app.pump()                       # feed rows arrive through the event pump
+        self.assertEqual(self.app.feed[-1][0].strip(),
+                         "end of the album - queue a song or open a playlist")
+
+    def test_restriction_errors_are_explained(self):
+        class Refused(Exception):
+            status = 403
+
+        message = self.app.friendly_error("prev", Refused("...Restriction violated..."))
+        self.assertIn("start of the playlist", message)
+        message = self.app.friendly_error("next", Refused("...Restriction violated..."))
+        self.assertIn("nothing after this track", message)
+
+    def test_queue_position_reaches_the_caption(self):
+        self.app.update_next({"title": "One", "artists": "B", "art": None,
+                              "position": 1, "total": 2})
+        self.assertEqual(self.app.next_caption.cget("text"), "Up Next... [1/2]")
+        self.app.update_next({"title": "", "artists": "", "art": None, "total": 0})
+        self.assertEqual(self.app.next_caption.cget("text"), "Up Next...")
+
+    def test_poller_reports_how_many_are_queued(self):
+        # poll_player turns /me/player/queue into the caption's [1/N]
+        state = {"item": {"name": "Now", "uri": "spotify:track:now", "duration_ms": 1000,
+                          "artists": [{"name": "A"}], "album": {"images": []}},
+                 "progress_ms": 10, "is_playing": True}
+        queued = {"queue": [{"name": "One", "artists": [{"name": "B"}],
+                              "album": {"images": []}},
+                             {"name": "Two", "artists": [{"name": "C"}],
+                              "album": {"images": []}}]}
+
+        self.app.session.request = lambda method, path, **kw: (
+            state if path == "/me/player" else queued)
+        self.app.poll_player(once=True)
+
+        payload = None
+        while True:
+            try:
+                kind, value = self.app.events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "next":
+                payload = value
+        self.assertIsNotNone(payload)
+        self.assertEqual((payload["position"], payload["total"]), (1, 2))
+        self.assertEqual(payload["title"], "One")
+
+    def test_hotwords_are_built_without_crashing(self):
+        self.assertIsInstance(self.app._hotwords(), str)
+
+    def test_undo_memory_starts_empty(self):
+        self.assertEqual(self.app._last_action, "")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
