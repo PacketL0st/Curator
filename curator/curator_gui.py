@@ -101,8 +101,12 @@ def best_art(images: list, target: int) -> "str | None":
 
 
 MIN_W, MIN_H = 420, 200          # smallest window that still lays out cleanly
-POLL_PLAYING = 0.8               # seconds between /me/player polls while playing
-POLL_PAUSED = 2.0                # ...while paused (same as the old fixed rate)
+# Polling is adaptive to protect the Spotify quota: a command, a track change or
+# the launch itself opens a fast window, then the poller settles to POLL_SLOW.
+POLL_PLAYING = 0.8               # seconds between /me/player polls while playing, fast window
+POLL_PAUSED = 2.0                # ...while paused, fast window
+POLL_SLOW = 2.5                  # steady state once the fast window has lapsed
+POLL_FAST_WINDOW = 30.0          # a command / track change / launch stays fast this long
 POLL_BACKOFF = 5.0               # ...after an error (offline / rate limited)
 POLL_QUEUE = 10.0                # up-next refresh cadence (one extra call each)
 QUEUE_SETTLE = 3.0               # after a queue/play command, re-read the queue this long
@@ -1057,6 +1061,7 @@ class CuratorApp:
         self._queue_at = 0.0         # last /me/player/queue fetch
         self._queue_dirty = 0.0      # re-fetch the queue every poll until this time
         self._poll_now = threading.Event()   # wake the poller after a command
+        self._fast_until = time.monotonic() + POLL_FAST_WINDOW   # launch starts fast
         self._queue_track = None
         self._next_art_url = None
         self.next_art_img = None
@@ -1517,8 +1522,10 @@ class CuratorApp:
         self.debug(f"--- debug log on -> {DEBUG_LOG} ---")
         self.debug(f"state: playing={self._playing} voice_on={self._voice_on} "
                    f"mic_ready={self._mic_ready} hands_free={self._wake} "
-                   f"polls {POLL_PLAYING}s playing / {POLL_PAUSED}s paused / "
-                   f"{POLL_BACKOFF}s after an error, hands-free window {LISTEN_SECONDS:.0f} s")
+                   f"polls {POLL_PLAYING}s/{POLL_PAUSED}s playing/paused for "
+                   f"{POLL_FAST_WINDOW:.0f}s after a command or track change, else "
+                   f"{POLL_SLOW}s; {POLL_BACKOFF}s after an error; "
+                   f"hands-free window {LISTEN_SECONDS:.0f} s")
         self._open_debug_window()
 
     def stop_debug(self) -> None:
@@ -2902,16 +2909,28 @@ class CuratorApp:
         the old list and then not be retried for POLL_QUEUE seconds. For the next
         few seconds the queue is re-fetched on every poll, which turns that into
         a sub-second correction.
+
+        Any call (a command, a player button) also opens the fast polling window
+        (POLL_FAST_WINDOW) so the card keeps catching up at POLL_PLAYING/POLL_PAUSED
+        for the next half minute before settling back to POLL_SLOW.
         """
+        self._fast_until = time.monotonic() + POLL_FAST_WINDOW
         if queue:
             self._queue_at = 0.0          # re-fetch the up-next preview now...
             self._queue_dirty = time.monotonic() + QUEUE_SETTLE  # ...and for a bit
         self._poll_now.set()
 
+    def poll_interval(self) -> float:
+        """Seconds to the next poll: fast inside a fast window, slow once settled."""
+        if time.monotonic() < self._fast_until:
+            return POLL_PLAYING if self._playing else POLL_PAUSED
+        return POLL_SLOW
+
     def poll_player(self, once: bool = False) -> None:
         while True:
             started = time.monotonic()
-            interval = POLL_PAUSED
+            interval = POLL_SLOW
+            fast = False
             try:
                 state = self.session.request("GET", "/me/player") or {}
                 item = state.get("item") or {}
@@ -2960,7 +2979,8 @@ class CuratorApp:
                                              for a in (upcoming.get("artists") or [])),
                         "art": best_art(((upcoming.get("album") or {}).get("images")) or [], NEXT_ART),
                     }))
-                interval = POLL_PLAYING if self._playing else POLL_PAUSED
+                fast = time.monotonic() < self._fast_until
+                interval = self.poll_interval()
             except Exception as exc:  # noqa: BLE001 - offline, no device, rate limit
                 interval = POLL_BACKOFF
                 self.debug(f"poll failed: {type(exc).__name__}: {exc}")
@@ -2969,7 +2989,8 @@ class CuratorApp:
             # Wait for the next tick, minus however long the request itself took,
             # and wake early when a command needs the screen to catch up.
             wait = max(0.05, interval - (time.monotonic() - started))
-            self.debug(f"next poll in {wait:.2f} s (interval {interval:.1f} s)")
+            self.debug(f"next poll in {wait:.2f} s (interval {interval:.1f} s"
+                       f"{', fast window' if fast else ''})")
             self._poll_now.wait(wait)
             self._poll_now.clear()
 
@@ -3110,6 +3131,7 @@ class CuratorApp:
                                 or self._track_history[-1][0] != data["uri"]):
             self._track_history.append((data["uri"], data["title"]))
             del self._track_history[:-8]      # undo only needs a few steps back
+            self._fast_until = time.monotonic() + POLL_FAST_WINDOW   # new song: go fast
             self.debug(f"track changed: {data['title']!r} - {data['artists']}")
         # Skip tracking: a track abandoned well before its end counts as a skip.
         # The stored progress is the last value seen for the *previous* track.

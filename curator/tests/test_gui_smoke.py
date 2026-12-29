@@ -671,6 +671,22 @@ class WindowSmokeTests(unittest.TestCase):
                 self.app.stop_debug()           # while DEBUG_LOG still points at the temp file
                 gui.DEBUG_LOG = old_log
 
+    def test_polling_is_fast_after_activity_and_slow_when_settled(self):
+        self.app._playing = True
+        self.app._fast_until = time.monotonic() + gui.POLL_FAST_WINDOW   # just launched
+        self.assertEqual(self.app.poll_interval(), gui.POLL_PLAYING)
+        self.app._fast_until = time.monotonic() - 1      # nothing happened for a while
+        self.assertEqual(self.app.poll_interval(), gui.POLL_SLOW)
+        self.app.refresh_now(queue=False)                # a command wakes the poller...
+        self.assertEqual(self.app.poll_interval(), gui.POLL_PLAYING)
+        self.app._fast_until = time.monotonic() - 1
+        self.app.update_now({"title": "New Song", "artists": "X", "total": 1000,
+                             "progress": 0, "playing": True, "uri": "spotify:track:new",
+                             "art": None})
+        self.assertEqual(self.app.poll_interval(), gui.POLL_PLAYING,
+                         "a track change opens a fresh fast window")
+        self.assertGreater(gui.POLL_SLOW, gui.POLL_PLAYING)
+
     def test_debug_on_startup_setting_is_saved_by_apply(self):
         saved: dict = {}
         old_load, old_save = gui.sc.load_config, gui.sc.save_config
