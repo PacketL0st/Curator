@@ -14,6 +14,20 @@ sys.path.insert(0, str(HERE))
 import curator_gui as gui          # noqa: E402
 
 
+class _SilentSession:
+    """Stands in for sc.Session: no config file, no token file, no network."""
+
+    def __init__(self, config: dict):
+        self.config = config
+        self.token: dict = {}
+
+    def access_token(self) -> str:
+        return "test-token"
+
+    def request(self, method: str, path: str, **kw):
+        return {}
+
+
 class WindowSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -22,6 +36,13 @@ class WindowSmokeTests(unittest.TestCase):
         cls._original = gui.CuratorApp.start_voice
         cls._original_restart = gui.CuratorApp.restart_listener
         cls._original_save = gui.CuratorApp.save_setting
+        # config.json and the token are git-ignored, so a fresh clone (and CI) has
+        # neither. The window must be testable without a real Spotify app.
+        cls._original_config = gui.sc.load_config
+        cls._original_session = gui.sc.Session
+        gui.sc.load_config = lambda: {"client_id": "test", "redirect_port": 8888,
+                                      "description_prefix": "Another banger..."}
+        gui.sc.Session = _SilentSession
         gui.CuratorApp.start_voice = lambda self: None
         gui.CuratorApp.restart_listener = lambda self: None
         gui.CuratorApp.save_setting = lambda self, key, value: None   # don't touch
@@ -31,6 +52,8 @@ class WindowSmokeTests(unittest.TestCase):
         gui.CuratorApp.start_voice = cls._original
         gui.CuratorApp.restart_listener = cls._original_restart
         gui.CuratorApp.save_setting = cls._original_save
+        gui.sc.load_config = cls._original_config
+        gui.sc.Session = cls._original_session
 
     def setUp(self):
         try:
@@ -41,6 +64,13 @@ class WindowSmokeTests(unittest.TestCase):
         self.app._wake = False           # each test starts from "not listening"
         self.app._sync_mic_btn()
         self.root.update_idletasks()
+        # The poller thread started in __init__ queues its own first tick; drop it so
+        # a test only sees the events it triggers itself.
+        while True:
+            try:
+                self.app.events.get_nowait()
+            except queue.Empty:
+                break
 
     def tearDown(self):
         self.app.quit()
@@ -309,19 +339,21 @@ class WindowSmokeTests(unittest.TestCase):
 
         self.app.session.request = lambda method, path, **kw: (
             state if path == "/me/player" else queued)
+        self.app._queue_at = 0.0         # force the throttled queue fetch to run
+        self.app._queue_track = None
         self.app.poll_player(once=True)
 
-        payload = None
+        payloads = []
         while True:
             try:
                 kind, value = self.app.events.get_nowait()
             except queue.Empty:
                 break
             if kind == "next":
-                payload = value
-        self.assertIsNotNone(payload)
-        self.assertEqual((payload["position"], payload["total"]), (1, 2))
-        self.assertEqual(payload["title"], "One")
+                payloads.append(value)
+        # the background poller may also land a 'next' event - find ours by its size
+        self.assertIn((1, 2), [(p["position"], p["total"]) for p in payloads])
+        self.assertEqual(next(p for p in payloads if p["total"] == 2)["title"], "One")
 
     def test_hotwords_are_built_without_crashing(self):
         self.assertIsInstance(self.app._hotwords(), str)

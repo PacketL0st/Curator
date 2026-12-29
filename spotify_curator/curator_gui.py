@@ -27,6 +27,7 @@ if sys.stdout is None or sys.stderr is None:
 
 import tkinter as tk  # noqa: E402
 from tkinter import font as tkfont  # noqa: E402
+from tkinter import messagebox  # noqa: E402
 
 import spotify_curator as sc  # noqa: E402
 
@@ -2563,7 +2564,15 @@ def main() -> int:
         return 0
     previous = previous_window()           # captured before Tk maps anything
     root = tk.Tk()
-    app = CuratorApp(root)
+    try:
+        app = CuratorApp(root)
+    except sc.SpotifyError as exc:         # first run: no Client ID in config.json yet
+        root.withdraw()
+        messagebox.showerror(
+            "Curator - setup needed",
+            f"{exc}\n\nSee SETUP.md for the 4 setup steps (takes about 3 minutes).")
+        root.destroy()
+        return 1
     if "--editor" in sys.argv[1:] or "--appearance" in sys.argv[1:]:
         root.after(400, app.open_editor)   # open straight into the visual editor
     root.after(650, lambda: hand_focus_back(previous))
