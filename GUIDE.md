@@ -18,31 +18,37 @@ release. It also types, shows your library stats, and builds playlists.
 
 ## 2. The window
 
+```text
+  +----------------------------------------------------+
+  |                      Curator             (o)  -  x |  title | mic ring | min/close
+  +----------------------------------------------------+
+  | +----+  Track title               Up Next... [1/2] |  cover | now playing | up next
+  | |art |  Artist                     Next song  [cd] |
+  | +----+  =====[#]===== 1:07                    3:54 |  bar | playhead time | total
+  | [Mic] [Cmds] [Theme] [Setup]          <<   ||   >> |  tools | back/pause/next
+  +----------------------------------------------------+
+  |  > last 5 commands and results                     |  last 5 results, wheel scrolls
+  |  > ...                                             |
+  +----------------------------------------------------+
+  |  > type here                                       |  type + Enter sends
+  +----------------------------------------------------+
 ```
-  ┌─────────────────────────────────────────┐
-  │           Curator              ( ) — ✕  │  title, mic ring, minimise, close
-  ├─────────────────────────────────────────┤
-  │ [art]  Track title            Up Next...│  cover | title | up-next preview
-  │        Artist                 next song │
-  │        ▁▁▁▁▁▁▁▁▁▁▁▁▁▁ 1:07 / 3:54     │  progress bar + times
-  │  [Mic][Cmds][Theme]      ◀◀  ⏸  ▶▶     │  buttons left, transport right
-  ├─────────────────────────────────────────┤
-  │  > your last commands and results       │  5 rows visible, scrollable
-  │                                         │
-  ├─────────────────────────────────────────┤
-  │ > type here                             │
-  └─────────────────────────────────────────┘
-```
+
+Plain ASCII on purpose: every character is the same width in every font, so the
+right wall never drifts. The drawing is a map, not a pixel match - the real
+window is 500 x 284 px by default.
 
 | Part | What it does |
 | --- | --- |
+| **cover** | current album art, left of the title. Spans from the top of the title down to the bottom of the progress bar |
+| **progress bar** | white fill up to a small black playhead. The current time sits above the playhead; the full track length is printed in white at the far right. The bar stops just short of the total |
 | **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off |
 | **`Mic`** | opens/closes the microphone (green/amber). Not needed to talk - holds work anyway |
 | **`Cmds`** | full command reference card (also by saying `system command`) |
 | **`Theme`** | live appearance editor: colours, art size, font size, window size |
 | **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms. Apply writes `config.json` and restarts the listener - no hand-editing |
-| **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row. The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next always advances**: with an empty queue and no playlist it continues **Spotify's own album order** (starts the album as context at the next track) - never a curated pick. At the last track it says so instead |
-| **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued. Plain `Up Next...` when nothing is queued |
+| **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row (drawn as `<<  ||  >>` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next always advances**: with an empty queue and no playlist it continues **Spotify's own album order** (starts the album as context at the next track) - never a curated pick. At the last track it says so instead |
+| **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued, with a small faded cover (`[cd]` in the map). Plain `Up Next...` when nothing is queued |
 | **log** | last commands + results. Wheel scrolls back, `↑`/`↓` recall + scroll |
 | **input** | type a command and press Enter. `↑`/`↓` walk this session |
 
