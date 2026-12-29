@@ -472,6 +472,7 @@ class Session:
     def __init__(self, config: dict, token: Optional[dict] = None):
         self.config = config
         self.token = token or load_token()
+        self.quota_until = 0.0      # monotonic: a long 429 lock - send nothing until then
 
     # -- tokens ------------------------------------------------------------
     def access_token(self) -> str:
@@ -508,6 +509,10 @@ class Session:
         url = path if path.startswith("http") else f"{API}{path}"
         if params:
             url = f"{url}{'&' if '?' in url else '?'}{urllib.parse.urlencode(params)}"
+        remaining = self.quota_until - time.monotonic()
+        if remaining > 0:
+            # Spotify's quota lock lasts hours; sending anyway only extends it
+            raise SpotifyError(self._quota_message(remaining), 429, None)
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Authorization": f"Bearer {self.access_token()}", "Accept": "application/json"}
         if data is not None:
@@ -532,6 +537,12 @@ class Session:
                     return self.request(method, path, params, body, _retry_auth=False)
                 if exc.code == 429:
                     wait = _retry_after(exc)
+                    if wait > QUOTA_RIDE_OUT:
+                        # a real quota lock (Retry-After in the hours): sleeping
+                        # inside it - or letting a 15 s clamp retry forever - just
+                        # hammers the API. Remember it and fail fast with the wait.
+                        self.quota_until = time.monotonic() + wait
+                        raise SpotifyError(self._quota_message(wait), 429, payload) from exc
                     print(f"  rate limited; waiting {wait}s…", file=sys.stderr)
                     time.sleep(wait)
                     continue
@@ -546,6 +557,9 @@ class Session:
                 raise SpotifyError(f"Network error talking to Spotify: {exc.reason}") from exc
         raise SpotifyError(f"{method} {path} kept failing after retries")
 
+    def _quota_message(self, seconds: float) -> str:
+        return f"Spotify rate limit: too many requests - try again in {_wait_text(seconds)}"
+
 
 def _read_error(exc: urllib.error.HTTPError) -> Any:
     try:
@@ -558,11 +572,31 @@ def _read_error(exc: urllib.error.HTTPError) -> Any:
         return {"raw": raw}
 
 
+QUOTA_RIDE_OUT = 30   # s: a 429 wait longer than this is a lock, not a blip
+
+
 def _retry_after(exc: urllib.error.HTTPError) -> int:
+    """Seconds the server asked us to wait (Retry-After), not clamped to 15.
+
+    Spotify's quota lock answers with hours (e.g. 26832 s). The old 15 s clamp
+    retried inside the lock forever, so every command sat in a retry loop.
+    """
     try:
-        return max(1, min(int(exc.headers.get("Retry-After") or 1), 15))
+        return max(1, min(int(exc.headers.get("Retry-After") or 1), 24 * 3600))
     except (TypeError, ValueError):
         return 2
+
+
+def _wait_text(seconds: float) -> str:
+    """'45 s' / '12 min' / '7 h 27 min' - how long a Spotify lock still lasts."""
+    seconds = int(max(1, round(seconds)))
+    if seconds < 90:
+        return f"{seconds} s"
+    minutes = (seconds + 30) // 60
+    if minutes < 90:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes:02d} min"
 
 
 def _format_api_error(method: str, path: str, code: int, payload: Any) -> str:

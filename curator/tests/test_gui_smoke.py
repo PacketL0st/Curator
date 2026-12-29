@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import queue
 import sys
+import threading
 import time
 import tkinter as tk
 import unittest
@@ -295,6 +296,35 @@ class WindowSmokeTests(unittest.TestCase):
         self.root.update(); self.app.pump(); self.root.update()
         self.assertEqual(handled, ["next"])
         self.assertTrue(self.app._wake)
+
+    def test_a_stuck_command_does_not_block_the_next_activation(self):
+        # Voice requests run on the command worker, not the listener reader thread:
+        # a request stuck in a slow Spotify call must not swallow the next phrase.
+        started = threading.Event()
+        release = threading.Event()
+        original = self.app._handle
+
+        def stuck(phrase):
+            started.set()
+            release.wait(5)
+
+        self.app._handle = stuck
+        try:
+            before = time.monotonic()
+            self.app.handle("system command play worth it", background=True)
+            self.root.update(); self.app.pump()
+            self.assertTrue(self.app._wake)
+            self.assertTrue(started.wait(2), "the command never started")
+            self.app._listen_until = time.monotonic() - 1     # let the window expire
+            self.app.pump()
+            self.assertFalse(self.app._wake)
+            self.app.handle("system command", background=True)   # second activation
+            self.root.update(); self.app.pump(); self.root.update()
+            self.assertTrue(self.app._wake, "a stuck command must not block the phrase")
+            self.assertLess(time.monotonic() - before, 3.0)
+        finally:
+            release.set()
+            self.app._handle = original
 
     def test_typed_system_command_opens_the_input_window_instead_of_commands(self):
         opened: list = []

@@ -1063,6 +1063,8 @@ class CuratorApp:
         root.protocol("WM_DELETE_WINDOW", self.quit)
         sc.preload_local_stt(self.session.config)   # avoid a slow first command
         self.start_voice()
+        self._cmd_queue: "queue.Queue[str]" = queue.Queue()
+        threading.Thread(target=self._command_worker, daemon=True).start()
         threading.Thread(target=self.poll_player, daemon=True).start()
         root.after(100, self.pump)
         root.after(500, self._tick_progress)
@@ -2228,7 +2230,7 @@ class CuratorApp:
                 spoken = (sc._local_transcribe(clip, self.session.config, hotwords)
                           or sc._cloud_transcribe(clip, self.session.config, hotwords))
                 if spoken:
-                    self.handle(spoken)
+                    self.handle(spoken, background=True)
                 elif time.monotonic() - self._from_hold_at < 8:
                     # push-to-talk on an empty clip (key held silently) must say so
                     self.events.put(("info", "heard nothing"))
@@ -2237,13 +2239,17 @@ class CuratorApp:
                 line = line[5:].strip()
             if not line or not plausible_speech(line):
                 continue                      # diagnostics, not speech
-            self.handle(line)
+            self.handle(line, background=True)
         self.events.put(("off", ("mic off \u00b7 typing still works", WARN)))
 
-    def handle(self, phrase: str, explicit: bool = False) -> None:
-        """Run one command.
+    def handle(self, phrase: str, explicit: bool = False, background: bool = False) -> None:
+        """Classify one utterance, then run it as a command.
 
         `explicit` marks input the user typed or sent with the push-to-talk key.
+        `background` hands the recognised request to the command worker instead of
+        running it on this thread: voice clips must never block the listener's
+        reader thread (a Spotify call retrying a rate limit once froze every
+        following "system command").
 
         While the hands-free input window is open, whatever is heard IS the request
         - the catchphrase is optional and stripped if it is there. In standby only
@@ -2287,6 +2293,19 @@ class CuratorApp:
         self.events.put(("history", phrase))
         if activated:
             self.events.put(("wakeup", False))   # quiet: the request itself is the feedback
+        if background:
+            self._cmd_queue.put(phrase)    # the command worker runs it in order
+            return
+        self.run_command(phrase)
+
+    def _command_worker(self) -> None:
+        """Run voice-requested commands one at a time, off the listener thread."""
+        while True:
+            phrase = self._cmd_queue.get()
+            self.run_command(phrase)
+
+    def run_command(self, phrase: str) -> None:
+        """Execute one classified request; failures land in the log, never raise."""
         try:
             self._handle(phrase)
         except Exception as exc:  # noqa: BLE001 - a worker must never fail silently

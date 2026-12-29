@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import wave
 from array import array
 from pathlib import Path
@@ -131,6 +132,56 @@ class RingBufferTests(unittest.TestCase):
                 # gain is capped at 8x on purpose (peak 100 becomes 800), so the
                 # check is "it was scaled up", not "it reaches full scale"
                 self.assertEqual(max(samples), 800)
+
+
+class QuotaLockTests(unittest.TestCase):
+    """A long 429 lock (Spotify quota) must fail fast, not retry every 15 s."""
+
+    def make_session(self):
+        return sc.Session({"client_id": "x"},
+                          {"access_token": "t", "refresh_token": "r",
+                           "expires_at": time.time() + 3600})
+
+    def fake_429(self, retry_after):
+        body = io.BytesIO(b'{"error": {"status": 429, "message": "Too many requests", '
+                         b'"reason": "QUOTA_EXCEEDED"}}')
+        return urllib.error.HTTPError("https://api.spotify.com/v1/me/player", 429,
+                                      "Too Many Requests", {"Retry-After": str(retry_after)},
+                                      body)
+
+    def test_long_retry_after_is_respected_not_clamped(self):
+        self.assertEqual(sc._retry_after(self.fake_429(26832)), 26832)
+        self.assertEqual(sc._retry_after(self.fake_429(3)), 3)
+
+    def test_quota_lock_fails_fast_and_remembers_the_wait(self):
+        calls = []
+        original = sc.urllib.request.urlopen
+        session = self.make_session()
+
+        def fake_urlopen(req, timeout=30):
+            calls.append(req.full_url)
+            raise self.fake_429(26832)
+
+        sc.urllib.request.urlopen = fake_urlopen
+        try:
+            started = time.monotonic()
+            with self.assertRaises(sc.SpotifyError) as caught:
+                session.request("PUT", "/me/player/play", body={})
+            self.assertLess(time.monotonic() - started, 1.0,
+                            "must not sleep inside a quota lock")
+            self.assertIn("rate limit", str(caught.exception).lower())
+            self.assertIn("try again in", str(caught.exception))
+            # every later call fails immediately without touching the API again
+            with self.assertRaises(sc.SpotifyError):
+                session.request("GET", "/me/player")
+            self.assertEqual(len(calls), 1)
+        finally:
+            sc.urllib.request.urlopen = original
+
+    def test_wait_text_reads_naturally(self):
+        self.assertEqual(sc._wait_text(45), "45 s")
+        self.assertEqual(sc._wait_text(600), "10 min")
+        self.assertEqual(sc._wait_text(26832), "7 h 27 min")
 
 
 class ListenerArmTests(unittest.TestCase):
