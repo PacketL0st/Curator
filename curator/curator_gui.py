@@ -1166,10 +1166,21 @@ def draw_stage_panels(img, specs, theme: dict):
             ImageDraw.Draw(shadow).rounded_rectangle(
                 (x + 1, y + 3, x + pw - 1, y + ph + 3), radius=radius, fill=(0, 0, 0, 130))
             rgba = Image.alpha_composite(rgba, shadow.filter(ImageFilter.GaussianBlur(6)))
-        ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        ImageDraw.Draw(ov).rounded_rectangle(
-            (x, y, x + pw - 1, y + ph - 1), radius=radius, fill=_rgba(fill, 255))
-        rgba = Image.alpha_composite(rgba, ov)
+        if isinstance(fill, (tuple, list)) and len(fill) == 2:
+            # vertical gradient panel (the merged log + command shell: top -> bottom)
+            mask = Image.new("L", (pw, ph), 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, pw - 1, ph - 1),
+                                                   radius=radius, fill=255)
+            panel = _vgrad((pw, ph), fill[0], fill[1]).convert("RGBA")
+            panel.putalpha(mask)
+            layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            layer.paste(panel, (max(0, x), max(0, y)))
+            rgba = Image.alpha_composite(rgba, layer)
+        else:
+            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            ImageDraw.Draw(ov).rounded_rectangle(
+                (x, y, x + pw - 1, y + ph - 1), radius=radius, fill=_rgba(fill, 255))
+            rgba = Image.alpha_composite(rgba, ov)
         if not solid and pw > 6 and ph > 6:
             cw, ch = pw - 2, ph - 2
             grad = ImageOps.invert(Image.linear_gradient("L").resize((cw, ch), Image.BILINEAR))
@@ -1767,6 +1778,8 @@ class CuratorApp:
         self._vinyl_img = None
         self._clock_after = None
         self._clock_cache = None
+        self._fade_pending = False       # log bottom fade: one queued idle apply
+        self._fade_tag_names: list = []  # per-colour fade shades, rebuilt with the theme
 
         self.theme = load_appearance()
         root.title("Curator")
@@ -2041,8 +2054,10 @@ class CuratorApp:
         self.log.tag_configure("ok", foreground=OK)
         self.log.tag_configure("err", foreground=ERR)
         self.log.tag_configure("info", foreground=ACCENT)
+        self._build_fade_tags()
         self.log.configure(state="disabled")
         self.log.bind("<MouseWheel>", self._log_wheel)   # scroll back through results
+        self.log.bind("<Configure>", lambda _e: self._apply_log_fade(), add="+")
         self._render_feed()
         self._fit_soon()              # a theme rebuild can change the card width
         # First paint of the backdrop + rounded panels, then the clock callout.
@@ -2050,6 +2065,7 @@ class CuratorApp:
         self._refresh_stage()
         self._start_clock()
         self._apply_log_rows()
+        self._apply_log_fade()
 
     # ------------------------------------------------------ backdrop & clock
     def _draw_vinyl(self, px: int) -> None:
@@ -2069,23 +2085,42 @@ class CuratorApp:
             pass
 
     def _panel_specs(self) -> list:
-        """Rects + fills of the rounded glass panels, measured from the real layout."""
+        """Rects + fills of the rounded glass panels, measured from the real layout.
+
+        Two panels only: the player card, and ONE merged shell behind the log
+        and the command box (gradient from the log colour down to the command
+        colour). There is no divider line between log and input any more.
+        """
         specs = []
         solid = str(self.theme.get("preset")) == "mono" or str(self.theme.get("bg_style")) == "mono"
         border = "#FFFFFF" if solid else blend(ACCENT, "#ffffff", 0.35)
         focus_alpha = 165 if STRONG_FOCUS else 70
-        for widget, margin, radius, fill, alpha in (
-                (getattr(self, "card", None), 8, 16, PANEL, 64),
-                (getattr(self, "log_wrap", None), 8, 14, LOG_BG, 46),
-                (getattr(self, "entry_row", None), 6, 10, ENTRY_BG, focus_alpha)):
+        card = getattr(self, "card", None)
+        if card is not None and card.winfo_exists():
+            w, h = card.winfo_width(), card.winfo_height()
+            if w >= 4 and h >= 4:
+                specs.append({"rect": (card.winfo_x() - 8, card.winfo_y() - 8,
+                                        w + 16, h + 16), "radius": 16,
+                              "fill": PANEL, "border": border, "border_alpha": 64})
+        log_wrap = getattr(self, "log_wrap", None)
+        entry_row = getattr(self, "entry_row", None)
+        parts = []
+        for widget, margin in ((log_wrap, 8), (entry_row, 6)):
             if widget is None or not widget.winfo_exists():
                 continue
             w, h = widget.winfo_width(), widget.winfo_height()
             if w < 4 or h < 4:
                 continue
             x, y = widget.winfo_x() - margin, widget.winfo_y() - margin
-            specs.append({"rect": (x, y, w + 2 * margin, h + 2 * margin), "radius": radius,
-                          "fill": fill, "border": border, "border_alpha": alpha})
+            parts.append((x, y, x + w + 2 * margin, y + h + 2 * margin))
+        if parts:
+            x0 = min(p[0] for p in parts)
+            y0 = min(p[1] for p in parts)
+            x1 = max(p[2] for p in parts)
+            y1 = max(p[3] for p in parts)
+            specs.append({"rect": (x0, y0, x1 - x0, y1 - y0), "radius": 14,
+                          "fill": (LOG_BG, ENTRY_BG), "border": border,
+                          "border_alpha": focus_alpha})
         return specs
 
     _STAGE_KEYS = ("preset", "bg_style", "bg", "accent", "accent2", "palette_source",
@@ -2437,6 +2472,82 @@ class CuratorApp:
         else:
             self.log.yview_moveto(top)     # stay where the user was reading
         self.log.configure(state="disabled")
+        self._schedule_log_fade()          # after Tk has laid the new rows out
+
+    # ------------------------------------------------------- log bottom fade
+    FADE_STEPS = 6      # shades between the full text colour and the fade limit
+    FADE_MAX = 0.5      # blend at most half-way to the log colour - never hidden
+
+    def _feed_colours(self) -> dict:
+        """Text colour of each feedback tag (for blending the fade shades)."""
+        return {"heard": MUTED, "cmd": ACCENT, "muted": MUTED, "ok": OK,
+                "err": ERR, "info": ACCENT}
+
+    def _build_fade_tags(self) -> None:
+        """(Re)create the per-colour fade tags for the current theme."""
+        names = []
+        for base_name, colour in self._feed_colours().items():
+            for step in range(1, self.FADE_STEPS + 1):
+                tag = f"fade_{base_name}_{step}"
+                factor = self.FADE_MAX * step / self.FADE_STEPS
+                # blend(fg, bg, t): t=0 gives bg - so t=0 here is the full text colour
+                self.log.tag_configure(tag, foreground=blend(LOG_BG, colour, factor))
+                names.append(tag)
+        self._fade_tag_names = names
+
+    def _schedule_log_fade(self) -> None:
+        """Apply the fade once Tk has finished laying the log out (coalesced)."""
+        if getattr(self, "_fade_pending", False):
+            return
+        self._fade_pending = True
+        try:
+            self.root.after_idle(self._apply_log_fade)
+        except tk.TclError:
+            self._fade_pending = False
+
+    def _apply_log_fade(self) -> None:
+        """Gently fade the lowest visible log rows as they reach the command box.
+
+        Spatial, not logical: it looks at each row's on-screen position
+        (dlineinfo), so it follows the mouse wheel, the arrow keys and a resize.
+        Rows in the bottom ~2.5 lines blend toward the log colour by at most
+        FADE_MAX (50%): a soft fade, never a hidden row.
+        """
+        self._fade_pending = False
+        log = getattr(self, "log", None)
+        tag_names = getattr(self, "_fade_tag_names", None)
+        if log is None or not tag_names or not log.winfo_exists():
+            return
+        try:
+            height = log.winfo_height()
+            if height <= 1:
+                return
+            for name in tag_names:
+                log.tag_remove(name, "1.0", "end")
+            line_h = max(1, self._log_font.metrics("linespace"))
+            zone = max(20.0, line_h * 2.5)        # the bottom ~2.5 rows fade
+            base_names = set(self._feed_colours())
+            top = log.index("@0,0")
+            line = int(str(top).split(".")[0])
+            while True:
+                info = log.dlineinfo(f"{line}.0")
+                if info is None:
+                    break
+                y, lh = info[1], info[3]
+                depth = (y + lh) - (height - zone)
+                if depth > 0:
+                    step = int(round(depth / zone * self.FADE_STEPS))
+                    step = max(1, min(self.FADE_STEPS, step))
+                    tags = [t for t in log.tag_names(f"{line}.0") if t in base_names]
+                    if tags:
+                        tag = f"fade_{tags[0]}_{step}"
+                        log.tag_add(tag, f"{line}.0", f"{line}.end")
+                        log.tag_raise(tag)
+                if y >= height:
+                    break
+                line += 1
+        except tk.TclError:
+            pass
 
     # ---------------------------------------------------------- log expand
     def toggle_log(self) -> None:
@@ -2546,11 +2657,13 @@ class CuratorApp:
         def pin() -> None:
             if getattr(self, "log", None) is not None and self.log.winfo_exists():
                 self.log.yview_moveto(1.0)
+                self._apply_log_fade()
         self.root.after(30, pin)
 
     def _log_scroll(self, lines: int) -> None:
         """Scroll the activity log by `lines` (negative = older)."""
         self.log.yview_scroll(int(lines), "units")
+        self._apply_log_fade()             # the fade follows whatever reached the bottom
 
     def _log_wheel(self, event) -> str:
         """Mouse wheel over the log scrolls the log, not the window."""
@@ -3868,6 +3981,7 @@ class CuratorApp:
         shown = phrase if len(phrase) <= 60 else phrase[:59] + "\u2026"
         self._feed_add("\u203a " + shown, "cmd")
         self.log.see("end")                # a new command jumps to the newest row
+        self._schedule_log_fade()
 
     def _show_entry(self) -> None:
         self.entry.delete(0, "end")
@@ -3898,6 +4012,7 @@ class CuratorApp:
         self.hist_pos = len(self.history)
         self.entry.delete(0, "end")
         self.log.see("end")                # typing a command returns to the newest row
+        self._schedule_log_fade()
         threading.Thread(target=self.handle, args=(text,), kwargs={"explicit": True},
                          daemon=True).start()
 

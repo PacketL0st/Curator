@@ -1281,6 +1281,62 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertNotEqual(app.bg_canvas.find_withtag("bg"), ())
         self.assertIsNotNone(app._bg_photo)
 
+    def test_log_and_command_box_share_one_panel_without_a_divider(self):
+        self.root.update()
+        specs = self.app._panel_specs()
+        self.assertEqual(len(specs), 2, "player card + one merged log/command shell")
+        shell = next(s for s in specs if isinstance(s["fill"], tuple))
+        self.assertEqual(shell["fill"], (gui.LOG_BG, gui.ENTRY_BG))
+        x, y, w, h = shell["rect"]
+        entry = self.app.entry_row
+        log_wrap = self.app.log_wrap
+        self.assertLessEqual(x, log_wrap.winfo_x() - 8)
+        self.assertLessEqual(y, log_wrap.winfo_y() - 8)
+        self.assertGreaterEqual(x + w, entry.winfo_x() + entry.winfo_width() + 6)
+        self.assertGreaterEqual(y + h, entry.winfo_y() + entry.winfo_height() + 6)
+        # the old separate command-line panel (whose top edge drew the divider) is gone
+        for spec in specs:
+            self.assertNotEqual(spec["fill"], gui.ENTRY_BG,
+                                "no separate command-line panel with its own outline")
+
+    def test_log_rows_fade_gently_near_the_command_box(self):
+        for index in range(14):
+            self.app._feed_add(f"row {index} with a little extra text",
+                               "cmd" if index % 2 else "ok")
+        self.root.update()
+        self.app._apply_log_fade()
+        log = self.app.log
+        top = int(str(log.index("@0,0")).split(".")[0])
+        total = int(str(log.index("end-1c")).split(".")[0])
+        visible = [n for n in range(top, total + 1) if log.dlineinfo(f"{n}.0")]
+        self.assertGreaterEqual(len(visible), 4)
+        faded = {}
+        for line in visible:
+            tags = [t for t in log.tag_names(f"{line}.0") if t.startswith("fade_")]
+            if tags:
+                faded[line] = tags[0]
+        self.assertTrue(faded, "rows near the bottom should carry a fade shade")
+        self.assertNotIn(visible[0], faded, "the top row is never faded")
+        self.assertIn(visible[-1], faded, "the lowest visible row fades")
+        # the fade is only ever a blend toward the log colour, capped at FADE_MAX:
+        # no shade is allowed to swallow a row (it stays at least half-contrast)
+        colours = self.app._feed_colours()
+        self.assertEqual(len(self.app._fade_tag_names),
+                         len(colours) * self.app.FADE_STEPS)
+        for name in self.app._fade_tag_names:
+            base = colours[name.split("_")[1]]
+            foreground = log.tag_cget(name, "foreground")
+            full = gui._colour_distance(base, gui.LOG_BG)
+            shown = gui._colour_distance(foreground, gui.LOG_BG)
+            self.assertGreaterEqual(shown, (1.0 - self.app.FADE_MAX) * full - 1.0, name)
+            self.assertLessEqual(shown, full + 1.0, name)
+        # scrolling moves the fade with the view, not with a fixed row number
+        self.app._log_scroll(-4)
+        self.root.update()
+        new_bottom = max(n for n in range(1, total + 1) if log.dlineinfo(f"{n}.0"))
+        self.assertTrue(any(t.startswith("fade_")
+                            for t in log.tag_names(f"{new_bottom}.0")))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

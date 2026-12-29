@@ -216,7 +216,7 @@ def _placeholder_screenshot() -> bytes:
 
     w, h = 600, 360
     panel, panel2 = "#15122B", "#221C3E"
-    header, log_bg, entry_bg = "#0B0918", "#0C0A1B", "#14112E"
+    header, log_bg = "#0B0918", "#0C0A1B"
     text_c, muted, accent, accent2 = "#F6F3FF", "#BAB2DC", "#22D3EE", "#F472B6"
     ok, line_c = "#34D399", "#3a3566"
     img = Image.new("RGB", (w, h), "#07060F")
@@ -280,15 +280,23 @@ def _placeholder_screenshot() -> bytes:
         d.polygon([(tx, ty - 5), (tx, ty + 5), (tx + 7, ty)], fill=text_c)
     d.rectangle([w - 68, ty - 5, w - 66, ty + 5], fill=text_c)
 
-    # log panel
-    d.rounded_rectangle([22, 172, w - 22, 315], radius=12, fill=log_bg, outline=line_c)
+    # merged log + command shell: one panel, no divider, bottom rows fade gently
+    d.rounded_rectangle([14, 164, w - 14, 356], radius=14, fill=log_bg, outline=accent2)
+
+    def toward_bg(colour: str, factor: float) -> str:
+        r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+        br, bg_, bb = (int(log_bg[i:i + 2], 16) for i in (1, 3, 5))
+        return "#%02X%02X%02X" % (
+            round(br + (r - br) * factor),
+            round(bg_ + (g - bg_) * factor),
+            round(bb + (b - bb) * factor),
+        )
+
     rows = [("\u203a play a song", accent), ("  playing - result", ok),
             ("\u203a queue another song", accent), ("  queued", ok)]
     for i, (row, col) in enumerate(rows):
-        d.text((36, 184 + i * 17), row, fill=col, font=font(10))
-
-    # input box
-    d.rounded_rectangle([20, 321, w - 20, 350], radius=8, fill=entry_bg, outline=accent2)
+        fade = (0.0, 0.0, 0.10, 0.45)[i]
+        d.text((36, 184 + i * 17), row, fill=toward_bg(col, 1.0 - fade), font=font(10))
     d.text((34, 336), "\u203a", fill=accent, font=font(12), anchor="lm")
     d.text((50, 336), "type a command", fill=muted, font=font(10), anchor="lm")
     buf = io.BytesIO()
