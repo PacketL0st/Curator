@@ -110,6 +110,11 @@ TITLE_GAP_CHARS = 5              # blank space kept between the two titles, in c
 NEXT_SHARE = 0.45                # most of the card width the up-next block may take
 BORDERLESS = True                # no OS title bar - we draw our own
 CHROME_DROP = 31                 # borderless sits where the title bar used to be
+#: Taskbar identity. Without one, Windows groups the window under pythonw.exe and
+#: draws the Python logo on the taskbar button even though the window has its own
+#: icon (WM_GETICON is set - the taskbar just does not look at it). The pinned and
+#: Start Menu shortcuts carry the same id, so pin and window are one button.
+APP_ID = "PacketL0st.Curator"
 FOCUS_LOG = Path(__file__).resolve().parent / "snapshots" / "focus.log"
 
 
@@ -634,6 +639,16 @@ def strip_frame(win: tk.Misc) -> None:
         user32.SetWindowLongW(hwnd, GWL_STYLE, style & ~(WS_CAPTION | WS_THICKFRAME))
         user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0020 | 0x0001 | 0x0004)
     except Exception:  # noqa: BLE001 - borderless is cosmetic
+        pass
+
+
+def set_app_id() -> None:
+    """Give the process its own taskbar identity (see APP_ID)."""
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except Exception:  # noqa: BLE001 - icon grouping is cosmetic
         pass
 
 
@@ -2594,6 +2609,7 @@ class CuratorApp:
 
 def main() -> int:
     sc.require_windows()                   # Windows 10+ only
+    set_app_id()                           # before Tk: the taskbar button uses this
     if not close_other_instances():        # only one curator at a time
         return 0
     previous = previous_window()           # captured before Tk maps anything
