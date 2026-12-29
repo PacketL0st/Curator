@@ -61,8 +61,8 @@ window is 500 x 284 px by default.
 | --- | --- |
 | **Hold numpad Enter**, speak, **release** | that clip is recognised and run |
 | Press **main Enter** | still submits the text box (typing is unaffected) |
-| Click **Mic** | **toggles listening**: lit = listening (wake mode, hands-free), quiet amber = push-to-talk only. Same switch as `wake on` / `wake off` |
-| Say `wake on` | turns on **wake mode** (see below) for when you are away from the PC |
+| Type `system command` (or hold the key and say it) | **turns the mic on**: listens hands-free for 15 s, so the next thing you say is the request - no catchphrase needed |
+| Click **Mic** | same as `system command`: lit = listening (hands-free, 15 s), quiet amber = push-to-talk only; click again to close early |
 
 - Only what you say **while holding** is sent; the buffer starts fresh on key-down
   and keeps 150 ms of run-up so the first syllable is not clipped.
@@ -71,35 +71,36 @@ window is 500 x 284 px by default.
 - The hold only works while the Curator window is focused; numpad Enter behaves
   normally in every other app.
 
-### Wake mode (away from the keyboard)
+### Listening window (`system command`)
 
-For when you are wearing the headset but not at the machine:
+`system command` turns the mic on and keeps it open just long enough to hear your
+request:
 
 ```
-wake on
-system command play sarcoma
-system command skip ahead 30
-wake off
+system command            <- opens the mic (Mic button lights up)
+play sarcoma              <- heard hands-free, runs as-is
 ```
 
-- With wake mode on the microphone listens hands-free, and **only** utterances
-  containing **“system command”** do anything. Everything else is ignored and not
-  even written to the log.
-- The catchphrase is stripped first, so `system command skip ahead 30` behaves
-  exactly like `skip ahead 30`.
-- The catchphrase **on its own** arms the microphone instead of opening anything: if
-  wake mode was off (Mic amber) it turns it on; if it is already on it just logs
-  `listening` and keeps listening. The command list is the **Cmds** button (or
-  typing `commands` / `help`).
+- The window stays open for **15 seconds** (`LISTEN_SECONDS` in `curator_gui.py`).
+  Every request heard in it restarts the 15 s, and speech above the wake level
+  keeps it open while you talk - it cannot close mid-request.
+- When it runs out it closes on its own: the log shows `mic off - listening timed
+  out`, the Mic button goes quiet, and the mic is back to push-to-talk only.
+  **Mic** (or `stop listening`) closes it immediately.
+- Inside the window you do **not** need the catchphrase - whatever you say is the
+  request. `system command <request>` still works too (the words are stripped).
+- Saying/typing `system command` again while the window is open just resets the
+  15 s. On its own it never opens the Commands card (that is the **Cmds** button,
+  or `commands` / `help`).
+- Nothing is saved: every launch starts with the mic closed, and there is no
+  `wake on` / `wake off` command any more.
 - Typed or held input may start with the catchphrase too - `system command next`
   runs `next`; only a phrase that *starts* with it is stripped, so `play system
   command` still searches for that title.
-- **Push-to-talk and typing still work without the catchphrase** — a held clip or
+- **Push-to-talk and typing still work without the catchphrase** - a held clip or
   a typed line counts as an explicit request.
-- The header shows `wake` while it is on, and it survives a restart
-  (`appearance.json` → `wake_mode`).
-- Cost: wake mode keeps the mic open and transcribes everything it hears (locally,
-  via `tiny.en`) — turn it off when you do not need it.
+- Cost: while the window is open the mic listens hands-free and transcribes what
+  it hears (locally, via `tiny.en`); it closes by itself when idle.
 
 ---
 
@@ -121,7 +122,8 @@ wake off
 **Position** - `skip ahead 30` · `go back 15` · `restart`
 
 **Other** - `repeat on|off|song` · `like this` · `unlike this` ·
-`shuffle on|off` · `what is playing` · `commands` · `close`
+`shuffle on|off` · `what is playing` · `system command` (opens the mic) ·
+`stop listening` · `commands` · `close`
 
 ### What the new ones do
 

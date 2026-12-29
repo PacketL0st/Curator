@@ -1,9 +1,13 @@
 """Push-to-talk microphone listener, in Python.
 
 Same control protocol as listen-manual.ps1 (READY / hold / send / pause /
-resume, LEVEL=, WAV=, PAUSED, RESUMED) but without PowerShell's ~1.15 s
-startup, and it keeps a short pre-roll so the first syllable of a held key
-is not lost.
+resume / arm / idle, LEVEL=, WAV=, PAUSED, RESUMED) but without PowerShell's
+~1.15 s startup, and it keeps a short pre-roll so the first syllable of a held
+key is not lost.
+
+`arm` / `idle` open and close the hands-free listening window the GUI uses for
+"system command": while armed the listener behaves like --auto (fires once
+speech is followed by silence) and streams LEVEL= so the ring fills as you talk.
 
     py listen_py.py --device 0 --control <path> [--emit-wav] [--seconds 8]
 """
@@ -225,6 +229,7 @@ def main() -> int:
         sys.stdout.flush()
 
     paused = holding = send_now = False
+    armed = False           # hands-free listening window (control "arm" / "idle")
     next_level = 0.0
     speech = False
     silence_ms = speech_ms = 0
@@ -274,6 +279,20 @@ def main() -> int:
                     paused = False
                     continue
                 send_now = True
+            if command == "arm":
+                # hands-free window ("system command" / the Mic button): fire on
+                # speech followed by silence, no held key needed
+                if paused:
+                    capture = Capture(args.device, args.seconds)
+                    capture.open()
+                    paused = False
+                armed = True
+                speech, silence_ms, speech_ms = False, 0, 0
+                continue
+            if command == "idle":
+                armed = False
+                speech, silence_ms, speech_ms = False, 0, 0
+                continue
 
         if paused:
             time.sleep(0.05)
@@ -285,11 +304,14 @@ def main() -> int:
                 next_level = now + 0.06
             time.sleep(0.01)
             continue
-        if args.auto and time.monotonic() >= cooldown:
+        if (args.auto or armed) and time.monotonic() >= cooldown:
             # same voice-activity rule as the PowerShell listener: fire once
             # speech is followed by a real pause, never mid-word
             time.sleep(0.05)
             level = capture.last_peak
+            if armed and time.monotonic() >= next_level:
+                say(f"LEVEL={level}")           # fills the ring while listening
+                next_level = time.monotonic() + 0.06
             if level >= args.threshold:
                 speech, silence_ms = True, 0
                 speech_ms += 50

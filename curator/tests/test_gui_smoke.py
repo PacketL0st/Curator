@@ -35,7 +35,6 @@ class WindowSmokeTests(unittest.TestCase):
         # mutex and blocks the app's own listener afterwards.
         cls._original = gui.CuratorApp.start_voice
         cls._original_restart = gui.CuratorApp.restart_listener
-        cls._original_save = gui.CuratorApp.save_setting
         # config.json and the token are git-ignored, so a fresh clone (and CI) has
         # neither. The window must be testable without a real Spotify app.
         cls._original_config = gui.sc.load_config
@@ -45,13 +44,11 @@ class WindowSmokeTests(unittest.TestCase):
         gui.sc.Session = _SilentSession
         gui.CuratorApp.start_voice = lambda self: None
         gui.CuratorApp.restart_listener = lambda self: None
-        gui.CuratorApp.save_setting = lambda self, key, value: None   # don't touch
 
     @classmethod
     def tearDownClass(cls):
         gui.CuratorApp.start_voice = cls._original
         gui.CuratorApp.restart_listener = cls._original_restart
-        gui.CuratorApp.save_setting = cls._original_save
         gui.sc.load_config = cls._original_config
         gui.sc.Session = cls._original_session
 
@@ -63,6 +60,10 @@ class WindowSmokeTests(unittest.TestCase):
         self.app = gui.CuratorApp(self.root)
         self.app._wake = False           # each test starts from "not listening"
         self.app._sync_mic_btn()
+        # the listener control file is never touched in a test (the live listener
+        # would read it): record what the app would have told the listener instead
+        self.controls: list[str] = []
+        self.app._write_control = self.controls.append
         self.root.update_idletasks()
         # The poller thread started in __init__ queues its own first tick; drop it so
         # a test only sees the events it triggers itself.
@@ -217,7 +218,7 @@ class WindowSmokeTests(unittest.TestCase):
             if isinstance(widget, tk.Label):
                 text = widget.cget("text")
             inner.extend(widget.winfo_children())
-        self.assertIn("wake mode", text)
+        self.assertIn("listening", text)
         tip._hide()
         self.assertEqual(tips_of(label), [])
 
@@ -252,56 +253,73 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(self.app.strip_wake("System command, skip ahead 30"), "skip ahead 30")
         self.assertEqual(self.app.strip_wake("system command"), "")
 
-    def test_wake_mode_ignores_speech_without_the_catchphrase(self):
+    def test_listening_window_runs_speech_without_the_catchphrase(self):
         handled: list[str] = []
-        self.app._match_phrase_target = None
-        original = gui.CuratorApp._handle.__get__(self.app)
-        self.app._wake = True
-        try:
-            # a plain utterance must do nothing at all in wake mode
-            self.app.handle("turn the lights off")
-            self.root.update(); self.app.pump()
-        finally:
-            self.app._wake = False
-        self.assertEqual([t for t, _ in self.app.feed], [])
+        self.app._handle = handled.append
+        self.app.set_wake(True)                 # "system command" opened the window
+        self.app.handle("next")
+        self.assertEqual(handled, ["next"])
 
-    def test_wake_mode_runs_the_request_after_the_catchphrase(self):
-        calls: list[str] = []
-        original_play = gui.sc._do
-        gui.sc._do = lambda action, session: (calls.append(action) or action)
-        self.app._wake = True
-        try:
-            self.app.handle("system command next")
-            self.root.update(); self.app.pump(); self.root.update()
-        finally:
-            self.app._wake = False
-            gui.sc._do = original_play
-        self.assertIn("next", calls)
+    def test_listening_window_strips_the_catchphrase_when_it_is_there(self):
+        handled: list[str] = []
+        self.app._handle = handled.append
+        self.app.set_wake(True)
+        self.app.handle("system command next")
+        self.assertEqual(handled, ["next"])
 
-    def test_bare_catchphrase_arms_the_mic_instead_of_opening_commands(self):
+    def test_speech_is_ignored_while_the_window_is_closed(self):
+        handled: list[str] = []
+        self.app._handle = handled.append
+        self.assertFalse(self.app._wake)
+        self.app.handle("turn the lights off")      # stray hands-free clip, window closed
+        self.assertEqual(handled, [])
+
+    def test_bare_catchphrase_opens_the_listening_window_instead_of_commands(self):
         opened: list = []
         self.app.open_commands = lambda: opened.append(True)
-        self.app._wake = True
-        try:
-            self.app.handle("system command")
-            self.root.update(); self.app.pump(); self.root.update()
-        finally:
-            self.app._wake = False
-        self.assertEqual(opened, [], "system command must not open the Commands window")
-        self.assertTrue(any("listening" in text for text, _tag in self.app.feed))
-
-    def test_bare_catchphrase_while_off_turns_wake_on_without_opening_commands(self):
-        opened: list = []
-        self.app.open_commands = lambda: opened.append(True)
-        restarts: list[bool] = []
-        self.app.restart_listener = lambda: restarts.append(self.app._wake)
         self.assertFalse(self.app._wake)
         self.app.handle("system command", explicit=True)   # typed, or held key
         self.root.update(); self.app.pump(); self.root.update()
+        self.assertTrue(self.app._wake, "system command must turn the mic on")
+        self.assertIn("arm", self.controls, "the listener was never told to listen")
+        self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
+        self.assertEqual(opened, [], "system command must not open the Commands window")
+        self.assertTrue(any("listening" in text for text, _tag in self.app.feed))
+
+    def test_saying_system_command_again_keeps_the_window_open(self):
+        self.app.set_wake(True)
+        self.app._listen_until = time.monotonic() + 1
+        self.app.handle("system command")
+        self.root.update(); self.app.pump(); self.root.update()
         self.assertTrue(self.app._wake)
-        self.assertEqual(restarts, [True])
-        self.assertEqual(opened, [])
-        self.app._wake = False
+        self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
+
+    def test_window_closes_itself_when_nothing_is_heard(self):
+        self.app.set_wake(True)
+        self.app._listen_until = time.monotonic() - 1
+        self.app.pump()
+        self.assertFalse(self.app._wake)
+        self.assertEqual(self.controls[-1], "idle")
+        self.assertTrue(any("timed out" in text for text, _tag in self.app.feed))
+
+    def test_a_heard_request_pushes_the_deadline_out(self):
+        original = gui.sc._do
+        gui.sc._do = lambda action, session: action
+        self.app.set_wake(True)
+        self.app._listen_until = time.monotonic() + 1
+        try:
+            self.app.handle("louder")
+            self.root.update(); self.app.pump(); self.root.update()
+        finally:
+            gui.sc._do = original
+        self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
+
+    def test_speech_above_the_threshold_keeps_the_window_open(self):
+        self.app.set_wake(True)
+        self.app._listen_until = time.monotonic() + 1
+        self.app.events.put(("level", self.app._voice_threshold + 100))
+        self.app.pump()
+        self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
 
     def test_explicit_prefix_is_stripped_so_the_request_runs(self):
         handled: list[str] = []
@@ -311,9 +329,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(handled, ["next", "play system command"])
 
     def test_mic_button_toggles_listening(self):
-        """Mic is the listening switch: on = wake mode, off = push-to-talk."""
-        restarts: list[bool] = []
-        self.app.restart_listener = lambda: restarts.append(self.app._wake)
+        """Mic opens the listening window, and closes it again on the next click."""
         self.assertFalse(self.app._wake)              # off by default in tests
         self.assertEqual(self.app.mic_btn.cget("bg"), gui.button_face())   # quiet
         self.app.toggle_mic()
@@ -325,16 +341,14 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertFalse(self.app._wake)
         self.assertEqual(self.app.mic_btn.cget("bg"), gui.button_face())
         self.assertEqual(self.app.mic_btn.cget("fg"), gui.WARN)
-        self.assertEqual(restarts, [True, False])
+        self.assertEqual(self.controls, ["arm", "idle"])
 
-    def test_wake_toggle_restarts_the_listener(self):
-        restarts: list[bool] = []
-        self.app.restart_listener = lambda: restarts.append(self.app._wake)
+    def test_toggling_listening_tells_the_listener_to_arm_and_idle(self):
         self.app.set_wake(True)
         self.assertTrue(self.app._wake)
         self.app.set_wake(False)
         self.assertFalse(self.app._wake)
-        self.assertEqual(restarts, [True, False])
+        self.assertEqual(self.controls, ["arm", "idle"])
 
     def test_prev_plays_the_remembered_song_instead_of_being_refused(self):
         # Spotify returns 403 for `previous` at the start of a context, so the app

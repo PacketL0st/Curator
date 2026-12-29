@@ -9,9 +9,10 @@ API keys for the voice part.
 
 ## What it does
 
-- **Push-to-talk** on a key you choose (Numpad Enter by default), or hands-free
-  **wake mode**: say `system command ...` and only those phrases are acted on
-  (`system command` on its own arms the mic instead of opening anything).
+- **Push-to-talk** on a key you choose (Numpad Enter by default), or say/type
+  **`system command`** to turn the mic on hands-free for 15 s and speak your
+  request (no catchphrase needed; every request resets the 15 s and the mic
+  closes itself; `system command` on its own never opens anything).
 - **Playback**: play, pause, next, back, volume, seek, like, shuffle, repeat.
 - **Queue**: queue a song, a playlist or an artist; `skip queued` drops the last
   one; `clear queue` empties it.
@@ -88,7 +89,7 @@ your machine: **[SETUP.md](SETUP.md)**.
 | Do this | Result |
 | --- | --- |
 | Hold **Numpad Enter**, speak, release | that clip is recognised and run |
-| Say **`wake on`** (or click **Mic**, or say **`system command`** on its own) | hands-free: only `system command ...` acts |
+| Type/say **`system command`** (or click **Mic**) | mic listens hands-free for 15 s: the next thing you say is the request; it closes on its own |
 | Type in the box and press Enter | same commands, no microphone |
 
 Examples: `play sarcoma`, `play liked songs`, `queue artist killstation`,

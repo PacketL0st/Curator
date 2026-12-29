@@ -1817,7 +1817,7 @@ VOICE_PHRASES_FILE = HERE / "snapshots" / "voice-phrases.txt"
 
 VOICE_HELP = [
     ("playback", ["play", "pause", "next", "back", "replay", "skip", "stop", "play last"]),
-    ("wake", ["wake on", "wake off", "system command", "system command <request>"]),
+    ("mic", ["system command", "system command <request>"]),
     ("music", ["play <playlist>", "play liked songs", "play song <title>",
                "play album <name>", "play artist <name>"]),
     ("mix", ["mix <n> <song>", "mix <song> playlist"]),
@@ -2098,10 +2098,6 @@ def _match_phrase(text: str) -> Optional[str]:
             payload += "|playlist" if create else "|queue"
             return f"mix:{payload}"
         return None
-    if re.fullmatch(r"wake (?:on|up)|listen for me|start listening", heard):
-        return "wakeon"
-    if re.fullmatch(r"wake (?:off|down)|stop listening for me", heard):
-        return "wakeoff"
     if re.fullmatch(r"(?:clear|empty)\s+(?:the\s+)?queue", heard):
         return "clearqueue"
     if re.search(r"\bundo\b", heard):

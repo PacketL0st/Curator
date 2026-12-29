@@ -35,7 +35,7 @@ py -3 curator.py voice
 
 **Phrases:** play · resume · pause · stop · next · skip · previous · back · **replay** (also: play last · last song · play it again) · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
 
-The **Cmds** button - or typing/saying `commands`, `show commands`, `list commands` or `help` - opens the reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it. **`system command` does not open it**: on its own it arms the microphone (turns wake mode on, same as the Mic button); followed by a request (`system command next`) it runs that request.
+The **Cmds** button - or typing/saying `commands`, `show commands`, `list commands` or `help` - opens the reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it. **`system command` does not open it**: on its own it turns the mic on hands-free for **15 s** (`LISTEN_SECONDS`, same as the Mic button) - the next thing you say is the request, no catchphrase needed, and the window closes itself after 15 s of quiet; followed by a request (`system command next`) it runs that request. There is no `wake on` / `wake off` command.
 
 `queue playlist` / `queue artist` add the first **20** tracks one at a time, because Spotify's queue endpoint accepts single tracks only.
 
@@ -72,19 +72,19 @@ Borderless: no OS title bar, so the header carries **– minimise** and **✕ cl
 
 Under the track sit three compact buttons: **Mic**, **Cmds** (Commands window) and **Theme** (Appearance).
 
-**Mic** is a two-way toggle: **green = recording**, click it to release the mic (**amber**), click it again to re-open the same listener instantly (no restart, so it comes back in well under a second). Releasing does not close the listener — that is what makes the second click instant — so the mic can go on and off all session. `mic on` / `idle — mic released` appear in the log each time.
+**Mic** opens and closes the **listening window**: lit = listening hands-free (15 s, `LISTEN_SECONDS`, extended by every request heard and by speech above the wake level), quiet amber = push-to-talk only. Clicking it again closes the window early (`mic off`). The same window opens when you say/type `system command` on its own.
 
 ### Push to talk (numpad Enter)
 
 **Hold numpad Enter → talk → release.** The request is recognised on release and only what you said while the key was down is sent (the buffer is flushed the moment the key goes down, so an earlier sentence can't leak into it). The header reads **Recording** (red) while held, then goes blank again — there is no "listening" state to show.
 
-**This is the only way voice is taken.** Hands-free/always-on listening is off: the listener is started without `-Auto`, so it never fires on its own and only the hold/release pair produces a request. Ambient conversation cannot trigger a command.
+**This is the normal way voice is taken.** Hands-free listening is off until the listening window is open (`system command` or **Mic**): the listener is started without `--auto` and only goes hands-free when the GUI sends it the `arm` control command, so ambient conversation cannot trigger a command. The window closes itself after 15 s of quiet (`idle`), and a launch always starts with it closed.
 
 | Key | Does |
 | --- | --- |
 | **numpad Enter** (held) | records; sending happens on release |
 | **main Enter** | still submits the text box — unaffected |
-| **Mic** button | microphone on/off: green = holds will capture, amber = the device is released (a hold re-opens it) |
+| **Mic** button | opens/closes the listening window: lit = listening hands-free, amber = push-to-talk only |
 
 Tk cannot tell numpad Enter from the main Enter (both arrive as keysym `Return`), so the curator watches the physical key with a low-level keyboard hook and swallows it only while its own window is focused — numpad Enter keeps working normally in every other app. Auto-repeat is ignored, and leaving the window ends a hold instead of recording forever.
 
@@ -96,7 +96,7 @@ Placement follows the curator, not the screen: **Theme** hugs the curator's righ
 
 The **Theme** panel is condensed to a **273 × 193** card: an 11-swatch **4-column colour grid** (click a swatch → colour picker), one row for `art` / `font` / `window`, then **Apply · Reset · Close**. Apply redraws the curator and keeps the panel open so colours can be tested back to back; the small line under the buttons says what happened. `window` is clamped up to `420x200` and the panel tells you when it clamped. Every clickable control shares one look: a 1 px outline tinted from `accent` (one step brighter on hover) around a face a touch lighter than `panel2` - toolbar buttons, transport buttons, panel actions, colour swatches and the header minimise/close controls.
 
-The **Setup** panel holds the voice settings: **input device** (which microphone the listener opens), **hold key** (the push-to-talk key; Numpad Enter, Right Ctrl, F9, Insert or Scroll Lock), **works from** (hold key active only in Curator, or from any app), **whisper model** (tiny.en / base.en / small.en - local speech recognition), **wake level** (how loud the mic must be for wake mode to count it as speech) and **pause ms** (how much silence ends a wake-mode phrase). Every setting has a hover tooltip on its **name** that says what the setting actually does, plus one on the control itself covering the choice. **Apply** writes `config.json`, re-arms the hold key and restarts the listener so a new device or model takes effect immediately.
+The **Setup** panel holds the voice settings: **input device** (which microphone the listener opens), **hold key** (the push-to-talk key; Numpad Enter, Right Ctrl, F9, Insert or Scroll Lock), **works from** (hold key active only in Curator, or from any app), **whisper model** (tiny.en / base.en / small.en - local speech recognition), **wake level** (how loud the mic must be for the listening mic to count sound as speech) and **pause ms** (how much silence ends a phrase while the mic is listening). Every setting has a hover tooltip on its **name** that says what the setting actually does, plus one on the control itself covering the choice. **Apply** writes `config.json`, re-arms the hold key and restarts the listener so a new device or model takes effect immediately.
 
 **Only one curator runs at a time.** Launching it again sends the existing window a close request (its mic listener shuts down cleanly) and then opens the new one; if the old window refuses to close, the new launch exits instead of leaving two on screen.
 
@@ -119,7 +119,7 @@ The box under the track card is one merged list: **commands and their results to
 | **↑ / ↓** | recalls the previous/next command into the input box **and** walks the log with it, one line per press |
 | typing a command | jumps the log back to the newest row |
 
-If you scroll back, new feedback does **not** yank the view forward — it stays where you are reading until you scroll to the bottom (or type something). Pressing **Cmds**, or typing/saying `commands` or `help`, opens the full reference in its own window — `system command` does not: on its own it arms the microphone (wake mode on), and `system command <request>` just runs the request.
+If you scroll back, new feedback does **not** yank the view forward — it stays where you are reading until you scroll to the bottom (or type something). Pressing **Cmds**, or typing/saying `commands` or `help`, opens the full reference in its own window — `system command` does not: on its own it opens the 15 s listening window (the mic listens hands-free for your request, then closes itself), and `system command <request>` just runs the request.
 
 The ring in the top-right shows the microphone:
 
@@ -130,7 +130,7 @@ The ring in the top-right shows the microphone:
 | Circle with a slash + amber `mic off · typing still works` | nothing is recording; typing still works, and the app retries on its own |
 | Slashed circle + `mic off · click Mic` | retries used up — click **Mic** |
 
-**Mic** toggles the microphone itself: green = the device is open, amber = released. It has nothing to do with when a request is sent — that is only the numpad Enter hold. Pressing it again re-opens the device with a fresh retry budget.
+**Mic** opens and closes the listening window (lit = listening hands-free for up to 15 s, amber = push-to-talk only); click it again to close the window early. It has nothing to do with when a push-to-talk clip is sent — that is the numpad Enter hold.
 
 ### Voice pipeline: where the delay actually is
 

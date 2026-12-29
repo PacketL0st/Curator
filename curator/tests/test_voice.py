@@ -1,9 +1,12 @@
 """Tests for the voice pipeline: echo guard, matcher, fuzzy library, mix, pre-roll."""
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import wave
 from array import array
@@ -130,6 +133,81 @@ class RingBufferTests(unittest.TestCase):
                 self.assertEqual(max(samples), 800)
 
 
+class ListenerArmTests(unittest.TestCase):
+    """`arm` / `idle` control commands: the hands-free window the GUI opens."""
+
+    class FakeCapture:
+        """No microphone: the test drives the peak level by hand."""
+
+        last_peak = 0
+
+        def __init__(self, device, seconds=8):
+            pass
+
+        def open(self):
+            pass
+
+        def close(self):
+            pass
+
+        def trim(self, ms):
+            pass
+
+        def snapshot(self):
+            return b""
+
+    def test_arm_opens_the_hands_free_window_and_idle_closes_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            control = Path(tmp) / "voice.control"
+            out = io.StringIO()
+            fake = self.FakeCapture
+            fake.last_peak = 0
+            original_capture = listen_py.Capture
+            original_claim = listen_py.claim_single_instance
+            original_argv, original_stdout = sys.argv, sys.stdout
+            listen_py.Capture = fake
+            listen_py.claim_single_instance = lambda: True
+            sys.argv = ["listen_py.py", "--device", "0", "--control", str(control),
+                        "--threshold", "900", "--silence-ms", "50",
+                        "--min-speech-ms", "50", "--emit-wav", "--seconds", "2"]
+            sys.stdout = out
+            try:
+                worker = threading.Thread(target=listen_py.main, daemon=True)
+                worker.start()
+                deadline = time.time() + 3
+                while time.time() < deadline and "READY" not in out.getvalue():
+                    time.sleep(0.02)
+                self.assertIn("READY", out.getvalue())
+                fake.last_peak = 2000                 # loud: speech in progress
+                time.sleep(0.25)
+                self.assertNotIn("WAV=", out.getvalue(), "fired hands-free while not armed")
+                control.write_text("arm", encoding="utf-8")
+                deadline = time.time() + 3
+                while time.time() < deadline and "LEVEL=" not in out.getvalue():
+                    time.sleep(0.02)
+                self.assertIn("LEVEL=", out.getvalue(), "armed: no live level stream")
+                time.sleep(0.1)                       # a beat of speech above threshold
+                fake.last_peak = 0                    # then silence: the phrase ends
+                deadline = time.time() + 3
+                while time.time() < deadline and "WAV=" not in out.getvalue():
+                    time.sleep(0.02)
+                self.assertIn("WAV=", out.getvalue(), "the armed window never heard speech")
+                control.write_text("idle", encoding="utf-8")
+                time.sleep(0.7)                       # let the post-fire cooldown pass
+                before = out.getvalue().count("WAV=")
+                fake.last_peak = 2000
+                time.sleep(0.5)
+                self.assertEqual(out.getvalue().count("WAV="), before,
+                                 "the listener kept firing after idle")
+                control.write_text("quit", encoding="utf-8")
+                worker.join(timeout=3)
+                self.assertFalse(worker.is_alive())
+            finally:
+                listen_py.Capture = original_capture
+                listen_py.claim_single_instance = original_claim
+                sys.argv, sys.stdout = original_argv, original_stdout
+
+
 class HistoryTests(unittest.TestCase):
     def test_describe_play_is_readable(self):
         row = {"end_time": "2026-12-29T04:56:07.308Z", "title": "Nutcase",
@@ -172,7 +250,7 @@ class HistoryTests(unittest.TestCase):
 #: One verified phrase per help group, so the docs cannot drift from the matcher.
 DOCUMENTED = {
     "playback": ("next", "next"),
-    "wake": ("wake on", "wakeon"),
+    "mic": ("system command", "help"),
     "music": ("play song sarcoma", "song:sarcoma"),
     "mix": ("mix 12 sarcoma", "mix:sarcoma|12|queue"),
     "history": ("what did i play", "history"),
