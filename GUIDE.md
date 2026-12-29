@@ -170,6 +170,11 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 - **Polling**: 0.8 s while playing, 2 s paused, 5 s after an error. Every command
   wakes the poller, so the card updates in ~0.3 s. Queue reads get a 3 s settle
   window so a just-queued song appears immediately.
+- **Quota lock**: a 429 asking for more than 30 s (`Retry-After`, Spotify's
+  `QUOTA_EXCEEDED`) is stored as a deadline and not retried - every request fails
+  at once with `Spotify rate limit: too many requests - try again in 7 h 27 min`
+  (no network calls, no log spam) until it expires. Shorter waits are waited out.
+  Voice activation and local commands keep working during a lock.
 
 ---
 
@@ -217,6 +222,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `Up Next` says "queue empty" | nothing is queued and nothing follows (single track, no playlist) |
 | `back` / `prev` errors or does nothing | Spotify refuses `previous` at the start of a playlist, so the app replays the song it saw you on before, by URI. If it says nothing to go back to, there is no earlier song this session |
 | Any "Spotify refused" message | `py -3 curator.py doctor` prints the device and what Spotify is refusing right now (`refuses now: pausing, skipping_prev, ...`) |
+| "Spotify rate limit: too many requests - try again in ..." | Spotify locked the app for the time shown (429 `QUOTA_EXCEEDED`). Curator sends nothing until it expires - wait it out; sending early only extends the lock. Voice activation and local commands keep working |
 
 Logs: `snapshots/gui.log`, `snapshots/focus.log`.
 
