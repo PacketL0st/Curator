@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
 import listen_py                      # noqa: E402
-import spotify_curator as sc          # noqa: E402
+import curator as sc          # noqa: E402
 
 
 class EchoGuardTests(unittest.TestCase):

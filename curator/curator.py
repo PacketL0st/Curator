@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""spotify_curator.py - feedback-driven Spotify playlist editing.
+"""curator.py - feedback-driven Spotify playlist editing.
 
 Single file, standard library only (Python 3.9+). No pip installs, no Node.
 
@@ -14,12 +14,12 @@ What it can't do
     Only playlists, playlist order, playlist details, and library membership.
 
 Typical use (on Windows, `py -3` always finds the installed Python)
-    py -3 spotify_curator.py login
-    py -3 spotify_curator.py playlists
-    py -3 spotify_curator.py show "Late Night Drive"
-    py -3 spotify_curator.py plan "Late Night Drive" --file edits/2026-12-28-a.json
-    py -3 spotify_curator.py apply "Late Night Drive" --file edits/2026-12-28-a.json --yes
-    py -3 spotify_curator.py undo "Late Night Drive" --yes
+    py -3 curator.py login
+    py -3 curator.py playlists
+    py -3 curator.py show "Late Night Drive"
+    py -3 curator.py plan "Late Night Drive" --file edits/2026-12-28-a.json
+    py -3 curator.py apply "Late Night Drive" --file edits/2026-12-28-a.json --yes
+    py -3 curator.py undo "Late Night Drive" --yes
 """
 
 from __future__ import annotations
@@ -70,7 +70,9 @@ SCOPES = " ".join(
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
-TOKEN_PATH = HERE / ".spotify_token.json"
+TOKEN_PATH = HERE / ".curator_token.json"
+# Where the token lived before the app was renamed to Curator; load_token() moves it.
+LEGACY_TOKEN_PATH = HERE / ".spotify_token.json"
 BACKUP_DIR = HERE / "backups"
 
 DEFAULT_PORT = 8888
@@ -246,7 +248,9 @@ def save_config(data: dict) -> None:
 
 
 def load_config() -> dict:
-    client_id = os.environ.get("SPOTIFY_CLIENT_ID", "").strip()
+    # CURATOR_CLIENT_ID is the documented name; the old SPOTIFY_CLIENT_ID still works.
+    client_id = (os.environ.get("CURATOR_CLIENT_ID")
+                 or os.environ.get("SPOTIFY_CLIENT_ID") or "").strip()
     config: dict = {}
     if CONFIG_PATH.exists():
         try:
@@ -261,7 +265,7 @@ def load_config() -> dict:
         raise SpotifyError(
             "No Spotify Client ID configured.\n"
             f"  Put it in {CONFIG_PATH} as {{\"client_id\": \"...\"}}\n"
-            "  or set the SPOTIFY_CLIENT_ID environment variable."
+            "  or set the CURATOR_CLIENT_ID environment variable."
         )
     config["client_id"] = client_id
     config.setdefault("redirect_port", DEFAULT_PORT)
@@ -281,16 +285,22 @@ def save_token(token: dict) -> None:
 
 
 def load_token() -> dict:
-    if not TOKEN_PATH.exists():
-        raise AuthError("Not logged in yet. Run:  py -3 spotify_curator.py login")
+    path = TOKEN_PATH
+    if not path.exists() and LEGACY_TOKEN_PATH.exists():
+        try:
+            LEGACY_TOKEN_PATH.replace(TOKEN_PATH)   # migrate a pre-rename install
+        except OSError:
+            path = LEGACY_TOKEN_PATH                # rename failed: still read it
+    if not path.exists():
+        raise AuthError("Not logged in yet. Run:  py -3 curator.py login")
     try:
-        token = json.loads(TOKEN_PATH.read_text(encoding="utf-8"))
+        token = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise AuthError(
-            "Saved token file is unreadable. Delete .spotify_token.json and log in again."
+            "Saved token file is unreadable. Delete .curator_token.json and log in again."
         ) from exc
     if not token.get("refresh_token"):
-        raise AuthError("Saved token has no refresh token. Run:  py -3 spotify_curator.py login")
+        raise AuthError("Saved token has no refresh token. Run:  py -3 curator.py login")
     return token
 
 
@@ -339,7 +349,7 @@ def _token_request(form: dict) -> dict:
             raise AuthError(
                 "Spotify rejected the stored authorization (invalid_grant).\n"
                 "Refresh tokens expire 180 days after you approve access. Log in again:\n"
-                "  py -3 spotify_curator.py login",
+                "  py -3 curator.py login",
                 status=exc.code,
                 payload=payload,
             ) from exc
@@ -731,7 +741,7 @@ def resolve_playlist(session: Session, spec: str) -> str:
                 f"  {p.get('id')}  {p.get('name')}" for p in hits[:10]
             )
             raise PlanError(f"{label} {raw!r} matches {len(hits)} playlists:\n{lines}\nUse the playlist id instead.")
-    raise PlanError(f"No playlist matched {raw!r}. Run:  py -3 spotify_curator.py playlists")
+    raise PlanError(f"No playlist matched {raw!r}. Run:  py -3 curator.py playlists")
 
 
 def fetch_playlist(session: Session, playlist_id: str) -> tuple[dict, list[Track]]:
@@ -1459,7 +1469,7 @@ def _dedupe_key(rec: dict) -> tuple[str, str]:
 def cmd_wrapped(args: argparse.Namespace, session: Optional[Session] = None) -> int:
     source = Path(args.source)
     if not source.exists():
-        raise PlanError(f"No snapshot at {source}. Run:  py -3 spotify_curator.py collect")
+        raise PlanError(f"No snapshot at {source}. Run:  py -3 curator.py collect")
     data = json.loads(source.read_text(encoding="utf-8"))
     tracks: dict = data.get("tracks") or {}
     liked: dict = data.get("liked") or {}
@@ -1611,7 +1621,7 @@ def cmd_wrapped(args: argparse.Namespace, session: Optional[Session] = None) -> 
         encoding="utf-8",
     )
     print(f"\nDetails: {detail}\nRecipe:  {recipe}")
-    print(f"Create it:  py -3 spotify_curator.py create --file {recipe} --yes")
+    print(f"Create it:  py -3 curator.py create --file {recipe} --yes")
     return 0
 
 
@@ -1729,7 +1739,7 @@ def cmd_sync(args: argparse.Namespace, session: Session) -> int:
 def cmd_playstats(args: argparse.Namespace, session: Optional[Session] = None) -> int:
     path = Path(args.source)
     if not path.exists():
-        raise PlanError(f"No play log at {path}. Run:  py -3 spotify_curator.py sync")
+        raise PlanError(f"No play log at {path}. Run:  py -3 curator.py sync")
     plays = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -2752,7 +2762,7 @@ def mix_candidates(seed_text: str, count: int = 20) -> "tuple[str, list[str]]":
     """
     tracks = _collection_tracks()
     if not tracks:
-        raise PlanError("no library snapshot yet - run: py -3 spotify_curator.py sync")
+        raise PlanError("no library snapshot yet - run: py -3 curator.py sync")
     found = _collection_lookup(seed_text, fuzzy=True)
     if not found:
         raise PlanError(f"no song in your library matched {seed_text!r}")
@@ -2830,7 +2840,7 @@ def build_mix(session: Session, seed_text: str, count: int = 20) -> str:
     except SpotifyError as exc:
         if getattr(exc, "status", 0) == 403:
             raise PlanError("Spotify refused to create the playlist (403). Check the "
-                            "playlist scopes by running: py -3 spotify_curator.py login") from exc
+                            "playlist scopes by running: py -3 curator.py login") from exc
         raise
     playlist_id = playlist.get("id")
     if not playlist_id:
@@ -2843,7 +2853,7 @@ def build_mix(session: Session, seed_text: str, count: int = 20) -> str:
     if private:
         return f"made private playlist '{title}' with {len(uris)} songs"
     return (f"made '{title}' with {len(uris)} songs - Spotify left it PUBLIC and the "
-            f"token cannot change or delete it (run: py -3 spotify_curator.py login)")
+            f"token cannot change or delete it (run: py -3 curator.py login)")
 
 
 def queue_mix(session: Session, seed_text: str, count: int = 20) -> str:
@@ -2952,7 +2962,7 @@ def cmd_rollback(args: argparse.Namespace, session: Optional[Session] = None) ->
     archives = sorted(BACKUP_DIR.glob("code-*.zip"))
     if getattr(args, "list", False) or not archives:
         if not archives:
-            print("  no code backups yet - run: py -3 spotify_curator.py backup")
+            print("  no code backups yet - run: py -3 curator.py backup")
         for path in archives[-10:]:
             print(f"  {value(path.name)}")
         return 0
@@ -3021,7 +3031,7 @@ def cmd_doctor(args: argparse.Namespace, session: Optional[Session] = None) -> i
             session = None
     try:
         session.request("GET", "/me") if session else None
-        check("spotify login", session is not None, "run: py -3 spotify_curator.py login")
+        check("spotify login", session is not None, "run: py -3 curator.py login")
     except Exception as exc:  # noqa: BLE001
         check("spotify login", False, str(exc)[:60])
     try:
@@ -3035,7 +3045,7 @@ def cmd_doctor(args: argparse.Namespace, session: Optional[Session] = None) -> i
     except Exception:  # noqa: BLE001 - diagnostics only
         pass
     check("library snapshot", (HERE / "snapshots" / "collection.json").exists(),
-          "run: py -3 spotify_curator.py collect")
+          "run: py -3 curator.py collect")
     print()
     print(f"  {value(str(problems) + ' problem(s)')}" if problems else f"  {ok('all good')}")
     print()
@@ -4395,14 +4405,14 @@ class _HelpAction(argparse.Action):
             for command, desc in items:
                 print(f"    {value(command.ljust(30))} {muted(desc)}")
             print()
-        print(f"  {muted('py -3 spotify_curator.py <command> [--help]')}")
+        print(f"  {muted('py -3 curator.py <command> [--help]')}")
         print()
         parser.exit()
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="spotify_curator.py",
+        prog="curator.py",
         add_help=False,
         description="Feedback-driven Spotify playlist editing. Previews every change and backs up before writing.",
     )

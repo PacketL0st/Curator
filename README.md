@@ -52,15 +52,15 @@ your machine: **[SETUP.md](SETUP.md)**.
 3. **Make your config**
 
    ```
-   copy spotify_curator\config.example.json spotify_curator\config.json
+   copy curator\config.example.json curator\config.json
    ```
 
-   Open `spotify_curator\config.json` and paste your client ID into `client_id`.
+   Open `curator\config.json` and paste your client ID into `client_id`.
 
 4. **Authorize**
 
    ```
-   py -3 spotify_curator.py login
+   py -3 curator\curator.py login
    ```
 
    A browser opens; approve, and a token is saved locally.
@@ -68,18 +68,18 @@ your machine: **[SETUP.md](SETUP.md)**.
 5. **Index your library** (one-off, powers matching, mixes and undo)
 
    ```
-   py -3 spotify_curator.py collect
+   py -3 curator\curator.py collect
    ```
 
 6. **Run it**
 
    ```
-   py -3 spotify_curator\curator_gui.py
+   py -3 curator\curator_gui.py
    ```
 
    (Or create a shortcut to `pythonw.exe` with `curator_gui.py` as the argument.)
 
-   Or use the CLI: `py -3 spotify_curator.py --help`.
+   Or use the CLI: `py -3 curator\curator.py --help`.
 
 ## Talking to it
 
@@ -127,7 +127,7 @@ restarts the listener.
 
 - Voice is transcribed **locally** with faster-whisper. Nothing is uploaded
   unless you deliberately configure a cloud key.
-- `spotify_curator/config.json`, `.spotify_token.json` and `snapshots/` (play
+- `curator/config.json`, `.curator_token.json` and `snapshots/` (play
   history, library index) stay on your machine and are git-ignored.
 - `stats.fm` is optional: with `statsfm_user` empty, nothing is sent anywhere and the
   `now` / `sync` / `playstats` commands simply say there is no user set.
@@ -135,9 +135,9 @@ restarts the listener.
 ## Tests
 
 ```
-py -3 spotify_curator\tests\test_matcher.py
-py -3 spotify_curator\tests\test_voice.py
-py -3 spotify_curator\tests\test_gui_smoke.py
+py -3 curator\tests\test_matcher.py
+py -3 curator\tests\test_voice.py
+py -3 curator\tests\test_gui_smoke.py
 ```
 
 ## License

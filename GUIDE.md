@@ -159,16 +159,16 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 
 | Command | Does |
 | --- | --- |
-| `py -3 spotify_curator.py doctor` | Checks Windows version, python, listener, whisper model, mic, login, library snapshot |
-| `py -3 spotify_curator.py backup --note "before-x"` | Zips the code into `backups/code-<stamp>.zip` |
-| `py -3 spotify_curator.py rollback --list` | Lists code backups |
-| `py -3 spotify_curator.py rollback` | Restores the newest (asks first; `--yes` to skip) |
-| `py -3 spotify_curator.py skips` | Songs you skip most often, from the local logs |
-| `py -3 spotify_curator.py sync` | Appends new plays from stats.fm to the play log |
-| `py -3 spotify_curator.py playstats` | Plays, minutes, top tracks |
-| `py -3 spotify_curator.py collect` | Refreshes the library snapshot used for matching and mixes |
+| `py -3 curator.py doctor` | Checks Windows version, python, listener, whisper model, mic, login, library snapshot |
+| `py -3 curator.py backup --note "before-x"` | Zips the code into `backups/code-<stamp>.zip` |
+| `py -3 curator.py rollback --list` | Lists code backups |
+| `py -3 curator.py rollback` | Restores the newest (asks first; `--yes` to skip) |
+| `py -3 curator.py skips` | Songs you skip most often, from the local logs |
+| `py -3 curator.py sync` | Appends new plays from stats.fm to the play log |
+| `py -3 curator.py playstats` | Plays, minutes, top tracks |
+| `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 
-**Tests:** `py -3 spotify_curator\tests\test_voice.py` (19),
+**Tests:** `py -3 curator\tests\test_voice.py` (19),
 `test_matcher.py` (8), `test_gui_smoke.py` (6).
 
 **Installing elsewhere:** `py -3 -m pip install -r requirements.txt`.
@@ -190,7 +190,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 
 | Symptom | Fix |
 | --- | --- |
-| `mic starting...` never clears | `py -3 spotify_curator.py doctor`, then restart the curator |
+| `mic starting...` never clears | `py -3 curator.py doctor`, then restart the curator |
 | Nothing happens on numpad Enter | click the Curator window first (the hook ignores other apps) |
 | Says "heard nothing" | you released before speaking, or the mic is muted in Windows |
 | `py ...` says "Python was not found" | use `py -3` - bare `py` with a script argument hits the Microsoft Store stub on some PCs |
@@ -198,7 +198,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | Wrong song plays | say the artist too (`play worth it corbin`), or add it to a playlist (library wins) |
 | `Up Next` says "queue empty" | nothing is queued and nothing follows (single track, no playlist) |
 | `back` / `prev` errors or does nothing | Spotify refuses `previous` at the start of a playlist, so the app replays the song it saw you on before, by URI. If it says nothing to go back to, there is no earlier song this session |
-| Any "Spotify refused" message | `py -3 spotify_curator.py doctor` prints the device and what Spotify is refusing right now (`refuses now: pausing, skipping_prev, ...`) |
+| Any "Spotify refused" message | `py -3 curator.py doctor` prints the device and what Spotify is refusing right now (`refuses now: pausing, skipping_prev, ...`) |
 
 Logs: `snapshots/gui.log`, `snapshots/focus.log`.
 
@@ -209,7 +209,7 @@ Logs: `snapshots/gui.log`, `snapshots/focus.log`.
 | File | What it is |
 | --- | --- |
 | `curator_gui.py` | The window (Tk), keyboard hook, panels |
-| `spotify_curator.py` | Engine: Spotify API, matcher, mixes, history, CLI |
+| `curator.py` | Engine: Spotify API, matcher, mixes, history, CLI |
 | `listen_py.py` | Current microphone listener (Python) |
 | `mic-check.ps1` | Optional: the `mic` command's level test |
 | `config.json` | Settings (hand-editable) |

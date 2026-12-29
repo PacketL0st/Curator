@@ -1,8 +1,9 @@
 # .gitignore - local state, secrets and build noise
-spotify_curator/config.json
-spotify_curator/.spotify_token.json
-spotify_curator/snapshots/
-spotify_curator/backups/
+curator/config.json
+curator/.curator_token.json
+curator/.spotify_token.json
+curator/snapshots/
+curator/backups/
 theme-previews/
 AGENT_NOTES.md
 *.zip
@@ -11,9 +12,9 @@ AGENT_NOTES.md
 
 # Personal inputs - kept on this PC, never published
 # (only example-plan.json is the public example recipe)
-spotify_curator/edits/*
-!spotify_curator/edits/example-plan.json
+curator/edits/*
+!curator/edits/example-plan.json
 # your personal launcher (hardcodes local paths + Toastify)
-spotify_curator/toastify-watch.ps1
+curator/toastify-watch.ps1
 # Toastify-derived icon artwork - third-party logo, not ours to publish
-spotify_curator/branding/
+curator/branding/

@@ -1,6 +1,6 @@
-"""Tkinter front-end for the Spotify curator.
+"""Tkinter front-end for Curator.
 
-The console app (spotify_curator.py) stays fully functional as the fallback:
+The console app (curator.py) stays fully functional as the fallback:
 this file only adds a window on top of the same engine functions.
 """
 
@@ -29,7 +29,7 @@ import tkinter as tk  # noqa: E402
 from tkinter import font as tkfont  # noqa: E402
 from tkinter import messagebox  # noqa: E402
 
-import spotify_curator as sc  # noqa: E402
+import curator as sc  # noqa: E402
 
 DEFAULTS = {
     "bg": "#14121a",
@@ -1460,7 +1460,7 @@ class CuratorApp:
                 return self.RESTRICTION_MESSAGES.get(
                     action, f"Spotify refused this action ({action})")
             if "scope" in text.lower():
-                return f"Spotify needs more permissions for {action} - run: py -3 spotify_curator.py login"
+                return f"Spotify needs more permissions for {action} - run: py -3 curator.py login"
         return text
 
     def _explain_no_change(self, action: str, before: str) -> None:
@@ -2002,7 +2002,7 @@ class CuratorApp:
             elif action == "history":
                 rows = sc.recent_plays(8)
                 if not rows:
-                    self.events.put(("info", "no plays logged yet - run: py -3 spotify_curator.py sync"))
+                    self.events.put(("info", "no plays logged yet - run: py -3 curator.py sync"))
                 for row in rows:
                     self.events.put(("info", sc.describe_play(row)))
             elif action == "undo":

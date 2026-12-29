@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import spotify_curator as sc  # noqa: E402
+import curator as sc  # noqa: E402
 
 
 class PhraseTests(unittest.TestCase):

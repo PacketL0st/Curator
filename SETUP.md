@@ -2,7 +2,7 @@
 
 **Only one thing is required: your own Spotify app (Client ID).** Everything else has a
 working default, and the app tells you what is missing instead of failing silently.
-Run `py -3 spotify_curator.py doctor` at any time to see the live state of all of it.
+Run `py -3 curator.py doctor` at any time to see the live state of all of it.
 
 The **Owner status** column is for this PC: what `w0kes` already has configured.
 
@@ -10,8 +10,8 @@ The **Owner status** column is for this PC: what `w0kes` already has configured.
 
 | Integration | What you need | Where it goes | Verify | Owner status |
 | --- | --- | --- | --- | --- |
-| **Spotify app (Client ID)** | Create an app at <https://developer.spotify.com/dashboard>: redirect URI `http://127.0.0.1:8888/callback` (exact - `localhost` is rejected), Web API ticked, copy the **Client ID** (no secret needed). The owning account needs **Premium**; new apps start in Spotify's Personal tier = owner + up to 5 people | `spotify_curator/config.json` -> `client_id`, **or** the environment variable `SPOTIFY_CLIENT_ID` | `doctor` -> `spotify login` | configured |
-| **Spotify login** | Approve once in the browser | `py -3 spotify_curator.py login` -> `.spotify_token.json` (git-ignored; refresh token lasts 180 days, re-run `login` when it expires) | `doctor` -> `spotify login` | configured |
+| **Spotify app (Client ID)** | Create an app at <https://developer.spotify.com/dashboard>: redirect URI `http://127.0.0.1:8888/callback` (exact - `localhost` is rejected), Web API ticked, copy the **Client ID** (no secret needed). The owning account needs **Premium**; new apps start in Spotify's Personal tier = owner + up to 5 people | `curator/config.json` -> `client_id`, **or** the environment variable `CURATOR_CLIENT_ID` | `doctor` -> `spotify login` | configured |
+| **Spotify login** | Approve once in the browser | `py -3 curator.py login` -> `.curator_token.json` (git-ignored; refresh token lasts 180 days, re-run `login` when it expires) | `doctor` -> `spotify login` | configured |
 
 Without a Client ID the app stops with the exact instruction:
 *`No Spotify Client ID configured. Put it in ...config.json as {"client_id": "..."}`*.
@@ -20,7 +20,7 @@ Without a Client ID the app stops with the exact instruction:
 
 | Integration | What you need | Where it goes | If you skip it | Owner status |
 | --- | --- | --- | --- | --- |
-| **Library index** | nothing - just run it | `py -3 spotify_curator.py collect` -> `snapshots/collection.json` (git-ignored) | matching falls back to plain Spotify search; mixes, `wrapped`, `playstats` and "all-time" have nothing to rank; `doctor` warns "run collect" | built |
+| **Library index** | nothing - just run it | `py -3 curator.py collect` -> `snapshots/collection.json` (git-ignored) | matching falls back to plain Spotify search; mixes, `wrapped`, `playstats` and "all-time" have nothing to rank; `doctor` warns "run collect" | built |
 | **Microphone device** | pick yours in the app's **Setup** panel (Windows device index) | `config.json` -> `mic_device` (default `0` = system default) | voice cannot hear you; typing in the box still works | configured (headset, via the SteelSeries Sonar input line) |
 | **Hold key** | choose in Setup | `config.json` -> `hold_key`: `numpad_enter` (default) · `right_ctrl` · `f9` · `insert` · `scroll_lock`; `hold_key_global` = works from any app | default is Numpad Enter, window-focused only | configured (Numpad Enter) |
 | **Speech model** | nothing - faster-whisper downloads it on first use (~75 MB for `tiny.en`) | `config.json` -> `local_stt.model` (`tiny.en` default, `base.en`, `small.en`) | - | downloaded |
@@ -37,8 +37,8 @@ of them is published (they are in `.gitignore`).
 | Extra | What it is | Why it is not in the repo | Owner status |
 | --- | --- | --- | --- |
 | **Toastify + `toastify-watch.ps1`** | third-party notification helper started after Spotify | the script hardcodes local paths and Toastify is a separate app | configured |
-| **Taskbar shortcut** | `.lnk` pointing at `pythonw.exe spotify_curator\curator_gui.py` | a local shortcut, not source | configured |
-| **Daily stats.fm sync task** | Windows Task Scheduler job running `py -3 spotify_curator.py sync` | personal automation | configured |
+| **Taskbar shortcut** | `.lnk` pointing at `pythonw.exe curator\curator_gui.py` | a local shortcut, not source | configured |
+| **Daily stats.fm sync task** | Windows Task Scheduler job running `py -3 curator.py sync` | personal automation | configured |
 | **Icon artwork (`branding/`)** | purple Toastify-derived icon for the shortcut | built from a third-party logo - not ours to publish | kept out |
 
 ## Kept out of the public repo (personal data)
@@ -47,22 +47,22 @@ of them is published (they are in `.gitignore`).
 
 | Item | Why |
 | --- | --- |
-| `spotify_curator/config.json` | your Client ID, stats.fm username, device numbers |
-| `spotify_curator/.spotify_token.json` | your OAuth tokens |
-| `spotify_curator/snapshots/` | your play history, library index, logs, voice phrases |
-| `spotify_curator/backups/` | snapshots of your playlists from before edits |
-| `spotify_curator/edits/*.json` except `example-plan.json` | your personal recipes (all-time top 100, mixes, retitles, tags) |
-| `spotify_curator/toastify-watch.ps1` | hardcodes your local paths |
-| `spotify_curator/branding/` | third-party-derived icon artwork |
+| `curator/config.json` | your Client ID, stats.fm username, device numbers |
+| `curator/.curator_token.json` | your OAuth tokens |
+| `curator/snapshots/` | your play history, library index, logs, voice phrases |
+| `curator/backups/` | snapshots of your playlists from before edits |
+| `curator/edits/*.json` except `example-plan.json` | your personal recipes (all-time top 100, mixes, retitles, tags) |
+| `curator/toastify-watch.ps1` | hardcodes your local paths |
+| `curator/branding/` | third-party-derived icon artwork |
 | `AGENT_NOTES.md` | internal working notes |
 
 ## What a fresh user has to do (short version)
 
 1. `py -3 -m pip install -r requirements.txt`
 2. Create the Spotify app, copy `config.example.json` to `config.json`, paste the Client ID
-3. `py -3 spotify_curator.py login`
-4. `py -3 spotify_curator.py collect` (recommended)
-5. `py -3 spotify_curator\curator_gui.py`
+3. `py -3 curator.py login`
+4. `py -3 curator.py collect` (recommended)
+5. `py -3 curator\curator_gui.py`
 
 Everything else (mic, hold key, stats.fm, cloud STT, Toastify, shortcut, scheduled sync)
 is optional - see the tables above.

@@ -1,5 +1,6 @@
 # Secrets and local state (never commit these)
 config.json
+.curator_token.json
 .spotify_token.json
 backups/
 snapshots/

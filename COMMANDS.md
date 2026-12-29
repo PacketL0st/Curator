@@ -3,7 +3,7 @@
 > New here? Read **[GUIDE.md](GUIDE.md)** first: one page covering the window, the
 > voice commands, maintenance and troubleshooting. This file is the deeper reference.
 
-Run everything from the `spotify_curator/` folder.
+Run everything from the `curator/` folder.
 Last updated: 2026-12-29
 
 > **To extend this note:** add a line under **Additions** at the bottom:
@@ -15,21 +15,21 @@ Last updated: 2026-12-29
 
 | Command | Does |
 | --- | --- |
-| `py -3 spotify_curator.py player` | Current track, progress, device, volume, shuffle |
-| `py -3 spotify_curator.py play` / `pause` | Resume / pause |
-| `py -3 spotify_curator.py next` / `prev` | Skip forward / back |
-| `py -3 spotify_curator.py like` / `like --remove` | Like / unlike the playing track |
-| `py -3 spotify_curator.py volume --set 40` / `--down` | Set level, or nudge ±10 |
-| `py -3 spotify_curator.py shuffle on` / `off` | Toggle shuffle |
-| `py -3 spotify_curator.py song "QUERY"` | Search a track and play it |
-| `py -3 spotify_curator.py launch` | Full start: Spotify → placement → Toastify → voice (the shortcut runs this) |
-| `py -3 spotify_curator.py window` | Restore + maximise Spotify on the second display |
-| `py -3 spotify_curator.py mic` | Name the default input device and test whether audio reaches the recogniser |
+| `py -3 curator.py player` | Current track, progress, device, volume, shuffle |
+| `py -3 curator.py play` / `pause` | Resume / pause |
+| `py -3 curator.py next` / `prev` | Skip forward / back |
+| `py -3 curator.py like` / `like --remove` | Like / unlike the playing track |
+| `py -3 curator.py volume --set 40` / `--down` | Set level, or nudge ±10 |
+| `py -3 curator.py shuffle on` / `off` | Toggle shuffle |
+| `py -3 curator.py song "QUERY"` | Search a track and play it |
+| `py -3 curator.py launch` | Full start: Spotify → placement → Toastify → voice (the shortcut runs this) |
+| `py -3 curator.py window` | Restore + maximise Spotify on the second display |
+| `py -3 curator.py mic` | Name the default input device and test whether audio reaches the recogniser |
 
 ## Voice
 
 ```
-py -3 spotify_curator.py voice
+py -3 curator.py voice
 ```
 
 **Phrases:** play · resume · pause · stop · next · skip · previous · back · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
@@ -48,9 +48,9 @@ py -3 spotify_curator.py voice
 ## Shortcut (taskbar / Start Menu)
 
 **Curator** opens in this order: **Spotify → Toastify → voice commands**.
-Spotify is restored from minimized and **maximized** to fill the **second display** (`spotify_curator.py window`). Waits for Spotify and Toastify are capped at **5 s** each. The placement runs twice in voice mode, because Spotify can re-apply its own window state just after launch.
+Spotify is restored from minimized and **maximized** to fill the **second display** (`curator.py window`). Waits for Spotify and Toastify are capped at **5 s** each. The placement runs twice in voice mode, because Spotify can re-apply its own window state just after launch.
 
-The shortcut runs `python.exe spotify_curator.py launch` directly — no PowerShell host, one process for the whole sequence.
+The shortcut runs `python.exe curator.py launch` directly — no PowerShell host, one process for the whole sequence.
 
 Measured: **warm start 2.0 s**, **cold start 4.5 s** (Spotify's own startup dominates), placement **1.0 s**, module import **0.29 s**, process check **17 ms**. Was 7.9 s before, and 12.9 s before that.
 
@@ -142,7 +142,7 @@ Measured on this machine (Ryzen 7 5700X3D, `tiny.en`, 8 s ring buffer):
 
 So a command now lands ~1.1 s after you stop talking, down from ~2.6 s. If you want it snappier, lower `voice_silence_ms` (500 → ~150 ms faster, but a mid-sentence pause can cut you off). `voice_threshold` (900) decides how loud speech must be to count at all — raise it in a noisy room.
 
-**Accuracy:** the transcriber is primed with the command vocabulary (`STT_PROMPT` in `spotify_curator.py`). Without it, "queue artist killstation" came back as `Q-artist kill station` and matched nothing — 3 of 8 test phrases failed; with it, 8 of 8 resolve. Held-out checks: 6 s of silence and 6 s of room noise both transcribe to **empty**, so the prompt does not invent commands. The matcher also rewrites a leading `Q` / `Q-` / `Cue` to `queue` as a second line of defence.
+**Accuracy:** the transcriber is primed with the command vocabulary (`STT_PROMPT` in `curator.py`). Without it, "queue artist killstation" came back as `Q-artist kill station` and matched nothing — 3 of 8 test phrases failed; with it, 8 of 8 resolve. Held-out checks: 6 s of silence and 6 s of room noise both transcribe to **empty**, so the prompt does not invent commands. The matcher also rewrites a leading `Q` / `Q-` / `Cue` to `queue` as a second line of defence.
 
 **Song titles are primed too** (`hotword_titles()`): the prompt carries this track, the next one, and the five most-played songs. This is aimed at the title mishearing class ("worth it" heard as "with it"). Measured on a noisy *play worth it* clip: plain prompt → `play working` (and at higher noise `play, resume, play, resume,`); with the title in the prompt → `play, worth it`. Silence and noise still transcribe to **empty** with the hotwords in place.
 
@@ -159,22 +159,22 @@ Fuzzy in practice, on your library: `with it` → **Worth It (from Cyberpunk: Ed
 
 | Command | Does |
 | --- | --- |
-| `py -3 spotify_curator.py now` | What's playing right now |
-| `py -3 spotify_curator.py sync` | Append new plays to `snapshots/plays.jsonl` |
-| `py -3 spotify_curator.py playstats` | Plays, minutes, top tracks, skip estimate |
+| `py -3 curator.py now` | What's playing right now |
+| `py -3 curator.py sync` | Append new plays to `snapshots/plays.jsonl` |
+| `py -3 curator.py playstats` | Plays, minutes, top tracks, skip estimate |
 
 ## Playlists
 
 | Command | Does |
 | --- | --- |
-| `py -3 spotify_curator.py playlists` | List playlists with ids |
-| `py -3 spotify_curator.py show "NAME"` | Numbered track list (`--json FILE` to export) |
-| `py -3 spotify_curator.py query "TEXT" [--online]` | Search your own collection (liked · playlists · replay rank) |
-| `py -3 spotify_curator.py search "QUERY"` | Catalog search |
-| `py -3 spotify_curator.py create --file edits/X.json` | Build a playlist from a recipe (`--yes` writes it) |
-| `py -3 spotify_curator.py plan "NAME" --file edits/X.json` | Preview an edit |
-| `py -3 spotify_curator.py apply "NAME" --file edits/X.json --yes` | Apply an edit (backs up first) |
-| `py -3 spotify_curator.py undo "NAME"` | List / restore backups (`--yes` restores) |
+| `py -3 curator.py playlists` | List playlists with ids |
+| `py -3 curator.py show "NAME"` | Numbered track list (`--json FILE` to export) |
+| `py -3 curator.py query "TEXT" [--online]` | Search your own collection (liked · playlists · replay rank) |
+| `py -3 curator.py search "QUERY"` | Catalog search |
+| `py -3 curator.py create --file edits/X.json` | Build a playlist from a recipe (`--yes` writes it) |
+| `py -3 curator.py plan "NAME" --file edits/X.json` | Preview an edit |
+| `py -3 curator.py apply "NAME" --file edits/X.json --yes` | Apply an edit (backs up first) |
+| `py -3 curator.py undo "NAME"` | List / restore backups (`--yes` restores) |
 
 ### Edit plans (JSON) - the format `plan` / `apply` take
 
@@ -267,31 +267,31 @@ verifies the finished playlist against the recipe afterwards.
 - **Search returns at most 10 tracks per query** (was 50); writes cap at 100 items per
   request (chunked automatically).
 - **Refresh tokens expire 180 days** after approval - the tool says so and `login` fixes it.
-- `py -3 spotify_curator.py selftest` runs the edit engine against fixtures, offline, no
+- `py -3 curator.py selftest` runs the edit engine against fixtures, offline, no
   credentials needed.
 
-(Worked example: `spotify_curator/edits/example-plan.json`.)
+(Worked example: `curator/edits/example-plan.json`.)
 
 ## All-time Wrapped
 
 | Command | Does |
 | --- | --- |
-| `py -3 spotify_curator.py collect` | Cache library + playlists + long-term ranking |
-| `py -3 spotify_curator.py wrapped --top 100` | Score a top-N, write a recipe |
+| `py -3 curator.py collect` | Cache library + playlists + long-term ranking |
+| `py -3 curator.py wrapped --top 100` | Score a top-N, write a recipe |
 
 ## Setup / health
 
 | Command | Does |
 | --- | --- |
-| `py -3 spotify_curator.py login` | Authorize or re-authorize |
-| `py -3 spotify_curator.py me` | Account check |
-| `py -3 spotify_curator.py selftest` | Offline engine test |
+| `py -3 curator.py login` | Authorize or re-authorize |
+| `py -3 curator.py me` | Account check |
+| `py -3 curator.py selftest` | Offline engine test |
 
 ## Scheduled tasks
 
 - **Bionic - stats.fm daily sync** — daily 11:30 PM, appends plays to the log
 - **Bionic - Spotify Wrapped reminder** — Thu 31 Dec 2026, 10:00 AM
-- **Bionic - Toastify follows Spotify** — runs at logon, starts Toastify ~10s after Spotify appears (log: `spotify_curator/snapshots/toastify-watch.log`)
+- **Bionic - Toastify follows Spotify** — runs at logon, starts Toastify ~10s after Spotify appears (log: `curator/snapshots/toastify-watch.log`)
 
 ## Conventions
 
@@ -301,8 +301,8 @@ verifies the finished playlist against the recipe afterwards.
 - Answers to yes/no questions can just be **`y`** or **`n`**.
 - Terminal colours: **cyan** headings, **green** success, **red** errors, **amber** warnings, **grey** labels, white values. `CURATOR_COLOR=1` forces colour when piped; `NO_COLOR=1` disables it.
 - Toastify lives at `%LOCALAPPDATA%\Programs\Toastify\Toastify.exe` (moved off Downloads 2026-12-29).
-- `py -3 spotify_curator.py --help` prints a grouped command list (playback · voice · your music · edit playlists · stats · setup).
-- **If voice hears nothing:** check for orphaned listeners (`Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object CommandLine -like '*listen.ps1*'`). They hold the microphone. Listeners are now job-bound and die with the app, so this should not recur. Launch failures are logged to `spotify_curator/snapshots/launch.log`.
+- `py -3 curator.py --help` prints a grouped command list (playback · voice · your music · edit playlists · stats · setup).
+- **If voice hears nothing:** check for orphaned listeners (`Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object CommandLine -like '*listen.ps1*'`). They hold the microphone. Listeners are now job-bound and die with the app, so this should not recur. Launch failures are logged to `curator/snapshots/launch.log`.
 
 ---
 
