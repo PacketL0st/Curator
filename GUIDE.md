@@ -44,7 +44,7 @@ window is 500 x 284 px by default.
 | **progress bar** | white fill up to a small black playhead. The current time sits above the playhead; the full track length is printed in white at the far right. The bar stops just short of the total |
 | **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off |
 | **`Mic`** | opens/closes the microphone (green/amber). Not needed to talk - holds work anyway |
-| **`Cmds`** | full command reference card (also by saying `system command`) |
+| **`Cmds`** | full command reference card (also by saying/typing `commands`, `show commands` or `help`) |
 | **`Theme`** | live appearance editor: colours, art size, font size, window size |
 | **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
 | **`Log`** | expands the log from 5 rows to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back to 5 rows in the spot the window grew from. Stays expanded through a Theme Apply |
@@ -87,7 +87,13 @@ wake off
   even written to the log.
 - The catchphrase is stripped first, so `system command skip ahead 30` behaves
   exactly like `skip ahead 30`.
-- The catchphrase **on its own** opens the command list.
+- The catchphrase **on its own** arms the microphone instead of opening anything: if
+  wake mode was off (Mic amber) it turns it on; if it is already on it just logs
+  `listening` and keeps listening. The command list is the **Cmds** button (or
+  typing `commands` / `help`).
+- Typed or held input may start with the catchphrase too - `system command next`
+  runs `next`; only a phrase that *starts* with it is stripped, so `play system
+  command` still searches for that title.
 - **Push-to-talk and typing still work without the catchphrase** — a held clip or
   a typed line counts as an explicit request.
 - The header shows `wake` while it is on, and it survives a restart
@@ -115,7 +121,7 @@ wake off
 **Position** - `skip ahead 30` · `go back 15` · `restart`
 
 **Other** - `repeat on|off|song` · `like this` · `unlike this` ·
-`shuffle on|off` · `what is playing` · `system command` · `close`
+`shuffle on|off` · `what is playing` · `commands` · `close`
 
 ### What the new ones do
 

@@ -278,6 +278,38 @@ class WindowSmokeTests(unittest.TestCase):
             gui.sc._do = original_play
         self.assertIn("next", calls)
 
+    def test_bare_catchphrase_arms_the_mic_instead_of_opening_commands(self):
+        opened: list = []
+        self.app.open_commands = lambda: opened.append(True)
+        self.app._wake = True
+        try:
+            self.app.handle("system command")
+            self.root.update(); self.app.pump(); self.root.update()
+        finally:
+            self.app._wake = False
+        self.assertEqual(opened, [], "system command must not open the Commands window")
+        self.assertTrue(any("listening" in text for text, _tag in self.app.feed))
+
+    def test_bare_catchphrase_while_off_turns_wake_on_without_opening_commands(self):
+        opened: list = []
+        self.app.open_commands = lambda: opened.append(True)
+        restarts: list[bool] = []
+        self.app.restart_listener = lambda: restarts.append(self.app._wake)
+        self.assertFalse(self.app._wake)
+        self.app.handle("system command", explicit=True)   # typed, or held key
+        self.root.update(); self.app.pump(); self.root.update()
+        self.assertTrue(self.app._wake)
+        self.assertEqual(restarts, [True])
+        self.assertEqual(opened, [])
+        self.app._wake = False
+
+    def test_explicit_prefix_is_stripped_so_the_request_runs(self):
+        handled: list[str] = []
+        self.app._handle = handled.append
+        self.app.handle("system command next", explicit=True)
+        self.app.handle("play system command", explicit=True)   # title, not catchphrase
+        self.assertEqual(handled, ["next", "play system command"])
+
     def test_mic_button_toggles_listening(self):
         """Mic is the listening switch: on = wake mode, off = push-to-talk."""
         restarts: list[bool] = []

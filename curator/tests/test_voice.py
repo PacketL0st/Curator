@@ -184,7 +184,7 @@ DOCUMENTED = {
     "likes": ("like this", "like"),
     "shuffle": ("shuffle on", "shuffleon"),
     "info": ("what is playing", "player"),
-    "app": ("system command", "help"),
+    "app": ("commands", "help"),
 }
 
 

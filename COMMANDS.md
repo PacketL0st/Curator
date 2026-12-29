@@ -35,7 +35,7 @@ py -3 curator.py voice
 
 **Phrases:** play · resume · pause · stop · next · skip · previous · back · **replay** (also: play last · last song · play it again) · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
 
-**`system command`** (the catchphrase) and the **Commands** button open the same reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it.
+The **Cmds** button - or typing/saying `commands`, `show commands`, `list commands` or `help` - opens the reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it. **`system command` does not open it**: on its own it arms the microphone (turns wake mode on, same as the Mic button); followed by a request (`system command next`) it runs that request.
 
 `queue playlist` / `queue artist` add the first **20** tracks one at a time, because Spotify's queue endpoint accepts single tracks only.
 
@@ -119,7 +119,7 @@ The box under the track card is one merged list: **commands and their results to
 | **↑ / ↓** | recalls the previous/next command into the input box **and** walks the log with it, one line per press |
 | typing a command | jumps the log back to the newest row |
 
-If you scroll back, new feedback does **not** yank the view forward — it stays where you are reading until you scroll to the bottom (or type something). Saying or typing `system command` — or pressing **Cmds** — opens the full reference in its own window.
+If you scroll back, new feedback does **not** yank the view forward — it stays where you are reading until you scroll to the bottom (or type something). Pressing **Cmds**, or typing/saying `commands` or `help`, opens the full reference in its own window — `system command` does not: on its own it arms the microphone (wake mode on), and `system command <request>` just runs the request.
 
 The ring in the top-right shows the microphone:
 

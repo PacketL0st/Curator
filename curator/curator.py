@@ -1817,7 +1817,7 @@ VOICE_PHRASES_FILE = HERE / "snapshots" / "voice-phrases.txt"
 
 VOICE_HELP = [
     ("playback", ["play", "pause", "next", "back", "replay", "skip", "stop", "play last"]),
-    ("wake", ["wake on", "wake off", "system command <request>"]),
+    ("wake", ["wake on", "wake off", "system command", "system command <request>"]),
     ("music", ["play <playlist>", "play liked songs", "play song <title>",
                "play album <name>", "play artist <name>"]),
     ("mix", ["mix <n> <song>", "mix <song> playlist"]),
@@ -1831,7 +1831,7 @@ VOICE_HELP = [
     ("likes", ["like this", "unlike this"]),
     ("shuffle", ["shuffle on", "shuffle off"]),
     ("info", ["what is playing"]),
-    ("app", ["system command", "stop listening", "close"]),
+    ("app", ["commands", "stop listening", "close"]),
 ]
 
 VOICE_MAP = {

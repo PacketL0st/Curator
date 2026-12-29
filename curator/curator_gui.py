@@ -1629,7 +1629,7 @@ class CuratorApp:
         win.protocol("WM_DELETE_WINDOW", win.destroy)
 
     def open_commands(self) -> None:
-        """The reference behind the Commands button and "system command".
+        """The reference behind the Cmds button and the "commands" / "help" phrases.
 
         One card per group, built from VOICE_HELP, so the list can never drift
         from what the matcher actually accepts. Reopening just raises it.
@@ -1839,6 +1839,19 @@ class CuratorApp:
         # after the restart: starting the listener sets "connecting mic", which
         # would otherwise wipe the wake indicator a moment later
         self.set_status("wake" if on else "listening", ACCENT2 if on else OK)
+
+    def wake_up(self) -> None:
+        """Bare "system command": arm hands-free listening - never open a window.
+
+        If wake mode is off (Mic amber) this turns it on, exactly like the Mic
+        button: the listener restarts hands-free and the button lights up. If it
+        is already on there is nothing to switch - the log just confirms the mic
+        is ready for the request.
+        """
+        if not self._wake:
+            self.set_wake(True)
+        else:
+            self.write("listening - say 'system command' then your request", "info")
 
     def restart_listener(self) -> None:
         """Drop the current listener and start one with the right mode.
@@ -2219,16 +2232,26 @@ class CuratorApp:
         `explicit` marks input the user typed or sent with the push-to-talk key: in
         wake mode those never need the catchphrase, and anything *without* it is
         ignored before it can clutter the log.
+
+        "system command" on its own never opens a window any more: it arms the
+        microphone (see wake_up). The Commands card is the Cmds button, or typing
+        "commands" / "help". A typed or held phrase that *starts* with the
+        catchphrase is stripped too, so "system command next" runs `next` there
+        just like it does hands-free.
         """
         from_hold = explicit or (time.monotonic() - self._from_hold_at < 8)
         self._from_hold_at = 0.0
+        stripped = None
         if self._wake and not from_hold:
             stripped = self.strip_wake(phrase)
             if stripped is None:
                 return                     # no catchphrase: ignored, not logged
+        elif " ".join(str(phrase).lower().split()).startswith(self.wake_phrase()):
+            stripped = self.strip_wake(phrase)   # typed / held "system command ..."
+        if stripped is not None:
             phrase = stripped
             if not phrase:
-                self.events.put(("help", None))   # just the catchphrase: show the list
+                self.events.put(("wakeup", None))   # catchphrase alone: arm the mic
                 return
         self.events.put(("history", phrase))
         try:
@@ -2635,6 +2658,8 @@ class CuratorApp:
                     self.remember(payload)
                 elif kind == "help":
                     self.open_commands()
+                elif kind == "wakeup":
+                    self.wake_up()
                 elif kind == "now":
                     self.update_now(payload)
                 elif kind == "art":
