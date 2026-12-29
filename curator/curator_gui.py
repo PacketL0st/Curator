@@ -262,6 +262,7 @@ class Tooltip:
         self.widget, self.text, self.delay = widget, text, delay
         self.tip = None
         self._after = None
+        widget._tooltip = self            # noqa: SLF001 - lets tests open it directly
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
@@ -1412,12 +1413,16 @@ class CuratorApp:
         body = tk.Frame(win, bg=BG)
         body.pack(padx=10, pady=(2, 4))
 
-        def row(label: str) -> tk.Frame:
+        def row(label: str, tip: str = "") -> "tuple[tk.Frame, tk.Label]":
+            """One setting line. With `tip`, hovering the setting NAME explains it."""
             line = tk.Frame(body, bg=BG)
             line.pack(fill="x", pady=2)
-            tk.Label(line, text=label, bg=BG, fg=MUTED, width=12, anchor="w",
-                     font=("Segoe UI", 8)).pack(side="left")
-            return line
+            name = tk.Label(line, text=label, bg=BG, fg=MUTED, width=12, anchor="w",
+                            font=("Segoe UI", 8))
+            name.pack(side="left")
+            if tip:
+                Tooltip(name, tip)
+            return line, name
 
         def pick(line: tk.Frame, values: list, current: str):
             """Dropdown plus its widget (the tooltip needs the widget)."""
@@ -1442,8 +1447,15 @@ class CuratorApp:
         labels = [f"{index} \u00b7 {name[:21]}" for index, name in devices] \
             or ["0 \u00b7 default device"]
         current_device = config.get("mic_device", 0)
+        line, _name = row(
+            "input device",
+            "The microphone Curator records your voice commands from.\n"
+            "It changes the capture device for the voice listener only - Windows' "
+            "own default microphone is left alone. If it points at the wrong "
+            "device, voice commands hear nothing. Apply restarts the listener so "
+            "the new device is used straight away.")
         device_var, device_widget = pick(
-            row("input device"), labels,
+            line, labels,
             next((lab for lab in labels if lab.split(" ")[0] == str(current_device)), labels[0]))
         Tooltip(device_widget,
                 "Which microphone records your commands.\n"
@@ -1451,8 +1463,15 @@ class CuratorApp:
 
         by_label = {spec[2]: name for name, spec in sc.HOLD_KEYS.items()}
         chosen_key = config.get("hold_key", "numpad_enter")
+        line, _name = row(
+            "hold key",
+            "The push-to-talk key: hold it down, speak, release to send.\n"
+            "Curator watches this key with a Windows keyboard hook and swallows it "
+            "while its own window is focused, so the key does not also act in the "
+            "text box; in other apps it keeps its normal job. Enter on the main "
+            "keyboard is never taken, so typing still submits with Enter.")
         key_var, key_widget = pick(
-            row("hold key"), list(by_label),
+            line, list(by_label),
             sc.HOLD_KEYS.get(chosen_key, sc.HOLD_KEYS["numpad_enter"])[2])
         Tooltip(key_widget,
                 "Push-to-talk key: hold it, speak, release.\n"
@@ -1461,8 +1480,14 @@ class CuratorApp:
                 "Enter still submits the text box.")
 
         global_var = tk.BooleanVar(value=bool(config.get("hold_key_global")))
+        line, _name = row(
+            "works from",
+            "Where the hold key is allowed to start a recording.\n"
+            "Off: only while the Curator window is focused - the key behaves "
+            "normally everywhere else. On: from any app; the key is not swallowed "
+            "there, so the app in front still receives it too.")
         global_widget = tk.Checkbutton(
-            row("works from"), text="any app (key keeps working there)",
+            line, text="any app (key keeps working there)",
             variable=global_var, bg=BG, fg=FG, selectcolor=PANEL2,
             activebackground=BG, activeforeground=FG, highlightthickness=0,
             bd=0, font=("Segoe UI", 8))
@@ -1472,8 +1497,15 @@ class CuratorApp:
                 "On: it records from any app. The key is not swallowed there, so the "
                 "other app still receives it.")
 
+        line, _name = row(
+            "whisper model",
+            "The speech-recognition model that turns a recorded clip into text - "
+            "it runs on this PC, no account and no cloud.\n"
+            "tiny.en is the fastest; base.en copes better with noise and names; "
+            "small.en is the most accurate but much slower. Changing it downloads "
+            "that model once, and Apply restarts the listener with it.")
         model_var, model_widget = pick(
-            row("whisper model"), ["tiny.en", "base.en", "small.en"],
+            line, ["tiny.en", "base.en", "small.en"],
             str((config.get("local_stt") or {}).get("model") or "tiny.en"))
         Tooltip(model_widget,
                 "tiny.en - fastest (~0.3 s), ~75 MB, what this app ships with.\n"
@@ -1485,14 +1517,28 @@ class CuratorApp:
                  text="tiny.en fastest  \u00b7  base.en better on noise, ~2x slower  "
                       "\u00b7  small.en most accurate, ~4x slower").pack(anchor="w")
 
-        threshold_var, threshold_widget = field(row("wake level"),
+        line, _name = row(
+            "wake level",
+            "How loud the microphone must be for wake mode to count it as speech "
+            "(peak level; 900 is the default).\n"
+            "At or above it starts a phrase, below it is ignored. Raise it in a "
+            "noisy room so background sound does not trigger; lower it for a quiet "
+            "mic that never triggers. Holding the push-to-talk key ignores this.")
+        threshold_var, threshold_widget = field(line,
                                                 config.get("voice_threshold", 900))
         Tooltip(threshold_widget,
                 "How loud the microphone must be for wake mode to count it as speech "
                 "(peak level). 900 is the default; raise it in a noisy room, lower it "
                 "for a quiet mic.")
 
-        silence_var, silence_widget = field(row("pause ms"),
+        line, _name = row(
+            "pause ms",
+            "How long you must stop talking before wake mode sends the clip "
+            "(650 ms = 0.65 s is the default).\n"
+            "After speech, the listener waits for this much silence and then sends "
+            "what it heard. Lower = snappier but can cut you off mid-sentence; "
+            "higher = waits longer. Push-to-talk sends on release instead.")
+        silence_var, silence_widget = field(line,
                                             config.get("voice_silence_ms", 650))
         Tooltip(silence_widget,
                 "How long you have to stop talking before wake mode sends the clip. "

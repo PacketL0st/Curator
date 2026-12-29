@@ -176,6 +176,51 @@ class WindowSmokeTests(unittest.TestCase):
         self.root.update()
         self.assertGreaterEqual(self.app.log.yview()[1], 0.999)
 
+    def test_setting_names_have_explanatory_tooltips(self):
+        def tips_of(widget):
+            return [child for child in widget.winfo_children()
+                    if isinstance(child, tk.Toplevel)]
+
+        self.app.open_settings()
+        win = self.app.settings_win
+        deadline = time.time() + 1.0
+        while time.time() < deadline and not win.winfo_ismapped():
+            self.root.update()
+            time.sleep(0.01)
+        self.assertTrue(win.winfo_ismapped(), "settings panel never mapped")
+        wanted = ("input device", "hold key", "works from", "whisper model",
+                  "wake level", "pause ms")
+        found = {}
+        stack = [win]
+        while stack:
+            widget = stack.pop()
+            if isinstance(widget, tk.Label) and widget.cget("text") in wanted:
+                found[widget.cget("text")] = widget
+            stack.extend(widget.winfo_children())
+        self.assertEqual(set(found), set(wanted))
+        for name, label in found.items():
+            self.assertTrue(label.bind("<Enter>"), f"{name} has no hover tooltip")
+            tip = getattr(label, "_tooltip", None)
+            self.assertIsNotNone(tip, f"{name} has no tooltip object")
+            self.assertGreater(len(tip.text), 60, f"{name} tooltip says too little")
+        # opening the tooltip on a setting name must really show its explanation
+        label = found["wake level"]
+        tip = label._tooltip
+        tip._show()
+        self.root.update()
+        tips = tips_of(label)
+        self.assertTrue(tips, "the 'wake level' tooltip did not appear")
+        text = ""
+        inner = [tips[0]]
+        while inner:
+            widget = inner.pop()
+            if isinstance(widget, tk.Label):
+                text = widget.cget("text")
+            inner.extend(widget.winfo_children())
+        self.assertIn("wake mode", text)
+        tip._hide()
+        self.assertEqual(tips_of(label), [])
+
     def test_two_titles_never_touch(self):
         self.app.update_now({"title": "Worth It (from Cyberpunk: Edgerunners)",
                              "artists": "Corbin", "total": 161000, "progress": 1000,
