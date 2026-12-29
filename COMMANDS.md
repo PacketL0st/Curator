@@ -18,6 +18,7 @@ Last updated: 2026-12-29
 | `py -3 curator.py player` | Current track, progress, device, volume, shuffle |
 | `py -3 curator.py play` / `pause` | Resume / pause |
 | `py -3 curator.py next` / `prev` | Skip forward / back |
+| `py -3 curator.py replay` | Play the last song again from the start (in the app: the previous track; CLI: the current one) |
 | `py -3 curator.py like` / `like --remove` | Like / unlike the playing track |
 | `py -3 curator.py volume --set 40` / `--down` | Set level, or nudge ±10 |
 | `py -3 curator.py shuffle on` / `off` | Toggle shuffle |
@@ -32,7 +33,7 @@ Last updated: 2026-12-29
 py -3 curator.py voice
 ```
 
-**Phrases:** play · resume · pause · stop · next · skip · previous · back · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
+**Phrases:** play · resume · pause · stop · next · skip · previous · back · **replay** (also: play last · last song · play it again) · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
 
 **`system command`** (the catchphrase) and the **Commands** button open the same reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it.
 
@@ -315,4 +316,5 @@ verifies the finished playlist against the recipe afterwards.
 - **2026-12-29** — voice can now close the app, and play a named playlist or liked songs; palette darkened (97/56/55).
 - **2026-12-29** — Spotify forced to the second display at full size on launch; "play song <title>" voice command; `song` CLI command.
 - **2026-12-29** — block-letter banners replaced by a compact `● title · status` header; narrower 40-column rules; player/now are two lines; pause is a status line.
+- **2026-12-29** — `replay` command (voice / typed / `py -3 curator.py replay`): plays the last song again from its start; with nothing earlier in the session it restarts the current song. `restart` / `start over` really seek to 0 now (was a no-op). Renamed the app to Curator (`spotify_curator/` → `curator/`, `curator.py`, `.curator_token.json`, `CURATOR_CLIENT_ID`).
 

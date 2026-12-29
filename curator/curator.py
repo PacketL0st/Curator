@@ -1816,7 +1816,7 @@ PLAYLIST_CACHE = HERE / "snapshots" / "playlists.json"
 VOICE_PHRASES_FILE = HERE / "snapshots" / "voice-phrases.txt"
 
 VOICE_HELP = [
-    ("playback", ["play", "pause", "next", "back", "skip", "stop", "play last"]),
+    ("playback", ["play", "pause", "next", "back", "replay", "skip", "stop", "play last"]),
     ("wake", ["wake on", "wake off", "system command <request>"]),
     ("music", ["play <playlist>", "play liked songs", "play song <title>",
                "play album <name>", "play artist <name>"]),
@@ -1928,6 +1928,11 @@ def _do(action: str, session: Session, amount: int = 10) -> str:
                                 "of the playlist, or a single track was played") from exc
             raise
         return "previous track"
+    if action == "replay":
+        # Restart the track that is playing. The GUI first tries the previous song it
+        # remembers; the CLI has no session memory, so there replay = from the top.
+        session.request("PUT", "/me/player/seek", params={"position_ms": 0})
+        return "replaying this track from the start"
     if action in ("like", "unlike"):
         uri = _require_track(session)
         if action == "like":
@@ -2104,8 +2109,15 @@ def _match_phrase(text: str) -> Optional[str]:
     if re.search(r"\b(?:history|what did i play|what have i played|played today|recent plays)\b",
                  heard):
         return "history"
-    if re.search(r"\b(?:play last|last song|play it again)\b", heard):
-        return "prev"
+    # "play song X" is explicit; check it before the replay phrases so a track
+    # called "Replay" still plays: song:replay.
+    rest = after("play song")
+    if rest:
+        return "song:" + rest
+    # "replay" alone is the command, but "play replay" asks for that song by name.
+    if re.search(r"(?<!play )\breplay\b|\b(?:play last|last song|play it again|play that again)\b",
+                 heard):
+        return "replay"
 
     rest = after("queue")
     if rest:
@@ -2117,10 +2129,6 @@ def _match_phrase(text: str) -> Optional[str]:
                     return f"queue{kind}:" + target
         if rest:
             return "queue:" + rest
-
-    rest = after("play song")
-    if rest:
-        return "song:" + rest
 
     for kind in ("album", "artist"):
         rest = after(f"play {kind}")
@@ -2523,7 +2531,9 @@ def _skip_queued(session: Session) -> str:
 def _seek(session: Session, delta_ms: int) -> str:
     state = session.request("GET", "/me/player") or {}
     position = int(state.get("progress_ms") or 0)
-    target = max(0, position + delta_ms)
+    # 0 means "restart" (the matcher sends seek:0 for restart / start over); an
+    # offset of 0 would otherwise leave the track exactly where it was.
+    target = 0 if delta_ms == 0 else max(0, position + delta_ms)
     session.request("PUT", "/me/player/seek", params={"position_ms": target})
     return f"at {_mmss(target)}"
 
@@ -4356,6 +4366,7 @@ HELP_GROUPS = [
         ("player", "what is playing now"),
         ("play / pause", "transport"),
         ("next / prev", "skip"),
+        ("replay", "replay the last song from the start"),
         ("like [--remove]", "like or unlike the playing track"),
         ("volume --set 40 | --down", "change volume"),
         ("shuffle on|off", "toggle shuffle"),
@@ -4475,6 +4486,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("pause", "pause playback"),
         ("next", "skip to the next track"),
         ("prev", "go back a track"),
+        ("replay", "replay the last song from the start"),
     ):
         sub.add_parser(name, help=text)
 
@@ -4581,6 +4593,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "pause": _simple("pause"),
             "next": _simple("next"),
             "prev": _simple("prev"),
+            "replay": _simple("replay"),
             "like": cmd_like,
             "volume": cmd_volume,
             "shuffle": cmd_shuffle,

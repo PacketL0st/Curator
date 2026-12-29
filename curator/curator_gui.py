@@ -1392,6 +1392,7 @@ class CuratorApp:
         "pause": "Spotify won't pause right now",
         "next": "Spotify won't skip forward - nothing after this track",
         "prev": "Spotify won't go back - this is the start of the playlist",
+        "replay": "Spotify won't restart this track right now",
         "seek": "Spotify won't seek in this track",
         "repeat": "Spotify won't change repeat right now",
         "shuffle": "Spotify won't change shuffle right now",
@@ -1420,6 +1421,16 @@ class CuratorApp:
             if previous:                       # Spotify refuses `previous` here
                 self.play_uri(previous, "back to the earlier song")
                 return
+        if action == "replay":
+            previous = self.remembered_previous()
+            if previous:                       # the last song, played from its start
+                title = next((t for uri, t in reversed(self._track_history)
+                              if uri == previous and t), "")
+                self.play_uri(previous,
+                              f"replaying {title}" if title else "replaying the last song")
+                return
+            # nothing earlier this session: the generic path below (`_do`) restarts
+            # the song that is playing instead.
         before = (self._track_state or {}).get("uri") or ""
 
         def run() -> None:
@@ -2013,7 +2024,7 @@ class CuratorApp:
                 self.set_wake(True)
             elif action == "wakeoff":
                 self.set_wake(False)
-            elif action in ("next", "prev"):
+            elif action in ("next", "prev", "replay"):
                 self.playback(action)          # same path as the buttons
             elif action == "help":
                 self.events.put(("help", None))

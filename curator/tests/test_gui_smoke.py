@@ -230,6 +230,41 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(calls[0][2]["body"], {"uris": ["spotify:track:old"]})
         self.assertIn("earlier song", self.app.feed[-1][0])
 
+    def test_replay_plays_the_last_song_from_its_start(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
+        try:
+            self.app._track_history = [("spotify:track:old", "Old Song"),
+                                       ("spotify:track:new", "New Song")]
+            self.app._track_state = {"uri": "spotify:track:new"}
+            self.app.playback("replay")
+            for _ in range(20):
+                self.root.update(); time.sleep(0.02)
+            self.app.pump()
+        finally:
+            self.app.session.request = original
+        self.assertEqual(calls[0][1], "/me/player/play")
+        self.assertEqual(calls[0][2]["body"], {"uris": ["spotify:track:old"]})
+        self.assertIn("replaying Old Song", self.app.feed[-1][0])
+
+    def test_replay_with_no_history_restarts_the_current_song(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
+        try:
+            self.app._track_history = []
+            self.app._track_state = {"uri": "spotify:track:new"}
+            self.app.playback("replay")
+            for _ in range(20):
+                self.root.update(); time.sleep(0.02)
+            self.app.pump()
+        finally:
+            self.app.session.request = original
+        self.assertEqual(calls[0][1], "/me/player/seek")
+        self.assertEqual(calls[0][2]["params"], {"position_ms": 0})
+        self.assertIn("from the start", self.app.feed[-1][0])
+
     def test_play_and_pause_answer_locally_when_already_there(self):
         calls: list[str] = []
         original = self.app.session.request

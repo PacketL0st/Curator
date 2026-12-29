@@ -92,10 +92,10 @@ wake off
 
 ## 4. What you can say
 
-**Playback** - `play` · `pause` · `resume` · `next` · `back` · `skip` · `stop`
+**Playback** - `play` · `pause` · `resume` · `next` · `back` · `replay` · `skip` · `stop`
 
 **Music** - `play <playlist>` · `play liked songs` · `play song <title>` ·
-`play album <name>` · `play artist <name>` · `play last`
+`play album <name>` · `play artist <name>`
 
 **Queue** - `queue <song>` · `queue playlist <name>` · `queue artist <name>` ·
 `skip queued` (removes the last queued song)

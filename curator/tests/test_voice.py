@@ -73,8 +73,15 @@ class MatcherAdditionsTests(unittest.TestCase):
         for phrase in ("history", "what did i play", "recent plays"):
             self.assertEqual(sc._match_phrase(phrase), "history", phrase)
 
-    def test_play_last(self):
-        self.assertEqual(sc._match_phrase("play last"), "prev")
+    def test_replay_phrasings(self):
+        for phrase in ("replay", "replay the last song", "play last", "last song",
+                       "play it again", "play that again"):
+            self.assertEqual(sc._match_phrase(phrase), "replay", phrase)
+
+    def test_replay_does_not_match_playing_or_the_song_word_replay(self):
+        # "replaying" is not the command, and "play replay" asks for a song by name
+        self.assertIsNone(sc._match_phrase("replaying"))
+        self.assertEqual(sc._match_phrase("play song replay"), "song:replay")
 
     def test_playlist_named_mix_is_not_a_mix_command(self):
         self.assertEqual(sc._match_phrase("play mix tape"), "play:mix tape")
@@ -196,9 +203,49 @@ class DocsMatchBehaviourTests(unittest.TestCase):
         for phrase in ("clear queue", "clear the queue", "empty the queue"):
             self.assertEqual(sc._match_phrase(phrase), "clearqueue", phrase)
 
-    def test_play_last_is_documented_and_works(self):
-        self.assertIn("play last", dict(sc.VOICE_HELP)["playback"])
-        self.assertEqual(sc._match_phrase("play last"), "prev")
+    def test_replay_is_documented_and_works(self):
+        playback = dict(sc.VOICE_HELP)["playback"]
+        self.assertIn("replay", playback)
+        self.assertIn("play last", playback)
+        self.assertEqual(sc._match_phrase("replay"), "replay")
+        self.assertEqual(sc._match_phrase("play last"), "replay")
+
+
+class SeekTests(unittest.TestCase):
+    """The seek arithmetic, without Spotify."""
+
+    class FakeSession:
+        def __init__(self, progress):
+            self.progress = progress
+            self.calls = []
+
+        def request(self, method, path, **kw):
+            self.calls.append((method, path, kw))
+            if method == "GET":
+                return {"progress_ms": self.progress}
+            return {}
+
+    def test_offset_moves_relative_to_the_position(self):
+        s = self.FakeSession(60_000)
+        sc._seek(s, 30_000)
+        self.assertEqual(s.calls[-1][2]["params"]["position_ms"], 90_000)
+        s = self.FakeSession(5_000)
+        sc._seek(s, -15_000)
+        self.assertEqual(s.calls[-1][2]["params"]["position_ms"], 0)
+
+    def test_zero_restarts_the_track(self):
+        # restart / start over arrive as seek:0 - a delta of 0 used to leave the
+        # track exactly where it was
+        s = self.FakeSession(120_000)
+        sc._seek(s, 0)
+        self.assertEqual(s.calls[-1][2]["params"]["position_ms"], 0)
+
+    def test_do_replay_seeks_to_zero(self):
+        s = self.FakeSession(120_000)
+        message = sc._do("replay", s)
+        self.assertEqual(s.calls[-1][:2], ("PUT", "/me/player/seek"))
+        self.assertEqual(s.calls[-1][2]["params"], {"position_ms": 0})
+        self.assertIn("from the start", message)
 
 
 class LibraryTests(unittest.TestCase):

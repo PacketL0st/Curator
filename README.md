@@ -90,8 +90,8 @@ your machine: **[SETUP.md](SETUP.md)**.
 | Type in the box and press Enter | same commands, no microphone |
 
 Examples: `play sarcoma`, `play liked songs`, `queue artist killstation`,
-`volume 40`, `skip ahead 30`, `like this`, `mix 12 sarcoma`, `what did i play`,
-`undo`, `clear queue`, `system command` (shows every command).
+`volume 40`, `skip ahead 30`, `like this`, `mix 12 sarcoma`, `replay` (the last song
+again), `what did i play`, `undo`, `clear queue`, `system command` (shows every command).
 
 Full reference: **[GUIDE.md](GUIDE.md)** (usage, settings, troubleshooting) and
 **[COMMANDS.md](COMMANDS.md)** (every CLI flag and command).
