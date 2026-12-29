@@ -652,9 +652,9 @@ class WindowSmokeTests(unittest.TestCase):
                 self.app.debug("while off")
                 self.assertNotIn("while off", gui.DEBUG_LOG.read_text(encoding="utf-8"))
             finally:
-                gui.DEBUG_LOG = old_log
                 if self.app._debug_on:
-                    self.app.stop_debug()
+                    self.app.stop_debug()       # while DEBUG_LOG still points at the temp file
+                gui.DEBUG_LOG = old_log
 
     def test_debug_on_startup_setting_opens_the_log_at_launch(self):
         old_log = gui.DEBUG_LOG
@@ -668,8 +668,8 @@ class WindowSmokeTests(unittest.TestCase):
                 self.assertIsNotNone(self.app._debug_win)
                 self.assertTrue(self.app._debug_win.winfo_exists())
             finally:
+                self.app.stop_debug()           # while DEBUG_LOG still points at the temp file
                 gui.DEBUG_LOG = old_log
-                self.app.stop_debug()
 
     def test_debug_on_startup_setting_is_saved_by_apply(self):
         saved: dict = {}
