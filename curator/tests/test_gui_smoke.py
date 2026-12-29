@@ -75,6 +75,17 @@ class WindowSmokeTests(unittest.TestCase):
     def tearDown(self):
         self.app.quit()
 
+    def test_window_reports_the_app_icon_to_windows(self):
+        # `iconbitmap(default=...)` alone left WM_GETICON at 0, so the taskbar
+        # fell back to pythonw's own icon. The window must carry one of its own.
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.SendMessageW.restype = ctypes.c_void_p
+        self.root.update_idletasks()
+        hwnd = user32.GetParent(int(self.root.winfo_id())) or int(self.root.winfo_id())
+        self.assertTrue(user32.SendMessageW(hwnd, 0x7F, 1, 0), "no big icon set")
+        self.assertTrue(user32.SendMessageW(hwnd, 0x7F, 0, 0), "no small icon set")
+
     def test_all_the_parts_exist(self):
         for name in ("track", "artist", "progress", "log", "entry", "mic_btn",
                      "play_btn", "next_title", "next_artist", "status", "dot"):

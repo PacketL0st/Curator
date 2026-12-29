@@ -633,6 +633,24 @@ def strip_frame(win: tk.Misc) -> None:
         pass
 
 
+def set_window_icon(root: tk.Tk) -> None:
+    """Give the window the Curator icon (taskbar button + Alt-Tab).
+
+    `iconbitmap(default=...)` alone sets nothing on the window itself - measured
+    with WM_GETICON, which stayed 0 until the plain form was called. The default
+    form then covers the Toplevel panels (Commands, Theme, Settings).
+
+    Call this AFTER place(): iconbitmap maps the window, and Tk then treats a
+    later geometry() as frame-inclusive (500x284 became 484x245).
+    """
+    icon = sc.HERE / "branding" / "curator.ico"
+    try:
+        root.iconbitmap(str(icon))
+        root.iconbitmap(default=str(icon))
+    except (tk.TclError, OSError):
+        pass
+
+
 def move_window(win: tk.Misc, x: int, y: int) -> None:
     """Move a borderless window without letting Windows copy its old pixels."""
     try:
@@ -866,16 +884,13 @@ class CuratorApp:
 
         self.theme = load_appearance()
         root.title("Curator")
-        try:                          # app icon - also set on the shortcut
-            root.iconbitmap(default=str(sc.HERE / "branding" / "curator.ico"))
-        except (tk.TclError, OSError):
-            pass
         root.configure(bg=BG)
         place(root, WINDOW)
         root.minsize(MIN_W, MIN_H)
         # pack() would otherwise grow the window back to its content's requested
         # size; the compact window is sized from appearance.json and stays there.
         root.pack_propagate(False)
+        set_window_icon(root)         # taskbar + Alt-Tab icon (after place, see above)
         self._status_text = ("", MUTED)     # no listening label any more
 
         self._build()
