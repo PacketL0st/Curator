@@ -209,16 +209,17 @@ def scrub_gui(text: str) -> str:
 
 
 def _placeholder_screenshot() -> bytes:
-    """Neutral mock of the player card (no real listening data)."""
+    """Neutral mock of the player card (Nebula Glass look, no real listening data)."""
     import io
 
     from PIL import Image, ImageDraw, ImageFont
 
-    w, h = 500, 284
-    bg, panel, panel2 = "#0a0812", "#17122a", "#221a3a"
-    text_c, muted, accent = "#f6f2ff", "#a99bc7", "#a855f7"
-    line_c = "#3a2d5c"
-    img = Image.new("RGB", (w, h), bg)
+    w, h = 600, 360
+    panel, panel2 = "#15122B", "#221C3E"
+    header, log_bg, entry_bg = "#0B0918", "#0C0A1B", "#14112E"
+    text_c, muted, accent, accent2 = "#F6F3FF", "#BAB2DC", "#22D3EE", "#F472B6"
+    ok, line_c = "#34D399", "#3a3566"
+    img = Image.new("RGB", (w, h), "#07060F")
     d = ImageDraw.Draw(img)
 
     def font(size: int, bold: bool = False):
@@ -227,58 +228,69 @@ def _placeholder_screenshot() -> bytes:
         except OSError:
             return ImageFont.load_default()
 
-    d.rounded_rectangle([8, 8, w - 8, h - 8], radius=10, fill=panel, outline=line_c)
-    # header
-    d.text((w // 2, 23), "Curator", fill=text_c, font=font(13, True), anchor="mm")
-    d.ellipse([w - 60, 18, w - 50, 28], outline=muted)
-    d.text((w - 36, 23), "–", fill=muted, font=font(11), anchor="mm")
-    d.text((w - 20, 23), "×", fill=muted, font=font(11), anchor="mm")
-    d.line([(16, 38), (w - 16, 38)], fill=line_c)
-    # now playing
-    d.rounded_rectangle([18, 48, 78, 108], radius=6, fill=panel2, outline=line_c)
-    d.ellipse([36, 84, 48, 94], fill=muted)            # music note drawn from shapes
-    d.rectangle([46, 66, 49, 88], fill=muted)
-    d.polygon([(49, 66), (58, 70), (58, 76), (49, 73)], fill=muted)
-    d.text((92, 50), "Track title", fill=text_c, font=font(13, True))
-    d.text((92, 70), "Artist", fill=muted, font=font(10))
+    # soft nebula glow blobs behind the glass panels
+    for cx, cy, r, col in ((40, 30, 150, (60, 45, 110)), (560, 330, 160, (40, 65, 95)),
+                           (520, 20, 110, (90, 45, 80))):
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
+
+    # header: clock callout left, title centred, window buttons right
+    d.rectangle([0, 0, w, 40], fill=header)
+    d.text((14, 6), "6:10 PM", fill=text_c, font=font(11, True))
+    d.text((14, 24), "12/29/26", fill=muted, font=font(9))
+    d.text((w // 2, 20), "Curator", fill=text_c, font=font(14), anchor="mm")
+    d.ellipse([w - 92, 13, w - 78, 27], outline=muted)
+    d.text((w - 58, 20), "\u2013", fill=muted, font=font(11), anchor="mm")
+    d.text((w - 26, 20), "\u00d7", fill="#FB7185", font=font(11), anchor="mm")
+
+    # player card
+    d.rounded_rectangle([22, 46, w - 22, 166], radius=14, fill=panel, outline=line_c)
+    d.rounded_rectangle([34, 56, 115, 137], radius=10, fill=panel2, outline=line_c)
+    d.ellipse([66, 86, 78, 96], fill=muted)            # music note drawn from shapes
+    d.rectangle([76, 68, 79, 90], fill=muted)
+    d.polygon([(79, 68), (88, 72), (88, 78), (79, 75)], fill=muted)
+    d.text((127, 56), "Track title", fill=text_c, font=font(15, True))
+    d.text((127, 82), "Artist", fill=muted, font=font(10))
     # up next (far right)
-    d.text((w - 18, 50), "Up Next... [1/2]", fill=muted, font=font(8), anchor="ra")
-    d.rounded_rectangle([w - 62, 60, w - 30, 92], radius=4, fill=panel2, outline=line_c)
-    d.text((w - 18, 68), "Next song", fill=text_c, font=font(9), anchor="ra")
-    d.text((w - 18, 82), "Next artist", fill=muted, font=font(8), anchor="ra")
+    d.text((w - 34, 56), "Up Next... [1/2]", fill=muted, font=font(8), anchor="ra")
+    d.text((w - 68, 72), "Next song", fill=text_c, font=font(9), anchor="ra")
+    d.text((w - 68, 86), "Next artist", fill=muted, font=font(8), anchor="ra")
+    d.rounded_rectangle([w - 60, 70, w - 34, 96], radius=4, fill=panel2, outline=line_c)
     # progress bar + needle + times
-    x0, x1, y = 92, w - 52, 112
+    x0, x1, y = 127, w - 74, 132
     d.rounded_rectangle([x0, y, x1, y + 4], radius=2, fill=text_c)
     nx = int(x0 + (x1 - x0) * 0.28)
-    d.rectangle([nx - 1, y - 4, nx + 1, y + 8], fill="#000000")
-    d.text((nx, y - 16), "1:07", fill=text_c, font=font(8), anchor="mm")
-    d.text((w - 18, y + 2), "3:54", fill=text_c, font=font(9), anchor="rm")
-    # buttons
-    bx = 18
-    for label in ("Mic", "Cmds", "Theme"):
-        bw = 44
-        d.rounded_rectangle([bx, 130, bx + bw, 154], radius=5, fill=panel2, outline=line_c)
-        d.text((bx + bw // 2, 142), label, fill=text_c, font=font(9), anchor="mm")
+    d.rectangle([nx - 1, y - 8, nx + 1, y + 4], fill="#000000")
+    d.text((nx, y - 10), "1:07", fill=text_c, font=font(8), anchor="mb")
+    d.text((w - 66, y + 2), "3:54", fill=text_c, font=font(9), anchor="lm")
+    # toolbar: Mic, Cmds, Theme, Setup, Debug, Log + transport right
+    bx = 34
+    for label, col in (("Mic", accent2), ("Cmds", accent2), ("Theme", accent),
+                       ("Setup", muted), ("Debug", accent2), ("Log", accent2)):
+        bw = 38 + (8 if len(label) > 3 else 0)
+        d.rounded_rectangle([bx, 145, bx + bw, 165], radius=3, fill=panel2, outline=line_c)
+        d.text((bx + bw // 2, 155), label, fill=col, font=font(8), anchor="mm")
         bx += bw + 6
-    ty = 142                                   # transport icons drawn from shapes
-    d.rectangle([w - 116, ty - 6, w - 114, ty + 6], fill=text_c)          # prev: |<<
-    for tx in (w - 112, w - 103):
-        d.polygon([(tx, ty), (tx + 8, ty - 6), (tx + 8, ty + 6)], fill=text_c)
-    d.rectangle([w - 82, ty - 6, w - 78, ty + 6], fill=text_c)             # pause: ||
-    d.rectangle([w - 74, ty - 6, w - 70, ty + 6], fill=text_c)
-    for tx in (w - 64, w - 55):                                           # next: >>|
-        d.polygon([(tx, ty - 6), (tx, ty + 6), (tx + 8, ty)], fill=text_c)
-    d.rectangle([w - 44, ty - 6, w - 42, ty + 6], fill=text_c)
-    d.line([(16, 164), (w - 16, 164)], fill=line_c)
-    # log
-    rows = ["› play <song>", "  now playing", "› queue <song>", "  added to queue",
-            "› system command", "  15 s to speak"]
-    for i, row in enumerate(rows):
-        d.text((18 if row.startswith("›") else 30, 176 + i * 14), row,
-               fill=text_c if row.startswith("›") else muted, font=font(9))
+    ty = 155
+    d.rectangle([w - 150, ty - 5, w - 148, ty + 5], fill=text_c)
+    for tx in (w - 146, w - 138):
+        d.polygon([(tx, ty), (tx + 7, ty - 5), (tx + 7, ty + 5)], fill=text_c)
+    for tx in (w - 104, w - 96):
+        d.rectangle([tx, ty - 5, tx + 3, ty + 5], fill=text_c)
+    for tx in (w - 86, w - 78):
+        d.polygon([(tx, ty - 5), (tx, ty + 5), (tx + 7, ty)], fill=text_c)
+    d.rectangle([w - 68, ty - 5, w - 66, ty + 5], fill=text_c)
+
+    # log panel
+    d.rounded_rectangle([22, 172, w - 22, 315], radius=12, fill=log_bg, outline=line_c)
+    rows = [("\u203a play a song", accent), ("  playing - result", ok),
+            ("\u203a queue another song", accent), ("  queued", ok)]
+    for i, (row, col) in enumerate(rows):
+        d.text((36, 184 + i * 17), row, fill=col, font=font(10))
+
     # input box
-    d.rounded_rectangle([16, 250, w - 16, 274], radius=6, fill=panel2, outline=accent)
-    d.text((w // 2, 262), "> type a command", fill=muted, font=font(9), anchor="mm")
+    d.rounded_rectangle([20, 321, w - 20, 350], radius=8, fill=entry_bg, outline=accent2)
+    d.text((34, 336), "\u203a", fill=accent, font=font(12), anchor="lm")
+    d.text((50, 336), "type a command", fill=muted, font=font(10), anchor="lm")
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()

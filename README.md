@@ -20,11 +20,13 @@ API keys for the voice part.
   your own library (same artists, then artists you play in the same playlists).
 - **History & stats**: `what did i play`, skip tracking, `playstats`, an
   all-time "wrapped" top-N of your library.
-- **UI**: borderless dark window, live theme editor, settings panel, push-to-talk
-  that bypasses the need to focus the window (optional), a **Debug** button that
-  opens a live debug log of what the app is doing (optionally on every launch via
-  **Debug on Startup** in Settings), and a **Log** button that expands the command
-  log from 5 rows to up to 99 entries.
+- **UI**: borderless dark window with a rendered glass backdrop and rounded panels,
+  a top-left clock + date callout, live **Theme** editor (Theme, Background, Player,
+  General and Access tabs - 6 presets, 6 backdrop styles, custom colours, text scale
+  and accessibility options), settings panel, push-to-talk that bypasses the need to
+  focus the window (optional), a **Debug** button that opens a live debug log of what
+  the app is doing (optionally on every launch via **Debug on Startup** in Settings),
+  and a **Log** button that expands the command log from 5 rows to up to 99 entries.
 
 ## Requirements
 

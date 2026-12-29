@@ -1,6 +1,8 @@
 """Smoke tests: the window builds, and the pieces the GUI depends on behave."""
 from __future__ import annotations
 
+import datetime
+import json
 import os
 import queue
 import sys
@@ -8,6 +10,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+from tkinter import font as tkfont
 import unittest
 from pathlib import Path
 
@@ -24,12 +27,16 @@ import curator_gui as gui          # noqa: E402
 # the curator, log expansion - everything behaves exactly as it does on screen.
 # Set CURATOR_SHOW_TEST_WINDOWS=1 to watch a test on screen while working on visuals.
 OFF_X, OFF_Y = -4000, -4000
+REAL_PLACE = gui.place          # the genuine place(), for the position unit test
 if os.environ.get("CURATOR_SHOW_TEST_WINDOWS") != "1":
     gui.virtual_screen = lambda: (OFF_X - 2000, OFF_Y - 2000, 6000, 6000)
     gui.work_area = lambda win: (OFF_X - 2000, OFF_Y - 2000, 0, 0)
 
-    def _offscreen_place(window, geometry, bias=0.5):
-        """place(), but parked off-screen from the very first map (no flash)."""
+    def _offscreen_place(window, geometry, bias=0.5, **kw):
+        """place(), but parked off-screen from the very first map (no flash).
+
+        Accepts (and ignores) the position/last keywords the app passes now.
+        """
         try:
             width, height = (int(part) for part in str(geometry).lower().split("x", 1))
         except (TypeError, ValueError):
@@ -149,8 +156,9 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(calls, ["pause", "play"])
 
     def test_window_size_comes_from_the_theme(self):
+        width, height = (int(part) for part in gui.WINDOW.lower().split("x", 1))
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()),
-                         (500, 284))
+                         (width, height))
 
     def test_identical_rows_do_not_spam_the_log(self):
         # a retry loop used to fill the box with the same red line
@@ -1013,6 +1021,265 @@ class WindowSmokeTests(unittest.TestCase):
                     root.destroy()
                 except tk.TclError:
                     pass
+
+
+    # ------------------------------------------- appearance overhaul
+    @staticmethod
+    def _widgets(root):
+        out, stack = [], [root]
+        while stack:
+            widget = stack.pop()
+            out.append(widget)
+            stack.extend(widget.winfo_children())
+        return out
+
+    @staticmethod
+    def _default_appearance(**overrides) -> dict:
+        data = {k: (list(v) if isinstance(v, list) else v) for k, v in gui.DEFAULTS.items()}
+        data.update(overrides)
+        return data
+
+    def _app_with_appearance(self, **overrides):
+        """Extra off-screen app built against a temporary appearance.json."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        old_path = gui.APPEARANCE
+
+        def restore():
+            gui.APPEARANCE = old_path
+            gui.load_appearance()
+
+        self.addCleanup(restore)
+        path = Path(folder.name) / "appearance.json"
+        path.write_text(json.dumps(self._default_appearance(**overrides)), encoding="utf-8")
+        gui.APPEARANCE = path
+        gui.load_appearance()
+        root = tk.Tk()
+        app = gui.CuratorApp(root)
+
+        def close():
+            app.quit()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+        self.addCleanup(close)
+        root.update_idletasks()
+        return app, root, path
+
+    def test_clock_formats_like_the_example(self):
+        self.assertEqual(gui.format_clock(datetime.datetime(2026, 12, 29, 18, 10)),
+                         ("6:10 PM", "12/29/26"))
+        self.assertEqual(gui.format_clock(datetime.datetime(2026, 1, 5, 0, 5)),
+                         ("12:05 AM", "1/5/26"))
+        self.assertEqual(gui.format_clock(datetime.datetime(2026, 1, 5, 12, 0)),
+                         ("12:00 PM", "1/5/26"))
+        self.assertEqual(gui.format_clock(datetime.datetime(2026, 11, 3, 9, 7))[0],
+                         "9:07 AM")
+
+    def test_clock_callout_shows_in_the_header_and_can_be_hidden(self):
+        self.app._update_clock(force=True)
+        self.assertTrue(self.app.clock_label.cget("text"))
+        self.assertTrue(self.app.date_label.cget("text"))
+        app, _root, _path = self._app_with_appearance(show_clock=False, show_date=False)
+        self.assertEqual(app.clock_label.cget("text"), "")
+        self.assertEqual(app.date_label.cget("text"), "")
+
+    def test_clock_size_changes_the_font(self):
+        app, _root, _path = self._app_with_appearance(clock_size="large")
+        time_font, date_font = app._clock_fonts()
+        self.assertEqual(time_font, gui.fs(14, "bold"))
+        self.assertEqual(date_font, gui.fs(10))
+        self.assertNotEqual(time_font, gui.fs(9, "bold"))
+
+    def test_appearance_file_migrates_legacy_and_sanitises_values(self):
+        old_path = gui.APPEARANCE
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "appearance.json"
+            try:
+                # a pre-overhaul file (no "preset") is ignored -> new defaults
+                path.write_text(json.dumps({"bg": "#0a0812", "window": "500x284"}),
+                                encoding="utf-8")
+                gui.APPEARANCE = path
+                theme = gui.load_appearance()
+                self.assertEqual(theme["preset"], "nebula")
+                self.assertEqual(gui.WINDOW, gui.DEFAULTS["window"])
+                # hand-edited nonsense is clamped, never crashes
+                path.write_text(json.dumps({
+                    "preset": "velvet", "bg": "not-a-colour", "window": "10x10",
+                    "glass_opacity": 999, "clock_size": "huge", "log_rows": 7,
+                    "text_scale": 133, "motion_fps": 500, "backdrop_accents": [],
+                }), encoding="utf-8")
+                theme = gui.load_appearance()
+                self.assertEqual(theme["preset"], "velvet")
+                self.assertEqual(theme["bg"], gui.PRESETS["velvet"]["bg"])
+                self.assertEqual(gui.WINDOW, f"{gui.MIN_W}x{gui.MIN_H}")
+                self.assertEqual(theme["glass_opacity"], 100)
+                self.assertEqual(theme["clock_size"], "small")
+                self.assertEqual(theme["log_rows"], 5)
+                self.assertEqual(theme["text_scale"], 130)
+                self.assertEqual(theme["motion_fps"], 30)
+                self.assertEqual(theme["backdrop_accents"],
+                                 gui.PRESETS["velvet"]["backdrop_accents"])
+            finally:
+                gui.APPEARANCE = old_path
+                gui.load_appearance()
+
+    def test_preset_backdrop_loads_palette_and_style(self):
+        theme = self._default_appearance()
+        gui.preset_backdrop(theme, "velvet")
+        self.assertEqual(theme["preset"], "velvet")
+        self.assertEqual(theme["accent"], gui.PRESETS["velvet"]["accent"])
+        self.assertEqual(theme["bg_style"], "silk")
+        self.assertIsNot(theme["backdrop_accents"], gui.PRESETS["velvet"]["backdrop_accents"])
+        self.assertEqual(theme["backdrop_accents"],
+                         gui.PRESETS["velvet"]["backdrop_accents"])
+
+    def test_every_background_style_paints_at_window_size(self):
+        base = self._default_appearance()
+        for style in gui.BG_STYLES:
+            theme = dict(base, bg_style=style, preset="nebula")
+            img = gui.paint_backdrop(theme, (320, 200), ["#8B5CF6", "#EC4899", "#22D3EE"])
+            self.assertEqual((img.size, img.mode), ((320, 200), "RGB"), style)
+        mono = dict(base, preset="mono", bg_style="mono")
+        self.assertEqual(gui.paint_backdrop(mono, (64, 48)).getextrema(),
+                         ((0, 0), (0, 0), (0, 0)), "mono backdrop is pure black")
+
+    def test_hue_palette_and_extract_palette(self):
+        colors = gui.hue_palette(265)
+        self.assertEqual(len(colors), 3)
+        self.assertTrue(all(len(c) == 7 and c.startswith("#") for c in colors))
+        from PIL import Image
+        picked = gui.extract_palette(Image.new("RGB", (48, 48), (200, 40, 60)))
+        self.assertEqual(len(picked), 1)
+        self.assertTrue(picked[0].startswith("#"))
+        self.assertEqual(gui.extract_palette(Image.new("RGB", (8, 8), (0, 0, 0))), [])
+
+    def test_window_positions(self):
+        class FakeWindow:
+            def __init__(self):
+                self.geometry_arg = None
+
+            def winfo_screenwidth(self):
+                return 1920
+
+            def winfo_screenheight(self):
+                return 1080
+
+            def geometry(self, value):
+                self.geometry_arg = value
+
+        old = gui.BORDERLESS
+        gui.BORDERLESS = False
+        try:
+            for position, expected in (("top-left", "600x360+24+24"),
+                                       ("top-right", "600x360+1296+24"),
+                                       ("bottom-left", "600x360+24+626"),
+                                       ("bottom-right", "600x360+1296+626"),
+                                       ("last", "600x360+140+90")):
+                win = FakeWindow()
+                REAL_PLACE(win, "600x360", position=position, last=(140, 90))
+                self.assertEqual(win.geometry_arg, expected, position)
+            win = FakeWindow()
+            REAL_PLACE(win, "600x360", position="last", last=(-1, -1))
+            self.assertEqual(win.geometry_arg, "600x360+660+325")
+        finally:
+            gui.BORDERLESS = old
+
+    def test_appearance_editor_has_five_tabs_and_apply_saves_while_open(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old_path = gui.APPEARANCE
+            path = Path(folder) / "appearance.json"
+            path.write_text(json.dumps(self._default_appearance()), encoding="utf-8")
+            gui.APPEARANCE = path
+            try:
+                self.app.open_editor()
+                win = self.app.editor
+                self.assertIsNotNone(win)
+                labels = {w.cget("text") for w in self._widgets(win)
+                          if isinstance(w, tk.Button)}
+                for _key, name in gui.EDITOR_TABS:
+                    self.assertIn(name, labels)
+                # switching tabs keeps unsaved edits
+                self.app._editor_pending["show_date"] = False
+                self.app._editor_switch("general", win)
+                self.assertFalse(self.app._editor_pending["show_date"])
+                # Apply saves to the temp file, keeps the panel open, redraws
+                apply_btn = next(w for w in self._widgets(win)
+                                 if isinstance(w, tk.Button) and w.cget("text") == "Apply")
+                apply_btn.invoke()
+                self.root.update()
+                self.assertTrue(win.winfo_exists(), "Apply must keep the editor open")
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                self.assertFalse(saved["show_date"])
+                self.assertEqual(self.app._editor_tab, "general")
+                # Reset all fills the pending copy, then Apply restores defaults
+                reset_all = next(w for w in self._widgets(win)
+                                 if isinstance(w, tk.Button)
+                                 and w.cget("text") == "Reset all")
+                reset_all.invoke()
+                self.root.update()
+                self.assertTrue(self.app._editor_pending["show_date"])
+                # a bad window size is clamped on Apply
+                self.app._editor_pending["window"] = "10x10"
+                apply_btn = next(w for w in self._widgets(win)
+                                 if isinstance(w, tk.Button) and w.cget("text") == "Apply")
+                apply_btn.invoke()
+                self.root.update()
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["window"], f"{gui.MIN_W}x{gui.MIN_H}")
+                # Close discards anything unsaved
+                self.assertTrue(self.app._editor_pending["show_date"])
+                self.app._editor_pending["show_date"] = False
+                self.app.close_editor()
+                self.root.update()
+                self.assertIsNone(self.app.editor)
+                self.assertIsNone(self.app._editor_pending)
+                self.assertTrue(self.app.theme["show_date"])
+            finally:
+                gui.APPEARANCE = old_path
+                gui.load_appearance()
+
+    def test_shortcuts_panel_opens(self):
+        self.app.open_shortcuts()
+        self.root.update()
+        win = self.app.shortcuts_win
+        self.assertIsNotNone(win)
+        self.assertTrue(win.winfo_exists())
+        self.app._close_shortcuts(win)
+        self.assertIsNone(self.app.shortcuts_win)
+
+    def test_accessibility_and_player_settings_on_a_fresh_app(self):
+        app, root, _path = self._app_with_appearance(
+            text_scale=130, larger_buttons=True, log_rows=10, vinyl=True,
+            always_on_top=True, position="top-left")
+        self.assertEqual(app.play_btn.WIDTH, 32)
+        self.assertIsNotNone(app.vinyl_holder)
+        self.assertIsNotNone(app._vinyl_img)
+        self.assertEqual(int(app.log.cget("height")), 10)
+        self.assertEqual(tkfont.Font(font=app.mic_btn.cget("font")).cget("size"), 12)
+        line = app._log_font.metrics("linespace")
+        self.assertEqual(root.winfo_height(), 360 + 5 * line)
+        # the Log button still expands to the newest 99 entries
+        for index in range(120):
+            app._feed_add(f"row {index}", "info")
+        app.toggle_log()
+        root.update()
+        rows = app.log.get("1.0", "end-1c").splitlines()
+        self.assertEqual(len(rows), gui.FEED_EXPANDED)
+        self.assertEqual(rows[-1], "row 119")
+
+    def test_theme_rebuild_keeps_clock_and_log_working(self):
+        app, root, _path = self._app_with_appearance(preset="velvet", bg_style="silk",
+                                                     show_clock=True, show_date=True)
+        self.assertEqual(app.theme["preset"], "velvet")
+        app.rebuild()
+        root.update()
+        self.assertTrue(app.clock_label.cget("text"), "clock text survives a rebuild")
+        self.assertTrue(app.date_label.cget("text"))
+        self.assertNotEqual(app.bg_canvas.find_withtag("bg"), ())
+        self.assertIsNotNone(app._bg_photo)
 
 
 if __name__ == "__main__":

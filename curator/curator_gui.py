@@ -7,8 +7,10 @@ this file only adds a window on top of the same engine functions.
 from __future__ import annotations
 
 from collections import deque
+import copy
 import io
 import json
+import math
 import os
 import queue
 import sys
@@ -45,21 +47,144 @@ from tkinter import messagebox  # noqa: E402
 
 import curator as sc  # noqa: E402
 
+# ------------------------------------------------------------------ themes
+#: Six built-in palettes (the approved overhaul mockups). Each carries the
+#: solid panel colours Tk widgets need (Tk cannot do transparency) plus the
+#: glow colours the rendered window backdrop uses. Velvet Silk is the purple
+#: preset; Mono Contrast is the high-contrast accessibility preset.
+PRESETS = {
+    "nebula": {
+        "name": "Nebula Glass",
+        "bg": "#07060F", "panel": "#15122B", "panel2": "#221C3E",
+        "header_bg": "#0B0918", "log_bg": "#0C0A1B", "entry_bg": "#14112E",
+        "text": "#F6F3FF", "muted": "#BAB2DC",
+        "accent": "#22D3EE", "accent2": "#F472B6",
+        "ok": "#34D399", "err": "#FB7185", "warn": "#FBBF24", "dot": "#FF2D55",
+        "backdrop_accents": ["#8B5CF6", "#EC4899", "#22D3EE"],
+        "bg_style": "nebula",
+    },
+    "velvet": {
+        "name": "Velvet Silk",
+        "bg": "#0B0614", "panel": "#1B0F2E", "panel2": "#2A1A44",
+        "header_bg": "#0D0717", "log_bg": "#100818", "entry_bg": "#1D1036",
+        "text": "#F9F5FF", "muted": "#C3B2DE",
+        "accent": "#C084FC", "accent2": "#F0ABFC",
+        "ok": "#5EEAD4", "err": "#FB7185", "warn": "#FBBF24", "dot": "#FF2D55",
+        "backdrop_accents": ["#7C3AED", "#C026D3", "#F0ABFC"],
+        "bg_style": "silk",
+    },
+    "aurora": {
+        "name": "Aurora Drift",
+        "bg": "#041014", "panel": "#0B1E24", "panel2": "#13303A",
+        "header_bg": "#061217", "log_bg": "#061217", "entry_bg": "#0C222A",
+        "text": "#EFFDFB", "muted": "#9FC6C6",
+        "accent": "#2DD4BF", "accent2": "#A78BFA",
+        "ok": "#34D399", "err": "#FB7185", "warn": "#FBBF24", "dot": "#FF3B5C",
+        "backdrop_accents": ["#34D399", "#2DD4BF", "#A78BFA"],
+        "bg_style": "aurora",
+    },
+    "solar": {
+        "name": "Solar Bloom",
+        "bg": "#150B08", "panel": "#25150F", "panel2": "#3A251B",
+        "header_bg": "#120906", "log_bg": "#150C08", "entry_bg": "#2B1810",
+        "text": "#FFF7ED", "muted": "#D8B7A6",
+        "accent": "#FDBA74", "accent2": "#FB7185",
+        "ok": "#86EFAC", "err": "#FCA5A5", "warn": "#FDE047", "dot": "#FF3B30",
+        "backdrop_accents": ["#FB7185", "#FB923C", "#FACC15"],
+        "bg_style": "bloom",
+    },
+    "ocean": {
+        "name": "Ocean Tide",
+        "bg": "#04101F", "panel": "#0C2138", "panel2": "#163453",
+        "header_bg": "#061322", "log_bg": "#061322", "entry_bg": "#0E2642",
+        "text": "#F0F9FF", "muted": "#A2BAD8",
+        "accent": "#38BDF8", "accent2": "#5EEAD4",
+        "ok": "#34D399", "err": "#FB7185", "warn": "#FCD34D", "dot": "#FF2D55",
+        "backdrop_accents": ["#38BDF8", "#3B82F6", "#2DD4BF"],
+        "bg_style": "waves",
+    },
+    "mono": {
+        "name": "Mono Contrast",
+        "bg": "#000000", "panel": "#0C0C0C", "panel2": "#1B1B1B",
+        "header_bg": "#000000", "log_bg": "#070707", "entry_bg": "#0C0C0C",
+        "text": "#FFFFFF", "muted": "#D0D0D0",
+        "accent": "#FFD60A", "accent2": "#FFFFFF",
+        "ok": "#5EF2C0", "err": "#FF8A9A", "warn": "#FFD60A", "dot": "#FF453A",
+        "backdrop_accents": ["#FFFFFF", "#FFD60A", "#FFFFFF"],
+        "bg_style": "mono",
+    },
+}
+PRESET_ORDER = ("nebula", "velvet", "aurora", "solar", "ocean", "mono")
+PALETTE_KEYS = ("bg", "panel", "panel2", "header_bg", "log_bg", "entry_bg", "text",
+                "muted", "accent", "accent2", "ok", "err", "warn", "dot",
+                "backdrop_accents")
+BG_STYLES = ("silk", "aurora", "bloom", "waves", "nebula", "gradient")
+POSITIONS = ("center", "top-left", "top-right", "bottom-left", "bottom-right", "last")
+CLOCK_SIZES = ("small", "medium", "large")
+MOTION_MODES = ("off", "subtle", "full")
+TEXT_SCALES = (100, 115, 130, 150)
+LOG_ROW_CHOICES = (5, 10, 99)
+#: Appearance editor tabs (label shown on the tab button) and the keys each
+#: tab owns - Reset tab restores exactly these from DEFAULTS.
+EDITOR_TABS = (("theme", "Theme"), ("background", "Background"), ("player", "Player"),
+               ("general", "General"), ("access", "Access"))
+EDITOR_TAB_KEYS = {
+    "theme": ("preset",) + PALETTE_KEYS,
+    "background": ("bg_style", "palette_source", "custom_hue", "glass_opacity",
+                   "backdrop_dim", "backdrop_blur", "grain", "brightness", "saturation",
+                   "contrast", "vignette", "pattern_size", "pattern_direction",
+                   "particles", "motion", "custom_bg"),
+    "player": ("window", "position", "last_x", "last_y", "always_on_top", "vinyl",
+               "art_size"),
+    "general": ("show_clock", "show_date", "clock_size", "motion_fps"),
+    "access": ("text_scale", "reduced_motion", "larger_buttons", "strong_focus",
+               "cb_safe", "extended_tooltips", "log_rows"),
+}
+CB_SAFE_COLOURS = {"ok": "#56B4E9", "err": "#E69F00", "warn": "#F0E442"}
+
+#: Every appearance key with its default. Preset palettes seed the first 16.
 DEFAULTS = {
-    "bg": "#14121a",
-    "panel": "#1d1a26",
-    "panel2": "#252132",
-    "text": "#e8e6f0",
-    "muted": "#8b879a",
-    "accent": "#5ad1ff",
-    "accent2": "#b06cff",
-    "ok": "#4ade80",
-    "err": "#fb7185",
-    "warn": "#fbbf24",
-    "dot": "#ff2d3f",
-    "art_size": 44,
-    "window": "500x284",
+    "preset": "nebula",
+    **{k: (list(v) if isinstance(v, list) else v) for k, v in PRESETS["nebula"].items()
+       if k != "name"},
+    # --- background
+    "palette_source": "album",      # album | preset | custom
+    "custom_hue": 265,              # 0-360, used when palette_source == custom
+    "glass_opacity": 78,            # %
+    "backdrop_dim": 35,             # %
+    "backdrop_blur": 18,            # px
+    "grain": 6,                     # %
+    "brightness": 100,              # %
+    "saturation": 100,              # %
+    "contrast": 100,                # %
+    "vignette": 25,                 # %
+    "pattern_size": 100,            # %
+    "pattern_direction": "normal",  # normal | reverse
+    "particles": 35,                # 0-100
+    "motion": "subtle",             # off | subtle | full
+    "motion_fps": 15,               # 10 / 15 / 30
+    "custom_bg": "",                # path to a background picture
+    # --- player
+    "art_size": 76,
+    "window": "600x360",
+    "position": "center",
+    "last_x": -1,
+    "last_y": -1,
+    "always_on_top": False,
+    "vinyl": False,
     "font_size": 10,
+    # --- clock callout
+    "show_clock": True,
+    "show_date": True,
+    "clock_size": "small",
+    # --- accessibility
+    "text_scale": 100,
+    "reduced_motion": False,
+    "larger_buttons": False,
+    "strong_focus": True,
+    "cb_safe": False,
+    "extended_tooltips": True,
+    "log_rows": 5,
 }
 
 APPEARANCE = Path(__file__).resolve().parent / "appearance.json"
@@ -75,31 +200,180 @@ OK = DEFAULTS["ok"]
 ERR = DEFAULTS["err"]
 WARN = DEFAULTS["warn"]
 DOT = DEFAULTS["dot"]
+HEADER_BG = DEFAULTS["header_bg"]
+LOG_BG = DEFAULTS["log_bg"]
+ENTRY_BG = DEFAULTS["entry_bg"]
 ART_SIZE = DEFAULTS["art_size"]
 WINDOW = DEFAULTS["window"]
 FONT_SIZE = DEFAULTS["font_size"]
+TEXT_SCALE = 100.0
+LARGER_BUTTONS = False
+STRONG_FOCUS = True
+EXTENDED_TOOLTIPS = True
+LOG_ROWS = 5
+
+
+def _clamp(value, low, high, default):
+    """Clamp a hand-edited JSON value; anything unusable falls back to `default`."""
+    try:
+        if isinstance(default, bool):
+            return bool(value)
+        if isinstance(default, int):
+            return max(int(low), min(int(high), int(float(value))))
+        return max(float(low), min(float(high), float(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _clean_colour(value, fallback):
+    """'#rrggbb' or the fallback (a bad colour in JSON must never crash Tk)."""
+    text = str(value or "").strip()
+    if len(text) == 7 and text.startswith("#"):
+        try:
+            int(text[1:], 16)
+            return text.lower()
+        except ValueError:
+            pass
+    return fallback
 
 
 def load_appearance() -> dict:
-    """Read appearance.json and push it into the module-level theme globals."""
+    """Read appearance.json, merge it over the defaults and set the theme globals.
+
+    A file written before the Theme overhaul (no "preset" key) is ignored in
+    favour of the new Nebula Glass defaults, so the upgrade shows the approved
+    look instead of half-old colours. Every value is validated: hand-edited JSON
+    can never crash the window.
+    """
     global BG, PANEL, PANEL2, FG, MUTED, ACCENT, ACCENT2, OK, ERR, WARN, DOT
+    global HEADER_BG, LOG_BG, ENTRY_BG
     global ART_SIZE, WINDOW, FONT_SIZE
-    data = dict(DEFAULTS)
+    global TEXT_SCALE, LARGER_BUTTONS, STRONG_FOCUS, EXTENDED_TOOLTIPS, LOG_ROWS
+    data = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
+    stored: dict = {}
     try:
-        stored = json.loads(APPEARANCE.read_text(encoding="utf-8-sig"))
-        if isinstance(stored, dict):
-            data.update({k: v for k, v in stored.items() if k in DEFAULTS})
+        raw = json.loads(APPEARANCE.read_text(encoding="utf-8-sig"))
+        if isinstance(raw, dict) and "preset" in raw:
+            stored = raw
     except (OSError, json.JSONDecodeError):
-        pass
-    BG, PANEL, PANEL2 = data["bg"], data["panel"], data["panel2"]
+        stored = {}
+    for key in DEFAULTS:
+        if key in stored:
+            data[key] = stored[key]
+    preset_key = str(stored.get("preset") or "nebula")
+    if preset_key not in PRESETS:
+        preset_key = "nebula"
+    preset = PRESETS[preset_key]
+    data["preset"] = preset_key
+    # fill any palette key that a hand-edited file omitted, from its preset
+    for key in PALETTE_KEYS:
+        if key not in stored or (key != "backdrop_accents" and not isinstance(data.get(key), str)):
+            data[key] = list(preset[key]) if isinstance(preset[key], list) else preset[key]
+        elif key != "backdrop_accents":
+            data[key] = _clean_colour(data[key], preset[key])
+    if not isinstance(data.get("backdrop_accents"), list) or len(data["backdrop_accents"]) < 3:
+        data["backdrop_accents"] = list(preset["backdrop_accents"])
+
+    # --- validated enums and numbers (never trust a hand-edited file)
+    if data.get("bg_style") not in BG_STYLES + ("mono",):
+        data["bg_style"] = preset.get("bg_style", "nebula")
+    if data.get("palette_source") not in ("album", "preset", "custom"):
+        data["palette_source"] = "album"
+    if data.get("pattern_direction") not in ("normal", "reverse"):
+        data["pattern_direction"] = "normal"
+    if data.get("motion") not in MOTION_MODES:
+        data["motion"] = "subtle"
+    if data.get("position") not in POSITIONS:
+        data["position"] = "center"
+    if data.get("clock_size") not in CLOCK_SIZES:
+        data["clock_size"] = "small"
+    data["custom_hue"] = _clamp(data.get("custom_hue"), 0, 360, 265)
+    data["glass_opacity"] = _clamp(data.get("glass_opacity"), 20, 100, 78)
+    data["backdrop_dim"] = _clamp(data.get("backdrop_dim"), 0, 85, 35)
+    data["backdrop_blur"] = _clamp(data.get("backdrop_blur"), 0, 40, 18)
+    data["grain"] = _clamp(data.get("grain"), 0, 30, 6)
+    data["brightness"] = _clamp(data.get("brightness"), 40, 160, 100)
+    data["saturation"] = _clamp(data.get("saturation"), 0, 200, 100)
+    data["contrast"] = _clamp(data.get("contrast"), 40, 160, 100)
+    data["vignette"] = _clamp(data.get("vignette"), 0, 100, 25)
+    data["pattern_size"] = _clamp(data.get("pattern_size"), 40, 200, 100)
+    data["particles"] = _clamp(data.get("particles"), 0, 100, 35)
+    data["motion_fps"] = _clamp(data.get("motion_fps"), 5, 30, 15)
+    data["art_size"] = _clamp(data.get("art_size"), 32, 160, 76)
+    data["font_size"] = _clamp(data.get("font_size"), 8, 18, 10)
+    data["last_x"] = _clamp(data.get("last_x"), -100000, 100000, -1)
+    data["last_y"] = _clamp(data.get("last_y"), -100000, 100000, -1)
+    try:
+        scale = int(round(float(data.get("text_scale", 100))))
+    except (TypeError, ValueError):
+        scale = 100
+    data["text_scale"] = min(TEXT_SCALES, key=lambda option: abs(option - scale))
+    try:
+        rows = int(data.get("log_rows", 5))
+    except (TypeError, ValueError):
+        rows = 5
+    data["log_rows"] = rows if rows in LOG_ROW_CHOICES else 5
+    for key in ("always_on_top", "vinyl", "show_clock", "show_date", "reduced_motion",
+                "larger_buttons", "strong_focus", "cb_safe", "extended_tooltips"):
+        data[key] = bool(data.get(key))
+    data["window"], _clamped = fit_geometry(str(data.get("window") or DEFAULTS["window"]))
+
+    # --- derived colours: glass opacity lightens the solid panels toward the backdrop
+    BG = data["bg"]
+    # blend(fg, bg, t): t=0 gives bg. 14% accent mixed into the window background.
+    tint = blend(data["accent"], data["bg"], 0.14)
+    fade = max(0.0, min(0.60, (100.0 - float(data["glass_opacity"])) / 100.0 * 0.55))
+    PANEL = blend(tint, data["panel"], fade)      # fade 1 -> panel, 0 -> tint
+    HEADER_BG = data["header_bg"]
+    LOG_BG = blend(tint, data["log_bg"], fade)
+    ENTRY_BG = blend(tint, data["entry_bg"], fade)
+    PANEL2 = data["panel2"]
     FG, MUTED = data["text"], data["muted"]
     ACCENT, ACCENT2 = data["accent"], data["accent2"]
     OK, ERR, WARN = data["ok"], data["err"], data["warn"]
+    if data["cb_safe"]:
+        OK, ERR, WARN = CB_SAFE_COLOURS["ok"], CB_SAFE_COLOURS["err"], CB_SAFE_COLOURS["warn"]
     DOT = data["dot"]
     ART_SIZE = int(data["art_size"])
     WINDOW = str(data["window"])
     FONT_SIZE = int(data["font_size"])
+    TEXT_SCALE = float(data["text_scale"])
+    LARGER_BUTTONS = bool(data["larger_buttons"])
+    STRONG_FOCUS = bool(data["strong_focus"])
+    EXTENDED_TOOLTIPS = bool(data["extended_tooltips"])
+    LOG_ROWS = int(data["log_rows"])
     return data
+
+
+def preset_backdrop(theme: dict, key: str) -> None:
+    """Copy one built-in preset's palette + default style into `theme` (in place)."""
+    preset = PRESETS.get(str(key))
+    if not preset:
+        return
+    theme["preset"] = str(key)
+    for name in PALETTE_KEYS:
+        theme[name] = list(preset[name]) if isinstance(preset[name], list) else preset[name]
+    theme["bg_style"] = preset["bg_style"]
+
+
+def fs(size: float, *style) -> tuple:
+    """A Tk font tuple whose size follows the Text scale accessibility setting."""
+    return ("Segoe UI", max(7, int(round(size * TEXT_SCALE / 100.0))), *style)
+
+
+def format_clock(now=None) -> "tuple[str, str]":
+    """Local 12-hour time with no leading zero + M/D/YY date from the Windows clock.
+
+    Examples: 6:10 PM and 12/29/26. `now` defaults to datetime.now(), i.e. the
+    current local time (the same time zone Windows is set to).
+    """
+    if now is None:
+        import datetime  # noqa: PLC0415 - only needed when the clock ticks
+        now = datetime.datetime.now()
+    hour = now.hour % 12 or 12
+    suffix = "AM" if now.hour < 12 else "PM"
+    return f"{hour}:{now.minute:02d} {suffix}", f"{now.month}/{now.day}/{now.year % 100:02d}"
+
 
 
 def best_art(images: list, target: int) -> "str | None":
@@ -306,20 +580,23 @@ def flat_button(master, text: str, *, command=None, fg: "str | None" = None,
     """A defined, pressable button: 1 px edge frame + theme-matched face.
 
     The frame is packed (side left) where the button goes and the Button inside
-    it is returned, so callers keep configuring it exactly as before.
+    it is returned, so callers keep configuring it exactly as before. Font size
+    follows the Text scale setting; Larger buttons adds padding and one point.
     """
+    big = LARGER_BUTTONS
     frame = tk.Frame(master, bg=button_edge(), bd=0, highlightthickness=0)
     frame.pack(side="left", padx=padx)
     button = tk.Button(frame, text=text, bg=button_face(), fg=fg or FG, width=width,
                        relief="flat", bd=0, highlightthickness=0,
-                       font=("Segoe UI", 8), command=command)
-    button.pack(padx=1, pady=1)
+                       font=fs(8 + (1 if big else 0)),
+                       padx=4 if big else 2, pady=3 if big else 0, command=command)
+    button.pack(padx=3 if big else 1, pady=3 if big else 1)
     button._edge_frame = frame            # noqa: SLF001 - pressable() recolours it
     return pressable(button)
 
 
 def chip_button(master, text: str, *, fg: str, command, hot_fg: "str | None" = None,
-                font=("Segoe UI", 10), padx: int = 6, pady: int = 1, width: int = 0,
+                font=None, padx: int = 6, pady: int = 1, width: int = 0,
                 side: str = "right", pack_padx=0) -> tk.Label:
     """Header control (minimise / close) drawn like the other buttons.
 
@@ -328,7 +605,7 @@ def chip_button(master, text: str, *, fg: str, command, hot_fg: "str | None" = N
     """
     frame = tk.Frame(master, bg=button_edge(), bd=0, highlightthickness=0)
     frame.pack(side=side, padx=pack_padx)
-    label = tk.Label(frame, text=text, bg=button_face(), fg=fg, font=font,
+    label = tk.Label(frame, text=text, bg=button_face(), fg=fg, font=font or fs(10),
                      cursor="hand2", padx=padx, pady=pady, width=width)
     label.pack(padx=1, pady=1)
 
@@ -395,6 +672,9 @@ class IconButton(tk.Canvas):
     WIDTH, HEIGHT = 26, 18
 
     def __init__(self, master, icon: str, command):
+        # Larger buttons (Accessibility) grows the transport a little too.
+        if LARGER_BUTTONS:
+            self.WIDTH, self.HEIGHT = 32, 22
         # The 1 px highlight ring is the button's outline: Tk does draw it on a
         # Canvas (it does not on Button), and it keeps the icon's bbox untouched.
         super().__init__(master, width=self.WIDTH, height=self.HEIGHT, bg=button_face(),
@@ -466,7 +746,8 @@ class IconButton(tk.Canvas):
             self.draw()
 
 
-def ring_photo(size: int, pct: float, colour: str, track: str, active: bool):
+def ring_photo(size: int, pct: float, colour: str, track: str, active: bool,
+               master=None):
     """Antialiased mic ring: drawn at 4x then downsampled.
 
     Tk canvas arcs are not antialiased - that is why the old ring looked
@@ -496,7 +777,7 @@ def ring_photo(size: int, pct: float, colour: str, track: str, active: bool):
         # ring present, recording not: the mute slash
         draw.line((pad * 1.7, big - pad * 1.7, big - pad * 1.7, pad * 1.7),
                   fill=track, width=line)
-    return ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
+    return ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS), master=master)
 
 
 def close_other_instances(wait: float = 2.0) -> bool:
@@ -573,6 +854,363 @@ def readable_on(colour: str) -> str:
     except (ValueError, IndexError, TypeError):
         return "#111111"
     return "#111111" if (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 else "#f2f2f2"
+
+
+# ------------------------------------------------------- backdrop rendering
+def _rgb(colour) -> "tuple[int, int, int]":
+    """Hex or RGB tuple -> (r, g, b); bad values become black."""
+    try:
+        if isinstance(colour, str):
+            h = colour.strip().lstrip("#")
+            return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+        return (int(colour[0]), int(colour[1]), int(colour[2]))
+    except (ValueError, IndexError, TypeError):
+        return (0, 0, 0)
+
+
+def _hex(rgb_values) -> str:
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(v))) for v in tuple(rgb_values)[:3])
+
+
+def _colour_distance(first: str, second: str) -> float:
+    a, b = _rgb(first), _rgb(second)
+    return float(sum((x - y) ** 2 for x, y in zip(a, b))) ** 0.5
+
+
+def hue_palette(hue: float) -> list:
+    """Three harmonious glow colours for a hue (0-360) - the Custom hue source."""
+    import colorsys
+    out = []
+    for offset, light in ((0, 0.58), (42, 0.64), (-48, 0.56)):
+        r, g, b = colorsys.hls_to_rgb(((float(hue) + offset) % 360) / 360.0, light, 0.72)
+        out.append(_hex((r * 255, g * 255, b * 255)))
+    return out
+
+
+def backdrop_palette(theme: dict, art_colors=None) -> list:
+    """The three glow colours for the current background: album / preset / hue."""
+    source = str(theme.get("palette_source") or "preset")
+    if source == "album" and art_colors:
+        picked = [c for c in art_colors if isinstance(c, str) and c.startswith("#")]
+        if picked:
+            while len(picked) < 3:
+                picked.append(picked[len(picked) % len(picked)])
+            return picked[:3]
+    if source == "custom":
+        return hue_palette(float(theme.get("custom_hue") or 265))
+    accents = theme.get("backdrop_accents") or []
+    picked = [c for c in accents if isinstance(c, str) and c.startswith("#")]
+    if not picked:
+        picked = [theme.get("accent") or "#8B5CF6", theme.get("accent2") or "#EC4899"]
+    while len(picked) < 3:
+        picked.append(picked[len(picked) % len(picked)])
+    return picked[:3]
+
+
+def extract_palette(image) -> list:
+    """Pick up to three usable glow colours from PIL album art; [] when it fails."""
+    try:
+        from PIL import Image  # noqa: PLC0415 - Pillow is optional at import time
+        small = image.convert("RGB").resize((48, 48))
+        method = getattr(getattr(Image, "Quantize", Image), "MEDIANCUT", 0)
+        quant = small.quantize(colors=6, method=method)
+        pal = quant.getpalette() or []
+        counts = sorted(quant.getcolors() or [], reverse=True)
+    except Exception:  # noqa: BLE001 - colour extraction is best-effort
+        return []
+    picked: list = []
+    for _count, index in counts:
+        r, g, b = pal[index * 3:index * 3 + 3]
+        top, low = max(r, g, b), min(r, g, b)
+        if top < 45 or (top - low) < 18:      # near-black or grey: not a glow colour
+            continue
+        colour = _hex((r, g, b))
+        if all(_colour_distance(colour, other) > 42 for other in picked):
+            picked.append(colour)
+        if len(picked) == 3:
+            break
+    lifted = []
+    for colour in picked:
+        r, g, b = _rgb(colour)
+        top = max(r, g, b)
+        if 0 < top < 130:                     # dark covers need lifting to read as glow
+            k = 130 / top
+            r, g, b = min(255, int(r * k)), min(255, int(g * k)), min(255, int(b * k))
+        lifted.append(_hex((r, g, b)))
+    return lifted
+
+
+def _vgrad(size, top, bottom):
+    from PIL import Image  # noqa: PLC0415
+    w, h = max(1, int(size[0])), max(1, int(size[1]))
+    top_rgb, bot_rgb = _rgb(top), _rgb(bottom)
+    strip = Image.new("RGB", (1, h))
+    for y in range(h):
+        t = y / max(1, h - 1)
+        strip.putpixel((0, y), tuple(int(round(top_rgb[i] + (bot_rgb[i] - top_rgb[i]) * t))
+                                     for i in range(3)))
+    return strip.resize((w, h))
+
+
+def _add_glow(img, colour, cx: float, cy: float, rad: float, strength: float):
+    from PIL import Image, ImageChops, ImageOps  # noqa: PLC0415
+    w, h = img.size
+    r = max(4, int(rad))
+    grad = Image.radial_gradient("L").resize((2 * r, 2 * r), Image.BILINEAR)
+    safe = max(0.0, min(1.0, float(strength)))
+    grad = ImageOps.invert(grad).point(lambda v: int((v / 255) ** 1.5 * 255 * safe))
+    mask = Image.new("L", (w, h), 0)
+    ox, oy = int(cx - r), int(cy - r)
+    x0, y0 = max(0, ox), max(0, oy)
+    x1, y1 = min(w, ox + 2 * r), min(h, oy + 2 * r)
+    if x1 <= x0 or y1 <= y0:
+        return img
+    mask.paste(grad.crop((x0 - ox, y0 - oy, x1 - ox, y1 - oy)), (x0, y0))
+    glow = Image.new("RGB", (w, h), (0, 0, 0))
+    glow.paste(Image.new("RGB", (w, h), _rgb(colour)), (0, 0), mask)
+    return ImageChops.screen(img, glow)
+
+
+def _add_ribbon(img, colour, y0f: float, amp_f: float, freq: float, phase: float,
+                thick_f: float, strength: float, blur_frac: float):
+    """One soft silk/aurora band (a sine strip, blurred, screened on)."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter  # noqa: PLC0415
+    w, h = img.size
+    mask = Image.new("L", (w, h), 0)
+    draw = ImageDraw.Draw(mask)
+    top_pts, bot_pts = [], []
+    for x in range(-60, w + 61, 10):
+        t = x / max(1, w)
+        wob = math.sin(t * freq + phase) + 0.32 * math.sin(t * freq * 2.1 + phase * 1.8)
+        y = y0f * h + amp_f * h * wob
+        top_pts.append((x, y - thick_f * h * (0.75 + 0.25 * math.sin(t * 3.0 + phase))))
+        bot_pts.append((x, y + thick_f * h * (0.75 + 0.25 * math.cos(t * 2.6 + phase))))
+    draw.polygon(top_pts + bot_pts[::-1], fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(max(1, h * blur_frac)))
+    mask = mask.point(lambda v: int(v * max(0.0, min(1.0, strength))))
+    glow = Image.new("RGB", (w, h), (0, 0, 0))
+    glow.paste(Image.new("RGB", (w, h), _rgb(colour)), (0, 0), mask)
+    return ImageChops.screen(img, glow)
+
+
+def _add_waves(img, colours):
+    """Layered sine-wave fills over the lower half (the Ocean Tide style)."""
+    from PIL import Image, ImageDraw, ImageFilter  # noqa: PLC0415
+    w, h = img.size
+    ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov)
+    for colour, ybase, amp, freq, phase, alpha in colours:
+        pts = [(x, ybase * h + amp * h * math.sin(x / max(1, w) * freq + phase))
+               for x in range(-20, w + 21, 8)]
+        pts += [(w, h), (0, h)]
+        draw.polygon(pts, fill=_rgba(colour, int(alpha)))
+    ov = ov.filter(ImageFilter.GaussianBlur(max(1, int(h * 0.004))))
+    return Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
+
+
+def _add_stars(img, n: int = 100, seed: int = 11, phase: float = 0.0):
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+    import random
+    w, h = img.size
+    rnd = random.Random(seed)
+    ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov)
+    for _ in range(max(0, int(n))):
+        x = rnd.uniform(0, w)
+        y = rnd.uniform(0, h * 0.8)
+        rr = rnd.choice([0.5, 0.6, 0.8, 1.0, 1.4]) * max(0.7, w / 900.0)
+        twinkle = 0.65 + 0.35 * math.sin(phase * 2 * math.pi + x * 0.05)
+        draw.ellipse((x - rr, y - rr, x + rr, y + rr),
+                     fill=(255, 255, 255, int(rnd.randint(45, 140) * twinkle)))
+    return Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
+
+
+def _rgba(colour, alpha: int = 255) -> tuple:
+    r, g, b = _rgb(colour)
+    return (r, g, b, max(0, min(255, int(alpha))))
+
+
+def paint_backdrop(theme: dict, size, art_colors=None, phase: float = 0.0):
+    """Build the window backdrop as a PIL RGB image.
+
+    Styles mirror the reference: nebula glows, silk folds, aurora ribbons, bloom
+    blobs, ocean waves and a plain gradient. `phase` (0..1) shifts the glows or
+    ribbons a little so a handful of pre-rendered frames can be cycled for
+    optional motion instead of redrawing every frame.
+    """
+    from PIL import Image, ImageChops, ImageEnhance, ImageFilter  # noqa: PLC0415
+    w, h = max(1, int(size[0])), max(1, int(size[1]))
+    solid = str(theme.get("preset")) == "mono" or str(theme.get("bg_style")) == "mono"
+    if solid:
+        return Image.new("RGB", (w, h), (0, 0, 0))
+    base_col = _rgb(theme.get("bg") or "#07060F")
+    accents = backdrop_palette(theme, art_colors)
+
+    # base layer: a custom picture (cover-fit), or a dark gradient from the palette
+    custom_path = str(theme.get("custom_bg") or "").strip()
+    custom = None
+    if custom_path:
+        try:
+            path = Path(custom_path).expanduser()
+            if path.is_file():
+                custom = Image.open(path).convert("RGB")
+        except Exception:  # noqa: BLE001 - a bad custom image falls back to the gradient
+            custom = None
+    if custom is not None:
+        scale = max(w / custom.width, h / custom.height)
+        nw, nh = max(1, int(custom.width * scale)), max(1, int(custom.height * scale))
+        custom = custom.resize((nw, nh), Image.BILINEAR)
+        left, top = (nw - w) // 2, (nh - h) // 2
+        img = custom.crop((left, top, left + w, top + h))
+    else:
+        dark_top = _hex(tuple(c * 0.55 for c in base_col))
+        dark_bottom = _hex(tuple(min(255, c * 0.9 + a * 0.035)
+                                 for c, a in zip(base_col, _rgb(accents[1]))))
+        img = _vgrad((w, h), dark_top, dark_bottom)
+
+    style = str(theme.get("bg_style") or "nebula")
+    pattern = max(0.4, float(theme.get("pattern_size") or 100) / 100.0)
+    reverse = -1.0 if str(theme.get("pattern_direction")) == "reverse" else 1.0
+    shift = phase * 2 * math.pi
+
+    if style == "nebula":
+        for i, (colour, fx, fy, fr, st) in enumerate((
+            (accents[0], 0.14, 0.16, 0.52, 0.62),
+            (accents[1], 0.88, 0.10, 0.50, 0.52),
+            (accents[2], 0.80, 0.90, 0.55, 0.48),
+            (accents[0], 0.45, 0.80, 0.40, 0.32),
+        )):
+            wob_x = 0.015 * math.sin(shift + i * 1.7)
+            wob_y = 0.015 * math.cos(shift + i * 1.3)
+            img = _add_glow(img, colour, (fx + wob_x) * w, (fy + wob_y) * h, fr * w, st)
+        img = _add_stars(img, n=int(30 + pattern * 70), seed=11, phase=phase)
+    elif style == "silk":
+        img = _add_ribbon(img, accents[0], 0.32, 0.10, 2.6 * pattern, 0.2 + shift, 0.17, 0.62, 0.055)
+        img = _add_ribbon(img, accents[1], 0.58, 0.13, 2.2 * pattern,
+                          1.7 + shift * reverse, 0.16, 0.55, 0.060)
+        img = _add_ribbon(img, accents[2], 0.84, 0.09, 3.0 * pattern, 3.1 - shift, 0.13, 0.42, 0.060)
+    elif style == "aurora":
+        img = _add_glow(img, accents[1], 0.30 * w, 0.20 * h, 0.50 * w, 0.28)
+        img = _add_ribbon(img, accents[0], 0.30, 0.075, 4.2 * pattern, 0.4 + shift, 0.045, 0.72, 0.024)
+        img = _add_ribbon(img, accents[1], 0.46, 0.100, 3.4 * pattern,
+                          2.0 + shift * reverse, 0.050, 0.62, 0.026)
+        img = _add_ribbon(img, accents[2], 0.64, 0.070, 4.8 * pattern, 4.0 - shift, 0.040, 0.58, 0.024)
+    elif style == "bloom":
+        for i, (colour, fx, fy, fr, st) in enumerate((
+            (accents[0], 0.18, 0.82, 0.55, 0.60),
+            (accents[1], 0.74, 0.24, 0.55, 0.60),
+            (accents[2], 0.52, 0.62, 0.42, 0.50),
+            (accents[0], 0.92, 0.88, 0.40, 0.42),
+            (accents[1], 0.06, 0.12, 0.35, 0.30),
+        )):
+            wob_x = 0.02 * math.sin(shift + i * 1.4)
+            wob_y = 0.02 * math.cos(shift + i * 1.1)
+            img = _add_glow(img, colour, (fx + wob_x) * w, (fy + wob_y) * h, fr * w,
+                            st * (0.9 + 0.1 * math.sin(shift + i)))
+    elif style == "waves":
+        img = _add_glow(img, accents[0], 0.22 * w, 0.12 * h, 0.50 * w, 0.34)
+        img = _add_waves(img, [
+            (accents[1], 0.66, 0.035, 5.2 * pattern, 0.3 + shift, 105),
+            (accents[0], 0.76, 0.045, 4.4 * pattern, 1.9 + shift * reverse, 95),
+            (accents[2], 0.86, 0.030, 6.0 * pattern, 3.5 + shift, 90),
+        ])
+    elif style == "gradient":
+        bottom = _hex(tuple(min(255, c * 0.75 + a * 0.25)
+                            for c, a in zip(base_col, _rgb(accents[0]))))
+        img = _vgrad((w, h), _hex(tuple(c * 0.55 for c in base_col)), bottom)
+        img = _add_glow(img, accents[2], (0.85 + 0.02 * math.sin(shift)) * w, 0.10 * h, 0.50 * w, 0.45)
+    else:  # unknown style: nebula-like fallback
+        img = _add_glow(img, accents[0], 0.2 * w, 0.2 * h, 0.5 * w, 0.5)
+
+    blur = max(0.0, min(40.0, float(theme.get("backdrop_blur") or 0))) * 0.45
+    if blur >= 0.5:
+        img = img.filter(ImageFilter.GaussianBlur(blur))
+    dim = max(0.0, min(85.0, float(theme.get("backdrop_dim") or 0)))
+    if dim > 0:
+        img = ImageEnhance.Brightness(img).enhance(max(0.2, 1.0 - dim / 100.0 * 0.65))
+    for key, enhancer in (("brightness", ImageEnhance.Brightness),
+                          ("saturation", ImageEnhance.Color),
+                          ("contrast", ImageEnhance.Contrast)):
+        value = max(0.0, float(theme.get(key) or 100) / 100.0)
+        if abs(value - 1.0) > 0.01:
+            img = enhancer(img).enhance(value)
+    vig = max(0.0, min(100.0, float(theme.get("vignette") or 0))) / 100.0
+    if vig > 0.01:
+        grad = Image.radial_gradient("L").resize((w, h), Image.BILINEAR)
+        alpha = grad.point(lambda v: int(max(0, v - 55) * (vig * 0.95)))
+        black = Image.new("RGBA", (w, h), (0, 0, 0, 255))
+        black.putalpha(alpha)
+        img = Image.alpha_composite(img.convert("RGBA"), black).convert("RGB")
+    grain = max(0.0, min(30.0, float(theme.get("grain") or 0))) / 100.0
+    if grain > 0.005:
+        noise = Image.effect_noise((w, h), 26).convert("RGB")
+        img = Image.blend(img, ImageChops.overlay(img, noise), min(0.6, grain * 2.4))
+    return img
+
+
+def draw_stage_panels(img, specs, theme: dict):
+    """Composite the rounded panels (player card, log, input) onto a backdrop image."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps  # noqa: PLC0415
+    w, h = img.size
+    solid = str(theme.get("preset")) == "mono" or str(theme.get("bg_style")) == "mono"
+    rgba = img.convert("RGBA")
+    for spec in specs:
+        x, y, pw, ph = (int(round(v)) for v in spec["rect"])
+        pw, ph = max(4, pw), max(4, ph)
+        radius = max(2, int(spec.get("radius", 16)))
+        fill = spec.get("fill") or "#15122B"
+        border = spec.get("border") or "#ffffff"
+        border_alpha = 235 if solid else int(spec.get("border_alpha", 58))
+        if not solid:
+            shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            ImageDraw.Draw(shadow).rounded_rectangle(
+                (x + 1, y + 3, x + pw - 1, y + ph + 3), radius=radius, fill=(0, 0, 0, 130))
+            rgba = Image.alpha_composite(rgba, shadow.filter(ImageFilter.GaussianBlur(6)))
+        ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(ov).rounded_rectangle(
+            (x, y, x + pw - 1, y + ph - 1), radius=radius, fill=_rgba(fill, 255))
+        rgba = Image.alpha_composite(rgba, ov)
+        if not solid and pw > 6 and ph > 6:
+            cw, ch = pw - 2, ph - 2
+            grad = ImageOps.invert(Image.linear_gradient("L").resize((cw, ch), Image.BILINEAR))
+            grad = grad.point(lambda v: int(v * 0.11))
+            sheen = Image.new("RGBA", (cw, ch), (255, 255, 255, 255))
+            sheen.putalpha(grad)
+            mask = Image.new("L", (cw, ch), 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, cw - 1, ch - 1), radius=max(1, radius - 1), fill=255)
+            sheen.putalpha(ImageChops.multiply(sheen.getchannel("A"), mask))
+            rgba.alpha_composite(sheen, (x + 1, y + 1))
+        rim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(rim).rounded_rectangle(
+            (x, y, x + pw - 1, y + ph - 1), radius=radius,
+            outline=_rgba(border, border_alpha), width=2 if solid else 1)
+        rgba = Image.alpha_composite(rgba, rim)
+    return rgba.convert("RGB")
+
+
+def vinyl_image(size: int, accent: str, panel: str):
+    """A crisp little vinyl record (4x supersampled): dark disc, grooves, accent label."""
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+    s = max(16, int(size))
+    big = s * 4
+    img = Image.new("RGBA", (big, big), _rgba(panel, 0))
+    draw = ImageDraw.Draw(img)
+    mid, outer = big // 2, big // 2 - 3
+    draw.ellipse((mid - outer, mid - outer, mid + outer, mid + outer), fill=(14, 14, 19, 255))
+    draw.ellipse((mid - outer, mid - outer, mid + outer, mid + outer),
+                 outline=(52, 52, 66, 255), width=max(2, big // 90))
+    for frac, alpha in ((0.92, 80), (0.84, 55), (0.76, 40), (0.68, 30)):
+        rr = int(outer * frac)
+        draw.ellipse((mid - rr, mid - rr, mid + rr, mid + rr), outline=(120, 120, 140, alpha),
+                     width=max(1, big // 160))
+    # soft highlight so the disc reads as glossy vinyl, not a flat circle
+    draw.arc((mid - outer + 4, mid - outer + 4, mid + outer - 4, mid + outer - 4),
+             start=205, end=255, fill=(220, 220, 235, 130), width=max(2, big // 55))
+    label = int(outer * 0.36)
+    draw.ellipse((mid - label, mid - label, mid + label, mid + label), fill=_rgba(accent, 235))
+    hole = max(2, big // 28)
+    draw.ellipse((mid - hole, mid - hole, mid + hole, mid + hole), fill=(10, 10, 14, 255))
+    return img.resize((s, s), Image.LANCZOS)
 
 
 HEADER_FONT = "Bahnschrift SemiLight"      # geometric, a touch heavier (option B)
@@ -877,11 +1515,14 @@ def panel_place(window: tk.Misc, width: int, height: int, side: str = "left",
         pass
 
 
-def place(window: tk.Misc, geometry: str, bias: float = 0.5):
-    """Resize the window to `WxH` and centre it on the primary screen.
+def place(window: tk.Misc, geometry: str, bias: float = 0.5, position: str = "center",
+          last=None):
+    """Resize the window to `WxH` and put it at `position` on the primary screen.
 
-    Returns the (x, y, width, height) it applied so the borderless path can
-    re-issue the same size through Win32.
+    position: center | top-left | top-right | bottom-left | bottom-right | last.
+    `last` is an optional (x, y) used by "last" (falls back to centre when
+    unset). Returns the (x, y, width, height) it applied so the borderless path
+    can re-issue the same size through Win32.
     """
     try:
         width, height = (int(part) for part in str(geometry).lower().split("x", 1))
@@ -892,11 +1533,25 @@ def place(window: tk.Misc, geometry: str, bias: float = 0.5):
     screen_h = window.winfo_screenheight() - 70      # keep the taskbar visible
     width = max(MIN_W, min(width, screen_w - 16))
     height = max(MIN_H, min(height, screen_h - 16))
-    x = max(0, (screen_w - width) // 2)
-    y = max(0, int((screen_h - height) * bias))
-    if BORDERLESS:
-        # the frame is gone, so drop the window to keep the content where it was
-        y = min(y + CHROME_DROP, max(0, screen_h - height))
+    pos = str(position or "center")
+    if pos == "last":
+        if last and int(last[0]) >= 0 and int(last[1]) >= 0:
+            x = max(0, min(int(last[0]), max(0, screen_w - width)))
+            y = max(0, min(int(last[1]), max(0, screen_h - height)))
+        else:
+            pos = "center"
+    if pos == "center":
+        x = max(0, (screen_w - width) // 2)
+        y = max(0, int((screen_h - height) * bias))
+        if BORDERLESS:
+            # the frame is gone, so drop the window to keep the content where it was
+            y = min(y + CHROME_DROP, max(0, screen_h - height))
+    elif pos in ("top-left", "top-right", "bottom-left", "bottom-right"):
+        margin = 24
+        x = margin if pos.endswith("left") else screen_w - width - margin
+        y = margin if pos.startswith("top") else screen_h - height - margin
+        x = max(0, min(x, max(0, screen_w - width)))
+        y = max(0, min(y, max(0, screen_h - height)))
     window.geometry(f"{width}x{height}+{x}+{y}")
     if BORDERLESS:
         # Tk re-issues a move/resize with the frame metrics it remembers, and this
@@ -1055,9 +1710,9 @@ class CuratorApp:
         self._collapsed_rect = None  # window rectangle the expanded log was grown from
         self.commands_win = None     # the Commands reference Toplevel, if open
         self.settings_win = None     # the Settings Toplevel, if open
+        self.shortcuts_win = None    # the Shortcuts reference Toplevel, if open
         self._editor_flash = False
         self._progress_pct = 0.0
-        self._time_font = tkfont.Font(family="Segoe UI", size=7)
         self._now_title = "nothing playing"
         self._now_artist = ""
         self._next_title = ""
@@ -1091,13 +1746,39 @@ class CuratorApp:
         self._queue_track = None
         self._next_art_url = None
         self.next_art_img = None
+        # --- theme overhaul state
+        self._editor_pending = None      # unsaved Appearance edits while the panel is open
+        self._editor_tab = "theme"       # active Appearance tab
+        self._editor_warning = ""
+        self._hc_restore = "nebula"      # preset to return to when High contrast is unticked
+        self._art_colors: list = []      # glow colours extracted from the album art
+        self._stage_cache: dict = {}     # rendered window images by key
+        self._stage_after = None
+        self._stage_size = (0, 0)
+        self._stage_key_now = None
+        self._bg_photo = None
+        self._bg_item = None
+        self._motion_photos: list = []
+        self._motion_index = 0
+        self._motion_after = None
+        self._motion_key = None
+        self._motion_pending_key = None
+        self._motion_fps = 15
+        self._vinyl_img = None
+        self._clock_after = None
+        self._clock_cache = None
 
         self.theme = load_appearance()
         root.title("Curator")
         root.configure(bg=BG)
         if not self.headless:
-            place(root, WINDOW)
+            place(root, WINDOW, position=self.theme.get("position", "center"),
+                  last=(self.theme.get("last_x", -1), self.theme.get("last_y", -1)))
             root.minsize(MIN_W, MIN_H)
+        try:
+            root.attributes("-topmost", bool(self.theme.get("always_on_top")))
+        except Exception:  # noqa: BLE001 - topmost is cosmetic
+            pass
         # pack() would otherwise grow the window back to its content's requested
         # size; the compact window is sized from appearance.json and stays there.
         root.pack_propagate(False)
@@ -1106,6 +1787,7 @@ class CuratorApp:
         self._status_text = ("", MUTED)     # no listening label any more
 
         self._build()
+        root.bind("<Configure>", self._on_root_configure, add="+")
         root.protocol("WM_DELETE_WINDOW", self.quit)
         sc.preload_local_stt(self.session.config)   # avoid a slow first command
         self.start_voice()
@@ -1125,47 +1807,85 @@ class CuratorApp:
 
     # ---------------------------------------------------------------- layout
     def _build(self) -> None:
-        head = tk.Frame(self.root, bg=BG)
-        head.pack(fill="x", padx=(14, 6), pady=(5, 3))     # tight right edge: ring sits in the corner
+        # --- backdrop layer: created FIRST so every packed widget sits above it
+        self.bg_canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0, bd=0)
+        self.bg_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        self._bg_photo = None
+        self._bg_item = None
+        self._motion_photos = []
+        self._motion_index = 0
+        self._motion_after = None
+        self._motion_key = None
+        self._motion_pending_key = None
+
+        # --- header: clock callout top-left, title centred, ring + window buttons right
+        tfont, dfont = self._clock_fonts()
+        try:                       # a large clock + text scale may need more than 40 px
+            head_h = max(40, tkfont.Font(font=tfont).metrics("linespace")
+                         + tkfont.Font(font=dfont).metrics("linespace") + 4)
+        except tk.TclError:
+            head_h = 40
+        head = tk.Frame(self.root, bg=HEADER_BG, height=head_h)
+        head.pack(fill="x")
+        head.pack_propagate(False)
+        self.head = head
+        self.clock_box = tk.Frame(head, bg=HEADER_BG)
+        self.clock_box.pack(side="left", padx=(14, 0))
+        self.clock_label = tk.Label(self.clock_box, text="", bg=HEADER_BG, fg=FG,
+                                    anchor="w", font=tfont)
+        self.clock_label.pack(anchor="w")
+        self.date_label = tk.Label(self.clock_box, text="", bg=HEADER_BG, fg=MUTED,
+                                   anchor="w", font=dfont)
+        self.date_label.pack(anchor="w")
+
         # Centred on the header rather than packed left: place() ignores the
         # widgets queued on the right, so the title sits on the window's midline.
-        title_label = tk.Label(head, text="Curator", bg=BG, fg=FG,
+        title_label = tk.Label(head, text="Curator", bg=HEADER_BG, fg=FG,
                                font=(pick_family(HEADER_FONT), HEADER_SIZE))
         title_label.place(relx=0.5, rely=0.5, anchor="center")
         self.title_label = title_label
         # Borderless means no OS buttons, so the header carries them: close, then
-        # minimise, then the mic ring, then the status word. Both use the same
-        # edge frame as the toolbar buttons, so every clickable control reads as
-        # one family.
+        # minimise, then the mic ring, then the status word.
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.quit,
                     width=2)
-        chip_button(head, "\u2013", fg=MUTED, hot_fg=FG, font=("Segoe UI", 10, "bold"),
-                    command=self.minimize, width=2)
+        chip_button(head, "\u2013", fg=MUTED, hot_fg=FG, command=self.minimize, width=2)
         # mic indicator: red ring that fills as sound arrives; it stands in for the
         # word "listening".
-        self.dot = tk.Canvas(head, width=RING, height=RING, bg=BG, highlightthickness=0)
-        self.dot.pack(side="right", padx=(6, 3))
-        self.status = tk.Label(head, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9))
-        self.status.pack(side="right", padx=(0, 5))
-        for widget in (head, title_label):
+        self.dot = tk.Canvas(head, width=RING, height=RING, bg=HEADER_BG, highlightthickness=0)
+        self.dot.pack(side="right", padx=(6, 8))
+        self.status = tk.Label(head, text="", bg=HEADER_BG, fg=MUTED, font=fs(9))
+        self.status.pack(side="right", padx=(0, 4))
+        for widget in (head, title_label, self.clock_label, self.date_label):
             widget.configure(cursor="fleur")
             widget.bind("<Button-1>", self._drag_start)
             widget.bind("<B1-Motion>", self._drag_move)
             widget.bind("<ButtonRelease-1>", self._drag_end)
 
         card = tk.Frame(self.root, bg=PANEL)
-        card.pack(fill="x", padx=14, pady=3)
+        card.pack(fill="x", padx=22, pady=(6, 4))
+        self.card = card
         body = tk.Frame(card, bg=PANEL)
-        body.pack(fill="x", padx=7, pady=(3, 0))
+        body.pack(fill="x", padx=10, pady=(8, 0))
         # Exact pixel box for the cover: a text-unit width/height would leave dead
         # bands around the image and clamp it. pack_propagate keeps it square. Its
         # size is set further down so it spans title-top to bar-bottom exactly.
-        holder = tk.Frame(body, bg=PANEL2, width=ART_SIZE, height=ART_SIZE)
-        holder.pack(side="left", padx=(0, 7))
+        holder = tk.Frame(body, bg=PANEL, width=ART_SIZE, height=ART_SIZE)
+        holder.pack(side="left", padx=(0, 10))
         holder.pack_propagate(False)
-        self.art = tk.Label(holder, bg=PANEL2, text="♪", fg=MUTED, bd=0,
-                            font=("Segoe UI", max(14, ART_SIZE // 4)))
+        self.art_holder = holder
+        self.art = tk.Label(holder, bg=PANEL, text="\u266a", fg=MUTED, bd=0,
+                            font=fs(max(14, ART_SIZE // 4)))
         self.art.pack(fill="both", expand=True)
+
+        # Vinyl deck (Player tab): a static record peeks out beside the cover.
+        self.vinyl_holder = None
+        self.vinyl_canvas = None
+        if self.theme.get("vinyl"):
+            self.vinyl_holder = tk.Frame(body, bg=PANEL, width=ART_SIZE, height=ART_SIZE)
+            self.vinyl_holder.pack(side="left", padx=(0, 10))
+            self.vinyl_holder.pack_propagate(False)
+            self.vinyl_canvas = tk.Canvas(self.vinyl_holder, bg=PANEL, highlightthickness=0, bd=0)
+            self.vinyl_canvas.pack(fill="both", expand=True)
 
         right = tk.Frame(body, bg=PANEL)
         right.pack(side="left", fill="both", expand=True)
@@ -1179,35 +1899,35 @@ class CuratorApp:
         # The caption carries the queue position: "Up Next... [1/2]" is the first
         # of two queued songs. Kept as an attribute so update_next can rewrite it.
         self.next_caption = tk.Label(nxt, text="Up Next...", bg=PANEL,
-                                     fg=blend(MUTED, PANEL, 0.7), font=("Segoe UI", 7))
+                                     fg=blend(MUTED, PANEL, 0.8), font=fs(7))
         self.next_caption.pack(anchor="e")
         line = tk.Frame(nxt, bg=PANEL)
         line.pack(anchor="e")
         # Name over artist, so the preview has room to say who it is - the text
         # block takes whatever the card can spare to the left of the cover.
         words = tk.Frame(line, bg=PANEL)
-        words.pack(side="left", fill="x", expand=True, padx=(0, 5))
-        self.next_title = tk.Label(words, text="", bg=PANEL, fg=blend(MUTED, PANEL, 0.85),
-                                   font=("Segoe UI", 8), anchor="e")
+        words.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.next_title = tk.Label(words, text="", bg=PANEL, fg=blend(MUTED, PANEL, 0.94),
+                                   font=fs(9), anchor="e")
         self.next_title.pack(fill="x")
-        self.next_artist = tk.Label(words, text="", bg=PANEL, fg=blend(MUTED, PANEL, 0.6),
-                                    font=("Segoe UI", 7), anchor="e")
+        self.next_artist = tk.Label(words, text="", bg=PANEL, fg=blend(MUTED, PANEL, 0.72),
+                                    font=fs(8), anchor="e")
         self.next_artist.pack(fill="x")
-        nxt_holder = tk.Frame(line, bg=PANEL2, width=NEXT_ART, height=NEXT_ART)
+        nxt_holder = tk.Frame(line, bg=PANEL, width=NEXT_ART, height=NEXT_ART)
         nxt_holder.pack(side="right")
         nxt_holder.pack_propagate(False)
         self.next_art_holder = nxt_holder
-        self.next_art = tk.Label(nxt_holder, bg=PANEL2, text="", bd=0)
+        self.next_art = tk.Label(nxt_holder, bg=PANEL, text="", bd=0)
         self.next_art.pack(fill="both", expand=True)
 
         info = tk.Frame(upper, bg=PANEL)
-        info.pack(side="left", fill="both", expand=True, pady=(3, 0))
+        info.pack(side="left", fill="both", expand=True, pady=(2, 0))
         row = tk.Frame(info, bg=PANEL)
         row.pack(fill="x")
         self.track = tk.Label(row, text="nothing playing", bg=PANEL, fg=FG,
-                              font=("Segoe UI", 11, "bold"), anchor="w")
+                              font=fs(13, "bold"), anchor="w")
         self.track.pack(side="left")
-        self.artist = tk.Label(info, text="", bg=PANEL, fg=MUTED, font=("Segoe UI", 9), anchor="w")
+        self.artist = tk.Label(info, text="", bg=PANEL, fg=MUTED, font=fs(9), anchor="w")
         self.artist.pack(fill="x")
         self.right = right
         # Real font objects: the titles are fitted in pixels, so their metrics
@@ -1219,61 +1939,77 @@ class CuratorApp:
         # White bar on a quiet track, with a black playhead carrying the current
         # time and the total length printed at the far right.
         self.progress = tk.Canvas(right, height=BAR_H, bg=PANEL, highlightthickness=0)
-        self.progress.pack(fill="x", pady=(2, 0))
+        self.progress.pack(fill="x", pady=(3, 0))
         self.progress.bind("<Configure>", lambda e: self._draw_progress())
+        self._time_font = tkfont.Font(family="Segoe UI",
+                                      size=max(7, int(round(7.5 * TEXT_SCALE / 100.0))))
 
         # The cover spans title-top to bar-bottom: measure the stacked rows and
         # square the art to them, so the three edges line up on any font size.
         self.root.update_idletasks()
-        self._art_px = max(24, upper.winfo_reqheight() + 2 + BAR_H)
+        self._art_px = max(24, upper.winfo_reqheight() + 3 + BAR_H)
         holder.configure(width=self._art_px, height=self._art_px)
+        self._draw_vinyl(self._art_px)
 
-        # The old footer row lived here instead: three compact buttons under the
-        # track keep every action reachable without a separate strip.
+        # Toolbar: Mic, Cmds, Theme, Setup, Debug, Log on the left; transport right.
         tools = tk.Frame(card, bg=PANEL)
-        tools.pack(fill="x", padx=7, pady=(3, 6))
+        tools.pack(fill="x", padx=10, pady=(3, 8))
+        self.tools = tools
         self.mic_btn = flat_button(tools, "Mic", command=self.toggle_mic, width=4,
                                    fg=ACCENT2 if self._voice_on else WARN)
-        flat_button(tools, "Cmds", command=self.open_commands, fg=ACCENT2, padx=3)
+        cmds_btn = flat_button(tools, "Cmds", command=self.open_commands, fg=ACCENT2, padx=4)
         self.theme_btn = flat_button(tools, "Theme", command=self.open_editor, fg=ACCENT)
-        flat_button(tools, "Setup", command=self.open_settings, fg=MUTED, padx=(3, 0))
+        setup_btn = flat_button(tools, "Setup", command=self.open_settings, fg=MUTED, padx=(4, 0))
         # Debug: the live debug log, right before Log. Click again to hide it and
         # stop recording; Settings > Debug on Startup opens it on every launch.
         self.debug_btn = flat_button(tools, "Debug", command=self.toggle_debug, fg=ACCENT2,
-                                     padx=(3, 0))
-        Tooltip(self.debug_btn, "Show the live debug log - what Curator is doing right "
-                                "now, line by line. Click again to hide it and stop recording")
+                                     padx=(4, 0))
         self._sync_debug_btn()
-        # Log: expands the merged list from FEED_LINES to up to FEED_EXPANDED rows.
-        # The window grows to fit; click again to fold it back.
+        # Log: expands the merged list to up to FEED_EXPANDED rows (99).
         self.log_btn = flat_button(tools, "Log", command=self.toggle_log, fg=ACCENT2,
-                                   width=4, padx=(3, 0))
-        Tooltip(self.log_btn, "Expand the log to up to 99 entries - click again to collapse")
+                                   width=4, padx=(4, 0))
         self._sync_log_btn()
-        # No separate Wake button: Mic *is* the listening switch (the user asked
-        # for one control, not two that do the same thing).
         # Transport at the far right of the same row: back, play/pause, next.
-        # The middle glyph follows the real player state, not a local guess.
         transport = tk.Frame(tools, bg=PANEL)
         transport.pack(side="right")
         self.prev_btn = IconButton(transport, "prev", lambda: self.playback("prev"))
-        self.prev_btn.pack(side="left", padx=(0, 3))
+        self.prev_btn.pack(side="left", padx=(0, 4))
         self.play_btn = IconButton(transport, "play", self.toggle_playing)
-        self.play_btn.pack(side="left", padx=(0, 3))
+        self.play_btn.pack(side="left", padx=(0, 4))
         self.next_btn = IconButton(transport, "next", lambda: self.playback("next"))
         self.next_btn.pack(side="left")
+        if EXTENDED_TOOLTIPS:
+            Tooltip(self.mic_btn, "Voice activation on/off - lit means hands-free listening "
+                                   "for 'system command'; amber is push-to-talk only")
+            Tooltip(cmds_btn, "Every command Curator understands (also: say or type 'commands')")
+            Tooltip(self.theme_btn, "Appearance: Theme, Background, Player, General and "
+                                    "Accessibility settings")
+            Tooltip(setup_btn, "Setup: microphone, hold key, speech model and startup options")
+            Tooltip(self.debug_btn, "Show the live debug log - what Curator is doing right "
+                                    "now, line by line. Click again to hide it and stop recording")
+            Tooltip(self.log_btn, "Expand the log to up to 99 entries - click again to collapse")
+            Tooltip(self.prev_btn, "Back - replays the earlier song when Spotify would "
+                                   "refuse to skip back")
+            Tooltip(self.play_btn, "Play / pause - acts on the opposite of the icon shown")
+            Tooltip(self.next_btn, "Next - skips queued songs first, otherwise continues "
+                                   "Spotify's own order")
+        self._sync_play_btn()
+        self._sync_transport()
+        self._sync_mic_btn()
 
         # Pack the fixed-height pieces BEFORE the expanding transcript: in Tk the
         # first packed widget gets its space first, so an expand=True text box
         # packed early starves everything after it.
-        entry_row = tk.Frame(self.root, bg=PANEL2)
-        entry_row.pack(side="bottom", fill="x", padx=14, pady=(0, 4))
-        prompt = tk.Label(entry_row, text="›", bg=PANEL2, fg=ACCENT, anchor="center",
-                          font=("Consolas", 12))
-        prompt.pack(side="left", fill="y", padx=(8, 5))    # centred on the input's height
-        self.entry = tk.Entry(entry_row, bg=PANEL2, fg=FG, insertbackground=ACCENT, relief="flat",
-                              font=("Consolas", FONT_SIZE))
-        self.entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 8))
+        entry_row = tk.Frame(self.root, bg=ENTRY_BG)
+        entry_row.pack(side="bottom", fill="x", padx=20, pady=(2, 10))
+        self.entry_row = entry_row
+        prompt = tk.Label(entry_row, text="\u203a", bg=ENTRY_BG, fg=ACCENT, anchor="center",
+                          font=("Consolas", max(11, int(round(12 * TEXT_SCALE / 100.0)))))
+        prompt.pack(side="left", fill="y", padx=(10, 6))    # centred on the input's height
+        self.entry = tk.Entry(entry_row, bg=ENTRY_BG, fg=FG, insertbackground=ACCENT,
+                              relief="flat", highlightthickness=0,
+                              font=("Consolas", max(8, int(round(FONT_SIZE * TEXT_SCALE / 100.0)))))
+        self.entry.pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 10))
         self.entry.bind("<Return>", self.submit_typed)
         self.entry.bind("<Up>", self.history_back)
         self.entry.bind("<Down>", self.history_forward)
@@ -1288,12 +2024,16 @@ class CuratorApp:
         self.entry.bind("<KeyPress>", self._entry_key)
 
         # One merged activity box: commands and their feedback share a single
-        # last-5 list, so the same thing is never listed twice in two places.
-        self.log = tk.Text(self.root, height=FEED_LINES, width=1, bg=PANEL, fg=FG, relief="flat",
-                           font=("Consolas", FONT_SIZE - 1), wrap="word", padx=8, pady=5,
-                           selectbackground=PANEL, selectforeground=FG,
+        # list inside the rounded log panel.
+        log_wrap = tk.Frame(self.root, bg=LOG_BG)
+        log_wrap.pack(fill="both", expand=True, padx=22, pady=(2, 4))
+        self.log_wrap = log_wrap
+        self.log = tk.Text(log_wrap, height=LOG_ROWS, width=1, bg=LOG_BG, fg=FG, relief="flat",
+                           font=("Consolas", max(7, int(round((FONT_SIZE - 1) * TEXT_SCALE / 100.0)))),
+                           wrap="word", padx=10, pady=7, bd=0, highlightthickness=0,
+                           selectbackground=PANEL2, selectforeground=FG,
                            exportselection=False, takefocus=0, cursor="arrow")
-        self.log.pack(fill="both", expand=True, padx=14, pady=(0, 5))
+        self.log.pack(fill="both", expand=True)
         self._log_font = tkfont.Font(font=self.log.cget("font"))   # row height for Log expand
         self.log.tag_configure("heard", foreground=MUTED)
         self.log.tag_configure("cmd", foreground=ACCENT)
@@ -1305,6 +2045,288 @@ class CuratorApp:
         self.log.bind("<MouseWheel>", self._log_wheel)   # scroll back through results
         self._render_feed()
         self._fit_soon()              # a theme rebuild can change the card width
+        # First paint of the backdrop + rounded panels, then the clock callout.
+        self.root.update_idletasks()
+        self._refresh_stage()
+        self._start_clock()
+        self._apply_log_rows()
+
+    # ------------------------------------------------------ backdrop & clock
+    def _draw_vinyl(self, px: int) -> None:
+        """Paint the optional static vinyl record beside the cover (Player tab)."""
+        if getattr(self, "vinyl_canvas", None) is None:
+            return
+        try:
+            from PIL import ImageTk
+            size = max(24, int(px))
+            self._vinyl_img = ImageTk.PhotoImage(vinyl_image(size, ACCENT, PANEL),
+                                                 master=self.root)
+            self.vinyl_holder.configure(width=size, height=size)
+            self.vinyl_canvas.configure(width=size, height=size)
+            self.vinyl_canvas.delete("all")
+            self.vinyl_canvas.create_image(size // 2, size // 2, image=self._vinyl_img)
+        except Exception:  # noqa: BLE001 - the disc is cosmetic
+            pass
+
+    def _panel_specs(self) -> list:
+        """Rects + fills of the rounded glass panels, measured from the real layout."""
+        specs = []
+        solid = str(self.theme.get("preset")) == "mono" or str(self.theme.get("bg_style")) == "mono"
+        border = "#FFFFFF" if solid else blend(ACCENT, "#ffffff", 0.35)
+        focus_alpha = 165 if STRONG_FOCUS else 70
+        for widget, margin, radius, fill, alpha in (
+                (getattr(self, "card", None), 8, 16, PANEL, 64),
+                (getattr(self, "log_wrap", None), 8, 14, LOG_BG, 46),
+                (getattr(self, "entry_row", None), 6, 10, ENTRY_BG, focus_alpha)):
+            if widget is None or not widget.winfo_exists():
+                continue
+            w, h = widget.winfo_width(), widget.winfo_height()
+            if w < 4 or h < 4:
+                continue
+            x, y = widget.winfo_x() - margin, widget.winfo_y() - margin
+            specs.append({"rect": (x, y, w + 2 * margin, h + 2 * margin), "radius": radius,
+                          "fill": fill, "border": border, "border_alpha": alpha})
+        return specs
+
+    _STAGE_KEYS = ("preset", "bg_style", "bg", "accent", "accent2", "palette_source",
+                   "custom_hue", "backdrop_accents", "glass_opacity", "backdrop_dim",
+                   "backdrop_blur", "grain", "brightness", "saturation", "contrast",
+                   "vignette", "pattern_size", "pattern_direction", "particles", "motion",
+                   "custom_bg")
+
+    def _stage_key(self, w: int, h: int, specs: list):
+        palette = tuple(self._art_colors) if str(self.theme.get("palette_source")) == "album" else ()
+        parts = [w, h, palette]
+        for key in self._STAGE_KEYS:
+            value = self.theme.get(key)
+            parts.append(tuple(value) if isinstance(value, list) else value)
+        for spec in specs:
+            parts.append((tuple(spec["rect"]), spec["fill"], spec["border"],
+                          spec.get("border_alpha"), spec.get("radius")))
+        return tuple(parts)
+
+    def _refresh_stage(self) -> None:
+        """Render the backdrop + rounded panels for the window's current size."""
+        self._stage_after = None
+        canvas = getattr(self, "bg_canvas", None)
+        if self.headless or canvas is None or not canvas.winfo_exists():
+            return
+        try:
+            from PIL import ImageTk
+            self.root.update_idletasks()
+            w, h = self.root.winfo_width(), self.root.winfo_height()
+            if w < 8 or h < 8:
+                return
+            specs = self._panel_specs()
+            key = self._stage_key(w, h, specs)
+            img = self._stage_cache.get(key)
+            if img is None:
+                colors = self._art_colors if str(self.theme.get("palette_source")) == "album" else None
+                img = paint_backdrop(self.theme, (w, h), colors, phase=0.0)
+                img = draw_stage_panels(img, specs, self.theme)
+                self._stage_cache[key] = img
+                while len(self._stage_cache) > 8:
+                    self._stage_cache.pop(next(iter(self._stage_cache)))
+            self._bg_photo = ImageTk.PhotoImage(img, master=self.root)
+            if self._bg_item is None or not canvas.find_withtag("bg"):
+                canvas.delete("all")
+                self._bg_item = canvas.create_image(0, 0, anchor="nw",
+                                                    image=self._bg_photo, tags=("bg",))
+            else:
+                canvas.itemconfigure(self._bg_item, image=self._bg_photo)
+            self._stage_size = (w, h)
+            self._stage_key_now = key
+            try:
+                fps = int(self.theme.get("motion_fps") or 15)
+            except (TypeError, ValueError):
+                fps = 15
+            self._motion_fps = max(5, min(30, fps))
+            if key != self._motion_key:
+                self._motion_photos = []
+                self._motion_key = None
+                self._motion_pending_key = None
+                self._stop_motion()
+            self._sync_motion()
+        except Exception as exc:  # noqa: BLE001 - the backdrop is cosmetic
+            self.debug(f"stage render failed: {type(exc).__name__}: {exc}")
+
+    def _schedule_stage(self, immediate: bool = False) -> None:
+        if self.headless or getattr(self, "bg_canvas", None) is None:
+            return
+        if immediate:
+            self._refresh_stage()
+            return
+        if self._stage_after:
+            try:
+                self.root.after_cancel(self._stage_after)
+            except Exception:  # noqa: BLE001
+                pass
+        self._stage_after = self.root.after(40, self._refresh_stage)
+
+    def _on_root_configure(self, event=None) -> None:
+        """Repaint the backdrop + panels whenever the window is resized."""
+        if event is not None and event.widget is not self.root:
+            return
+        if self.headless:
+            return
+        try:
+            size = (self.root.winfo_width(), self.root.winfo_height())
+        except Exception:  # noqa: BLE001
+            return
+        if size != self._stage_size and size[0] >= 8 and size[1] >= 8:
+            self._schedule_stage()
+
+    def _motion_on(self) -> bool:
+        """Drift runs only while playing, focused, motion is on and not reduced."""
+        if self.headless or not self._playing or self.theme.get("reduced_motion"):
+            return False
+        if str(self.theme.get("motion") or "off") == "off":
+            return False
+        if str(self.theme.get("preset")) == "mono":
+            return False
+        try:
+            return bool(self.root.winfo_exists() and self.root.winfo_viewable()
+                        and foreground_is(self.root))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _sync_motion(self) -> None:
+        if not self._motion_on():
+            self._stop_motion()
+            if self._motion_photos and self._bg_item is not None and self._bg_photo is not None:
+                try:
+                    self.bg_canvas.itemconfigure(self._bg_item, image=self._bg_photo)
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        if not self._motion_photos:
+            key = getattr(self, "_stage_key_now", None)
+            if key is None or self._motion_pending_key == key:
+                return
+            self._motion_pending_key = key
+            w, h = self._stage_size
+            specs = self._panel_specs()
+            theme = dict(self.theme)
+            colors = list(self._art_colors) if str(theme.get("palette_source")) == "album" else None
+            threading.Thread(target=self._build_motion_frames,
+                             args=(key, w, h, specs, theme, colors, 5), daemon=True).start()
+            return
+        self._start_motion()
+
+    def _set_palette(self, colors) -> None:
+        """Album-art glow colours arrived from load_art (worker thread -> pump)."""
+        picked = [str(c).lower() for c in (colors or [])
+                  if isinstance(c, str) and len(c) == 7 and c.startswith("#")][:3]
+        if picked == self._art_colors:
+            return
+        self._art_colors = picked
+        if (picked and str(self.theme.get("palette_source") or "album") == "album"
+                and str(self.theme.get("bg_style")) != "mono"):
+            self._schedule_stage()
+
+    def _handle_motion_frames(self, payload) -> None:
+        """Pre-rendered drift frames arrived: keep them only if the stage matches."""
+        try:
+            key, frames = payload
+            if key != getattr(self, "_stage_key_now", None) or self._bg_photo is None:
+                return
+            if self._motion_key == key:
+                return
+            from PIL import ImageTk
+            extras = [ImageTk.PhotoImage(img, master=self.root) for img in frames]
+        except Exception as exc:  # noqa: BLE001 - motion is cosmetic
+            self._motion_pending_key = None
+            self.debug(f"motion frames apply failed: {type(exc).__name__}: {exc}")
+            return
+        self._motion_photos = [self._bg_photo] + extras
+        self._motion_key = key
+        self._motion_pending_key = None
+        self._motion_index = 0
+        self._sync_motion()
+
+    def _build_motion_frames(self, key, w, h, specs, theme, colors, frames) -> None:
+        """Worker thread: pre-render a few phase-shifted frames (no Tk touched)."""
+        try:
+            out = []
+            for i in range(1, frames + 1):
+                img = paint_backdrop(theme, (w, h), colors, phase=i / (frames + 1))
+                out.append(draw_stage_panels(img, specs, theme))
+            self.events.put(("motion_frames", (key, out)))
+        except Exception as exc:  # noqa: BLE001
+            self.debug(f"motion frames failed: {type(exc).__name__}: {exc}")
+
+    def _start_motion(self) -> None:
+        if self._motion_after is None and self._motion_on() and self._motion_photos:
+            delay = int(1000 / max(5, self._motion_fps))
+            self._motion_after = self.root.after(delay, self._tick_motion)
+
+    def _stop_motion(self) -> None:
+        if getattr(self, "_motion_after", None):
+            try:
+                self.root.after_cancel(self._motion_after)
+            except Exception:  # noqa: BLE001
+                pass
+        self._motion_after = None
+        self._motion_index = 0
+
+    def _tick_motion(self) -> None:
+        self._motion_after = None
+        if not self._motion_on() or not self._motion_photos:
+            self._sync_motion()
+            return
+        self._motion_index = (self._motion_index + 1) % len(self._motion_photos)
+        try:
+            self.bg_canvas.itemconfigure(self._bg_item, image=self._motion_photos[self._motion_index])
+        except Exception:  # noqa: BLE001
+            return
+        delay = int(1000 / max(5, self._motion_fps))
+        self._motion_after = self.root.after(delay, self._tick_motion)
+
+    def _clock_fonts(self):
+        size = str(getattr(self, "theme", {}).get("clock_size") or "small")
+        big, small = {"small": (9, 7), "medium": (11, 8), "large": (14, 10)}.get(size, (9, 7))
+        return fs(big, "bold"), fs(small)
+
+    def _update_clock(self, force: bool = False) -> None:
+        """Show the local time (6:10 PM) and date (12/29/26) in the top-left callout."""
+        if getattr(self, "clock_label", None) is None:
+            return
+        if force:
+            tfont, dfont = self._clock_fonts()
+            self.clock_label.configure(font=tfont)
+            self.date_label.configure(font=dfont)
+            self._clock_cache = None      # new labels (after a rebuild) start empty
+        clock_text, date_text = format_clock()
+        theme = getattr(self, "theme", {})
+        cache = (clock_text if theme.get("show_clock", True) else "",
+                 date_text if theme.get("show_date", True) else "")
+        if cache == self._clock_cache:
+            return
+        self._clock_cache = cache
+        self.clock_label.configure(text=cache[0])
+        self.date_label.configure(text=cache[1])
+
+    def _tick_clock(self) -> None:
+        self._clock_after = None
+        try:
+            if not self.root.winfo_exists():
+                return
+            self._update_clock()
+        except Exception:  # noqa: BLE001 - the clock must never break the app
+            return
+        self._clock_after = self.root.after(1000, self._tick_clock)
+
+    def _start_clock(self) -> None:
+        if self.headless:
+            return
+        if getattr(self, "_clock_after", None):
+            try:
+                self.root.after_cancel(self._clock_after)
+            except Exception:  # noqa: BLE001
+                pass
+        self._clock_after = None
+        self._update_clock(force=True)
+        self._tick_clock()
 
     # ------------------------------------------------------------- drawing
     def _draw_progress(self) -> None:
@@ -1330,13 +2352,13 @@ class CuratorApp:
         if not self._total_ms:
             return
         bar.create_text(width - 1, mid, text=label, anchor="e",
-                        fill=WHITE, font=("Segoe UI", 7))
+                        fill=WHITE, font=self._time_font)
         now = mmss(self._elapsed_ms())
         half = self._time_font.measure(now) / 2
         text_x = max(half + 1, min(done, width - half - 1))
         bar.create_line(done, 11, done, mid + 2, fill="#000000", width=2)
         bar.create_text(text_x, 0, text=now, anchor="n", fill=WHITE,
-                        font=("Segoe UI", 7))
+                        font=self._time_font)
 
     def _elapsed_ms(self) -> float:
         """Position in the track right now, extrapolated from the last poll."""
@@ -1362,7 +2384,8 @@ class CuratorApp:
         self._dot_key = key
         try:
             track = blend(MUTED, BG, 0.55)     # visible, but quiet next to a red arc
-            self._dot_img = ring_photo(RING, pct, DOT, track, self.listening)
+            self._dot_img = ring_photo(RING, pct, DOT, track, self.listening,
+                                       master=self.root)
         except Exception:  # noqa: BLE001 - no PIL: plain canvas fallback
             self.dot.delete("all")
             self.dot.create_oval(2, 2, RING - 2, RING - 2, width=2,
@@ -1440,6 +2463,34 @@ class CuratorApp:
         self._render_feed()
         self._grow_log()
 
+    def _log_extra(self, rows: int) -> int:
+        """Pixels the window needs for `rows` log rows beyond the 5-row baseline."""
+        font = getattr(self, "_log_font", None)
+        if font is None:
+            return 0
+        try:
+            return max(0, int(rows) - FEED_LINES) * font.metrics("linespace")
+        except tk.TclError:
+            return 0
+
+    def _apply_log_rows(self) -> None:
+        """Grow the compact window when the Log rows setting asks for more rows.
+
+        place() resets the window to the theme's WINDOW size, so this runs right
+        after it (in _build and _go_borderless). With the default 5 rows it does
+        nothing at all.
+        """
+        if self.headless:
+            return
+        extra = self._log_extra(LOG_ROWS)
+        if extra <= 0:
+            return
+        try:
+            x, y, width, height = window_rect(self.root)
+            set_window_rect(self.root, x, y, width, height + extra)
+        except Exception:  # noqa: BLE001 - cosmetic
+            pass
+
     def _grow_log(self) -> None:
         """Resize the window to show the expanded log, clamped to the monitor.
 
@@ -1452,7 +2503,7 @@ class CuratorApp:
         x, y, width, height = window_rect(self.root)
         self._collapsed_rect = (x, y, width, height)   # the compact size to fold back to
         left, top, right, bottom = work_area(self.root)
-        extra = (FEED_EXPANDED - FEED_LINES) * self._log_font.metrics("linespace")
+        extra = self._log_extra(FEED_EXPANDED)
         target = min(height + extra, max(height, bottom - top - 16))
         # grow downwards from the header; slide up only when the bottom would
         # pass the work area, so the input box never hides behind the taskbar
@@ -1474,6 +2525,7 @@ class CuratorApp:
             x, y, _w, _h = window_rect(self.root)
             try:
                 base_w, base_h = (int(part) for part in WINDOW.lower().split("x", 1))
+                base_h += self._log_extra(LOG_ROWS)
             except ValueError:
                 base_w, base_h = self.root.winfo_width(), self.root.winfo_height()
         base_w, base_h = max(base_w, MIN_W), max(base_h, MIN_H)
@@ -2318,8 +3370,11 @@ class CuratorApp:
             return
         try:
             strip_frame(self.root)
-            place(self.root, WINDOW)      # the frame's pixels went to the client area
+            # the frame's pixels went to the client area: re-issue the exact rect
+            place(self.root, WINDOW, position=self.theme.get("position", "center"),
+                  last=(self.theme.get("last_x", -1), self.theme.get("last_y", -1)))
             log_focus("window is borderless")
+            self._apply_log_rows()        # place() reset to WINDOW (5-row baseline)
             if self._log_expanded:
                 self._grow_log()          # place() dropped back to the compact size
         except Exception as exc:  # noqa: BLE001
@@ -2366,12 +3421,27 @@ class CuratorApp:
         change, restart) recomputes an absolute spot anyway.
         """
         self._drag_offset = None
+        if self.headless:
+            return
+        try:
+            x, y, _w, _h = window_rect(self.root)
+        except Exception:  # noqa: BLE001 - remembering the spot is best-effort
+            return
+        if (int(self.theme.get("last_x", -1)), int(self.theme.get("last_y", -1))) != (x, y):
+            self.theme["last_x"], self.theme["last_y"] = int(x), int(y)
+            if self._editor_pending is not None:
+                self._editor_pending["last_x"], self._editor_pending["last_y"] = int(x), int(y)
+            try:
+                save_appearance(self.theme)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _focus_entry(self, event=None) -> None:
         """Keep the input box focused whenever the window itself takes focus."""
         if event is None or event.widget is self.root:
             log_focus(f"window focused -> caret to input (event={getattr(event, 'widget', None)!r})")
             self.entry.focus_set()
+            self._sync_motion()
 
     def _entry_key(self, event=None) -> None:
         """Log keystrokes that arrive while another window is foreground."""
@@ -2470,6 +3540,7 @@ class CuratorApp:
         log_focus("window lost focus")
         if self._holding:
             self._hold_end()
+        self._sync_motion()
 
     def toggle_mic(self) -> None:
         """The Mic button: voice activation off/on - listening for "system command"."""
@@ -2831,23 +3902,36 @@ class CuratorApp:
                          daemon=True).start()
 
     # ----------------------------------------------------------- appearance
-    def open_editor(self) -> None:
-        """Visual-only editor: colours, art size, window size, log font."""
+    def open_editor(self, tab: "str | None" = None) -> None:
+        """Appearance editor: Theme, Background, Player, General and Access tabs."""
+        if tab in EDITOR_TAB_KEYS:
+            self._editor_tab = tab
         if self.editor is not None and self.editor.winfo_exists():
+            if self._editor_pending is not None:
+                self._editor_body(self.editor)
+                self._place_editor(self.editor)
             self.editor.lift()
             return
         win = tk.Toplevel(self.root)
         win.title("Appearance")
         win.configure(bg=BG)
         self.editor = win
+        if self._editor_tab not in EDITOR_TAB_KEYS:
+            self._editor_tab = "theme"
+        self._editor_pending = copy.deepcopy(self.theme)
+        self._editor_warning = ""
         self._editor_body(win)
         self._place_editor(win)           # panel_place strips the frame
         win.protocol("WM_DELETE_WINDOW", self.close_editor)
+        win.bind("<Escape>", lambda _e: self.close_editor())
 
     def close_editor(self) -> None:
+        """Close the editor; anything not Applied is discarded."""
         if self.editor is not None and self.editor.winfo_exists():
             self.editor.destroy()
         self.editor = None
+        self._editor_pending = None
+        self._editor_warning = ""
 
     def _place_editor(self, win: tk.Toplevel) -> None:
         """Hug the curator's right edge with the editor, sized to its content."""
@@ -2856,9 +3940,25 @@ class CuratorApp:
         panel_place(win, win.winfo_reqwidth(), win.winfo_reqheight(), "right",
                     anchor=self.root)
 
+    def _editor_switch(self, key: str, win: tk.Toplevel) -> None:
+        """Tab click: unsaved edits stay in self._editor_pending while redrawing."""
+        if key not in EDITOR_TAB_KEYS:
+            return
+        self._editor_tab = key
+        self._editor_body(win)
+        self._place_editor(win)
+
     def _editor_body(self, win: tk.Toplevel) -> None:
-        """(Re)draw the editor inside an existing Toplevel - used after Apply."""
-        from tkinter import colorchooser
+        """(Re)draw the active Appearance tab from the unsaved pending copy.
+
+        Five tabs: Theme (presets + colour swatches), Background (style, glow
+        colours, glass/effects sliders, custom picture), Player (window size,
+        position, topmost, vinyl deck), General (clock/date callout, frame rate,
+        version) and Access (text scale, high contrast, motion, buttons, log
+        rows). Every edit goes into self._editor_pending so switching tabs never
+        loses work; Apply saves and redraws the whole app, Close discards.
+        """
+        from tkinter import colorchooser, filedialog
 
         for child in win.winfo_children():
             child.destroy()
@@ -2867,109 +3967,499 @@ class CuratorApp:
         self._editor_flash = False
         warning = getattr(self, "_editor_warning", "")
         self._editor_warning = ""
-        pending = dict(self.theme)
-        fields: dict = {}
-        swatches: dict = {}
+        pending = self._editor_pending
+        if pending is None:
+            pending = copy.deepcopy(self.theme)
+            self._editor_pending = pending
+        active = self._editor_tab if self._editor_tab in EDITOR_TAB_KEYS else "theme"
+        self._editor_tab = active
+        tab_label = dict(EDITOR_TABS).get(active, "Theme")
+        hint = "unsaved changes stay while you switch tabs \u00b7 Apply saves \u00b7 Close discards"
 
-        def pick(key: str) -> None:
-            current = pending.get(key)
-            current = current if isinstance(current, str) else DEFAULTS[key]
-            chosen = colorchooser.askcolor(color=current, parent=win)[1]
-            if chosen:
-                pending[key] = chosen
-                swatches[key].configure(bg=chosen, fg=readable_on(chosen), text=chosen,
-                                        activebackground=chosen,
-                                        activeforeground=readable_on(chosen))
+        def rerender() -> None:
+            self._editor_body(win)
+            self._place_editor(win)
 
-        # Borderless header: the OS caption is gone, so it carries the close
-        # button and doubles as the drag handle.
-        head = tk.Frame(win, bg=BG)
-        head.pack(fill="x", padx=8, pady=(7, 3))
-        bullet = tk.Label(head, text="\u25cf", bg=BG, fg=ACCENT2, font=("Segoe UI", 10))
-        bullet.pack(side="left")
-        caption = tk.Label(head, text=" Appearance", bg=BG, fg=FG,
-                           font=("Segoe UI", 11, "bold"))
+        def tip(widget, text: str) -> None:
+            if EXTENDED_TOOLTIPS and text:
+                Tooltip(widget, text)
+
+        def hint_label(text: str) -> None:
+            tk.Label(body, text=text, bg=BG, fg=blend(MUTED, BG, 0.72), anchor="w",
+                     justify="left", wraplength=430, font=fs(7)).pack(
+                fill="x", padx=14, pady=(1, 2))
+
+        # ---- borderless header: drag handle + close chip
+        head = tk.Frame(win, bg=HEADER_BG)
+        head.pack(fill="x")
+        bullet = tk.Label(head, text="\u25cf", bg=HEADER_BG, fg=ACCENT2, font=fs(10))
+        bullet.pack(side="left", padx=(12, 2), pady=6)
+        caption = tk.Label(head, text=" Appearance", bg=HEADER_BG, fg=FG, font=fs(11, "bold"))
         caption.pack(side="left")
-        chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.close_editor)
+        chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.close_editor,
+                    pack_padx=10)
         attach_drag(win, head, caption, bullet)
 
-        # Palette as a compact 4-column grid instead of one row per colour.
-        palette = tk.Frame(win, bg=BG)
-        palette.pack(padx=8, pady=(0, 3))
-        keys = ("bg", "panel", "panel2", "text", "muted",
-                "accent", "accent2", "ok", "err", "warn", "dot")
-        for index, key in enumerate(keys):
-            value = str(pending.get(key, DEFAULTS[key]))
-            cell = tk.Frame(palette, bg=button_edge(), bd=0, highlightthickness=0)
-            cell.grid(row=index // 4, column=index % 4, padx=2, pady=2, sticky="ew")
-            button = tk.Button(cell, text=key, bg=value, fg=readable_on(value), width=8,
-                               relief="flat", bd=0, highlightthickness=0,
-                               activebackground=value, activeforeground=readable_on(value),
-                               font=("Segoe UI", 8), cursor="hand2",
-                               command=lambda k=key: pick(k))
-            button.pack(fill="x", padx=1, pady=1)
-            button.bind("<Enter>", lambda _e, c=cell: c.configure(bg=button_edge(True)),
-                        add="+")
-            button.bind("<Leave>", lambda _e, c=cell: c.configure(bg=button_edge()),
-                        add="+")
-            swatches[key] = button
+        # ---- tab bar
+        tabs = tk.Frame(win, bg=HEADER_BG)
+        tabs.pack(fill="x", padx=12, pady=(0, 5))
+        for key, label in EDITOR_TABS:
+            selected = key == active
+            face = ACCENT if selected else button_face()
+            btn = tk.Button(tabs, text=label, bg=face,
+                            fg=readable_on(face) if selected else MUTED,
+                            activebackground=face, activeforeground=FG, relief="flat",
+                            bd=0, highlightthickness=0, font=fs(8), padx=8, pady=3,
+                            cursor="hand2",
+                            command=lambda k=key: self._editor_switch(k, win))
+            btn.pack(side="left", padx=(0, 4))
+            tip(btn, f"{label} settings" + (" (shown now)" if selected else ""))
 
-        nums = tk.Frame(win, bg=BG)
-        nums.pack(padx=8, pady=(0, 3))
-        for label, key, low, high in (("art", "art_size", 32, 160),
-                                      ("font", "font_size", 8, 18)):
-            tk.Label(nums, text=label, bg=BG, fg=MUTED,
-                     font=("Segoe UI", 8)).pack(side="left", padx=(0, 3))
-            var = tk.StringVar(value=str(pending.get(key, DEFAULTS[key])))
-            fields[key] = var
-            tk.Spinbox(nums, from_=low, to=high, textvariable=var, width=4,
-                       font=("Segoe UI", 8)).pack(side="left", padx=(0, 8))
-        tk.Label(nums, text="window", bg=BG, fg=MUTED,
-                 font=("Segoe UI", 8)).pack(side="left", padx=(0, 3))
-        wvar = tk.StringVar(value=str(pending.get("window", DEFAULTS["window"])))
-        fields["window"] = wvar
-        tk.Entry(nums, textvariable=wvar, width=9,
-                 font=("Segoe UI", 8)).pack(side="left")
+        body = tk.Frame(win, bg=BG)
+        body.pack(fill="both", expand=True)
 
-        def apply() -> None:
-            for key in ("art_size", "font_size"):
+        def heading(text: str, first: bool = False) -> None:
+            tk.Label(body, text=text, bg=BG, fg=ACCENT, anchor="w",
+                     font=fs(8, "bold")).pack(fill="x", padx=14, pady=(5 if first else 8, 2))
+
+        def chips(label: str, options: list, key: "str | None", tip_text: str,
+                  on_choose=None) -> None:
+            """Labelled chip row: clicking chooses a value (or calls on_choose)."""
+            line = tk.Frame(body, bg=BG)
+            line.pack(fill="x", padx=14, pady=2)
+            name = tk.Label(line, text=label, bg=BG, fg=MUTED, width=15, anchor="w",
+                            font=fs(8))
+            name.pack(side="left")
+            tip(name, tip_text)
+            row = tk.Frame(line, bg=BG)
+            row.pack(side="left")
+
+            def choose(value) -> None:
+                if on_choose is not None:
+                    on_choose(value)
+                else:
+                    pending[key] = value
+                rerender()
+
+            for value, text in options:
+                chosen = key is not None and pending.get(key) == value
+                face = ACCENT if chosen else button_face()
+                btn = tk.Button(row, text=text, bg=face,
+                                fg=readable_on(face) if chosen else FG,
+                                activebackground=face, activeforeground=FG, relief="flat",
+                                bd=0, highlightthickness=0, font=fs(8), padx=6, pady=2,
+                                cursor="hand2", command=lambda v=value: choose(v))
+                btn.pack(side="left", padx=(0, 3))
+                tip(btn, tip_text)
+
+        def sliders(entries: list) -> None:
+            """Two-column grid of sliders: (key, label, low, high, tooltip, suffix)."""
+            grid = tk.Frame(body, bg=BG)
+            grid.pack(fill="x", padx=6, pady=2)
+            grid.columnconfigure(0, weight=1, uniform="slider")
+            grid.columnconfigure(1, weight=1, uniform="slider")
+            for index, (key, label, low, high, tip_text, suffix) in enumerate(entries):
+                cell = tk.Frame(grid, bg=BG)
+                cell.grid(row=index // 2, column=index % 2, sticky="ew",
+                          padx=(8, 4), pady=1)
                 try:
-                    pending[key] = int(fields[key].get())
-                except ValueError:
-                    pass
-            typed = fields["window"].get().strip()
-            if typed:
-                window, clamped = fit_geometry(typed)
-                pending["window"] = window
-                self._editor_warning = (f"'{typed}' isn't usable - using {window} "
-                                        f"(minimum {MIN_W}x{MIN_H})") if clamped else ""
+                    value = int(float(pending.get(key, DEFAULTS[key])))
+                except (TypeError, ValueError):
+                    value = int(DEFAULTS[key])
+                name = tk.Label(cell, text=label, bg=BG, fg=MUTED, width=14, anchor="w",
+                                font=fs(8))
+                name.pack(side="left")
+                tip(name, tip_text)
+                shown = tk.Label(cell, text=f"{value}{suffix}", bg=BG, fg=FG, width=4,
+                                 anchor="e", font=fs(8))
+                shown.pack(side="right")
+                var = tk.IntVar(value=value)
+
+                def changed(_raw=None, k=key, lo=low, hi=high, v=var, lab=shown, suf=suffix):
+                    try:
+                        number = max(int(lo), min(int(hi), int(v.get())))
+                    except (tk.TclError, ValueError):
+                        return
+                    pending[k] = number
+                    if lab.winfo_exists():
+                        lab.configure(text=f"{number}{suf}")
+
+                scale = tk.Scale(cell, from_=low, to=high, orient="horizontal",
+                                 variable=var, showvalue=0, length=74, bg=BG, fg=FG,
+                                 troughcolor=PANEL2, highlightthickness=0, bd=0,
+                                 sliderrelief="flat", sliderlength=12, width=7,
+                                 activebackground=ACCENT, command=changed)
+                scale.pack(side="left", fill="x", expand=True, padx=2)
+                tip(scale, tip_text)
+
+        def toggle(key: str, label: str, tip_text: str, text: str = "on",
+                   command=None) -> tk.BooleanVar:
+            line = tk.Frame(body, bg=BG)
+            line.pack(fill="x", padx=14, pady=1)
+            name = tk.Label(line, text=label, bg=BG, fg=MUTED, width=15, anchor="w",
+                            font=fs(8))
+            name.pack(side="left")
+            tip(name, tip_text)
+            var = tk.BooleanVar(value=bool(pending.get(key)))
+
+            def changed() -> None:
+                pending[key] = bool(var.get())
+                if command is not None:
+                    command()
+
+            box = tk.Checkbutton(line, text=text, variable=var, bg=BG, fg=FG,
+                                 selectcolor=PANEL2, activebackground=BG,
+                                 activeforeground=FG, highlightthickness=0, bd=0,
+                                 font=fs(8), command=changed)
+            box.pack(side="left")
+            tip(box, tip_text)
+            return var
+
+        def dropdown(key: str, label: str, options: list, tip_text: str,
+                     on_change=None) -> tk.StringVar:
+            line = tk.Frame(body, bg=BG)
+            line.pack(fill="x", padx=14, pady=2)
+            name = tk.Label(line, text=label, bg=BG, fg=MUTED, width=15, anchor="w",
+                            font=fs(8))
+            name.pack(side="left")
+            tip(name, tip_text)
+            display = {lab: val for val, lab in options}
+            current = pending.get(key)
+            current_label = next((lab for val, lab in options if val == current),
+                                 options[0][1])
+            var = tk.StringVar(value=current_label)
+
+            def changed(*_args) -> None:
+                value = display.get(var.get(), current)
+                if pending.get(key) != value:
+                    pending[key] = value
+                    if on_change is not None:
+                        on_change()
+
+            var.trace_add("write", changed)
+            menu = tk.OptionMenu(line, var, *[lab for _val, lab in options])
+            menu.configure(bg=PANEL2, fg=FG, activebackground=PANEL2, activeforeground=FG,
+                           highlightthickness=0, bd=0, width=20, anchor="w", font=fs(8))
+            menu["menu"].configure(bg=PANEL2, fg=FG, activebackground=ACCENT,
+                                   activeforeground=BG, font=fs(8))
+            menu.pack(side="left")
+            tip(menu, tip_text)
+            return var
+
+        # ------------------------------------------------------------ Theme
+        if active == "theme":
+            heading("PRESETS", first=True)
+            grid = tk.Frame(body, bg=BG)
+            grid.pack(fill="x", padx=14, pady=2)
+            for index, key in enumerate(PRESET_ORDER):
+                chosen = str(pending.get("preset")) == key
+                face = ACCENT if chosen else button_face()
+                btn = tk.Button(grid, text=PRESETS[key]["name"], bg=face,
+                                fg=readable_on(face) if chosen else FG,
+                                activebackground=face, activeforeground=FG, relief="flat",
+                                bd=0, highlightthickness=0, font=fs(8), padx=6, pady=3,
+                                cursor="hand2",
+                                command=lambda k=key: (preset_backdrop(pending, k), rerender()))
+                btn.grid(row=index // 3, column=index % 3, sticky="ew", padx=2, pady=2)
+                tip(btn, f"{PRESETS[key]['name']}: loads this preset's palette and "
+                         "background style. Fine colour edits below are replaced.")
+            for col in range(3):
+                grid.columnconfigure(col, weight=1, uniform="preset")
+
+            heading("COLOURS (fine-tune)")
+            palette = tk.Frame(body, bg=BG)
+            palette.pack(fill="x", padx=14, pady=2)
+            swatch_keys = [k for k in PALETTE_KEYS if k != "backdrop_accents"]
+            swatches: dict = {}
+
+            def pick_colour(key: str) -> None:
+                current = str(pending.get(key) or DEFAULTS.get(key) or "#000000")
+                chosen = colorchooser.askcolor(color=current, parent=win)[1]
+                if not chosen:
+                    return
+                chosen = chosen.lower()
+                pending[key] = chosen
+                swatch = swatches.get(key)
+                if swatch is not None and swatch.winfo_exists():
+                    swatch.configure(bg=chosen, fg=readable_on(chosen),
+                                     text=f"{key} {chosen}", activebackground=chosen,
+                                     activeforeground=readable_on(chosen))
+
+            for index, key in enumerate(swatch_keys):
+                value = str(pending.get(key, DEFAULTS[key]))
+                cell = tk.Frame(palette, bg=button_edge())
+                cell.grid(row=index // 4, column=index % 4, padx=2, pady=2, sticky="ew")
+                button = tk.Button(cell, text=f"{key} {value}", bg=value,
+                                   fg=readable_on(value), width=13, relief="flat", bd=0,
+                                   highlightthickness=0, activebackground=value,
+                                   activeforeground=readable_on(value), font=fs(7),
+                                   cursor="hand2", command=lambda k=key: pick_colour(k))
+                button.pack(fill="x", padx=1, pady=1)
+                tip(button, f"{key}: {value}. Click to pick a new colour - fine-tunes "
+                            "the preset without changing its name.")
+                swatches[key] = button
+            for col in range(4):
+                palette.columnconfigure(col, weight=1, uniform="swatch")
+            hint_label("Colour changes preview after Apply. The three background glow "
+                       "colours live under Background \u203a preset glows.")
+
+        # ------------------------------------------------------- Background
+        elif active == "background":
+            heading("BACKGROUND STYLE", first=True)
+            chips("style", [("silk", "Silk"), ("aurora", "Aurora"), ("bloom", "Bloom"),
+                            ("waves", "Waves"), ("nebula", "Nebula"),
+                            ("gradient", "Gradient")], "bg_style",
+                  "The backdrop art style drawn behind the glass panels.")
+            chips("glow colours", [("album", "Album art"), ("preset", "Preset"),
+                                   ("custom", "Custom hue")], "palette_source",
+                  "Where the three glow colours come from: pulled from the current "
+                  "album cover, the preset's own accents, or a hue you pick.")
+            sliders([("custom_hue", "Custom hue", 0, 360,
+                      "Hue used when glow colours = Custom hue (0 red, 120 green, "
+                      "240 blue, 265 violet).", "\u00b0")])
+            chips("preset glows", [(k, PRESETS[k]["name"]) for k in PRESET_ORDER], None,
+                  "Load a preset's glow colours (and background style).",
+                  on_choose=lambda k: preset_backdrop(pending, k))
+            hint_label("Mono Contrast always keeps a flat black background.")
+            heading("GLASS & EFFECTS")
+            sliders([
+                ("glass_opacity", "Glass opacity", 20, 100,
+                 "How solid the panels look: 100 = solid, lower lets more of the "
+                 "backdrop tint show through.", "%"),
+                ("backdrop_dim", "Backdrop dim", 0, 85,
+                 "Darkens the backdrop behind the panels so text stays readable.", "%"),
+                ("backdrop_blur", "Blur", 0, 40, "Softens the backdrop art.", " px"),
+                ("grain", "Grain", 0, 30, "Subtle film grain over the backdrop.", "%"),
+                ("brightness", "Brightness", 40, 160, "Backdrop brightness.", "%"),
+                ("saturation", "Saturation", 0, 200,
+                 "Backdrop colour strength: 0 grey, 200 vivid.", "%"),
+                ("contrast", "Contrast", 40, 160, "Backdrop contrast.", "%"),
+                ("vignette", "Vignette", 0, 100,
+                 "Darkens the corners of the backdrop.", "%"),
+                ("pattern_size", "Pattern size", 40, 200,
+                 "Scale of the style's ribbons, waves or star field.", "%"),
+                ("particles", "Particles", 0, 100,
+                 "Amount/brightness of the stars in the Nebula style.", "%"),
+            ])
+            heading("MOTION")
+            dropdown("pattern_direction", "pattern direction",
+                     [("normal", "Normal"), ("reverse", "Reverse")],
+                     "Which way animated ribbons and waves drift in the motion frames.")
+            dropdown("motion", "motion", [(m, m.capitalize()) for m in MOTION_MODES],
+                     "Background drift while music plays and Curator is focused: Off, "
+                     "Subtle or Full (a few pre-rendered frames, low CPU).")
+            heading("CUSTOM BACKGROUND PICTURE")
+            line = tk.Frame(body, bg=BG)
+            line.pack(fill="x", padx=14, pady=2)
+            name = tk.Label(line, text="picture", bg=BG, fg=MUTED, width=15, anchor="w",
+                            font=fs(8))
+            name.pack(side="left")
+            tip(name, "Optional picture shown instead of the gradient behind the glass. "
+                      "Cover-fitted, then dimmed/blurred by the sliders above.")
+            bg_var = tk.StringVar(value=str(pending.get("custom_bg") or ""))
+
+            def set_bg(*_args) -> None:
+                pending["custom_bg"] = bg_var.get().strip()
+
+            bg_var.trace_add("write", set_bg)
+
+            def browse() -> None:
+                chosen = filedialog.askopenfilename(
+                    parent=win, title="Pick a background picture",
+                    filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp"),
+                               ("All files", "*.*")])
+                if chosen:
+                    bg_var.set(chosen)
+
+            tk.Entry(line, textvariable=bg_var, width=26, bg=PANEL2, fg=FG, bd=0,
+                     insertbackground=FG, font=fs(8)).pack(side="left", padx=(0, 4))
+            browse_btn = flat_button(line, "Browse", command=browse, width=6, padx=2)
+            tip(browse_btn, "Pick an image file for the backdrop.")
+            clear_btn = flat_button(line, "Clear", command=lambda: bg_var.set(""),
+                                    width=5, padx=2)
+            tip(clear_btn, "Remove the custom picture and go back to the gradient.")
+
+        # ---------------------------------------------------------- Player
+        elif active == "player":
+            heading("WINDOW", first=True)
+            line = tk.Frame(body, bg=BG)
+            line.pack(fill="x", padx=14, pady=2)
+            name = tk.Label(line, text="window size", bg=BG, fg=MUTED, width=15, anchor="w",
+                            font=fs(8))
+            name.pack(side="left")
+            tip(name, "Window size as WIDTHxHEIGHT pixels, e.g. 600x360. Minimum "
+                      "420x200; the window is clamped to fit the monitor.")
+            win_var = tk.StringVar(value=str(pending.get("window") or DEFAULTS["window"]))
+
+            def set_window(*_args) -> None:
+                pending["window"] = win_var.get().strip()
+
+            win_var.trace_add("write", set_window)
+            tk.Entry(line, textvariable=win_var, width=10, bg=PANEL2, fg=FG, bd=0,
+                     insertbackground=FG, font=fs(8)).pack(side="left", padx=(0, 6))
+            std_btn = flat_button(line, "Standard", command=lambda: win_var.set("600x360"),
+                                  width=8, padx=2)
+            tip(std_btn, "Standard size: 600 x 360 (the default).")
+            cmp_btn = flat_button(line, "Compact", command=lambda: win_var.set("500x284"),
+                                  width=8, padx=2)
+            tip(cmp_btn, "Compact size: 500 x 284.")
+            heading("BEHAVIOUR")
+            dropdown("position", "position",
+                     [(p, ("Last spot" if p == "last" else p.replace("-", " ").title()))
+                      for p in POSITIONS],
+                     "Where the window opens on the primary monitor: centre, a corner, "
+                     "or the last spot you dragged it to. Used on Apply and at launch.")
+            toggle("always_on_top", "always on top",
+                   "Keep Curator above other windows.", "on")
+            toggle("vinyl", "vinyl deck",
+                   "Show a static vinyl record beside the album cover. Purely visual.",
+                   "on")
+            hint_label("Window size and position apply when you press Apply. "
+                       "'Last spot' remembers where the window was dragged.")
+
+        # --------------------------------------------------------- General
+        elif active == "general":
+            heading("CLOCK CALLOUT", first=True)
+            toggle("show_clock", "show clock",
+                   "Show the local time in the header's top-left corner, e.g. 6:10 PM.",
+                   "on")
+            toggle("show_date", "show date",
+                   "Show the date under the time, e.g. 12/29/26.", "on")
+            dropdown("clock_size", "clock size",
+                     [(s, s.capitalize()) for s in CLOCK_SIZES],
+                     "Text size of the clock and date callout: small, medium or large.")
+            hint_label("The clock follows the Windows clock and time zone - 12-hour with "
+                       "no leading zero (6:10 PM) and the date as M/D/YY (12/29/26). "
+                       "It ticks every second.")
+            heading("MOTION FRAME RATE")
+            dropdown("motion_fps", "frame rate",
+                     [(10, "10 fps"), (15, "15 fps"), (30, "30 fps")],
+                     "How many backdrop frames per second play while Motion is running "
+                     "(turn Motion on under Background).")
+            heading("ABOUT")
+            hint_label(f"Curator v{sc.app_version()}  \u00b7  Appearance is saved to "
+                       "curator/appearance.json")
+
+        # ---------------------------------------------------------- Access
+        elif active == "access":
+            heading("TEXT & CONTRAST", first=True)
+            chips("text scale", [(s, f"{s}%") for s in TEXT_SCALES], "text_scale",
+                  "Scales every font in the Curator window and panels: 100% is normal, "
+                  "150% is the largest. Takes effect on Apply.")
+            line = tk.Frame(body, bg=BG)
+            line.pack(fill="x", padx=14, pady=1)
+            name = tk.Label(line, text="high contrast", bg=BG, fg=MUTED, width=15,
+                            anchor="w", font=fs(8))
+            name.pack(side="left")
+            hc_tip = ("Switches to the Mono Contrast preset: flat black background, "
+                      "pure white text, bright borders. Unticking restores the preset "
+                      "you had before.")
+            tip(name, hc_tip)
+            hc_var = tk.BooleanVar(value=str(pending.get("preset")) == "mono")
+
+            def hc_changed() -> None:
+                if hc_var.get():
+                    if str(pending.get("preset")) != "mono":
+                        self._hc_restore = str(pending.get("preset") or "nebula")
+                    preset_backdrop(pending, "mono")
+                else:
+                    restore = self._hc_restore
+                    if restore not in PRESETS or restore == "mono":
+                        restore = "nebula"
+                    preset_backdrop(pending, restore)
+                rerender()
+
+            hc_box = tk.Checkbutton(line, text="on (Mono Contrast)", variable=hc_var, bg=BG,
+                                    fg=FG, selectcolor=PANEL2, activebackground=BG,
+                                    activeforeground=FG, highlightthickness=0, bd=0,
+                                    font=fs(8), command=hc_changed)
+            hc_box.pack(side="left")
+            tip(hc_box, hc_tip)
+            toggle("reduced_motion", "reduced motion",
+                   "Stop all background drift, even while music plays and the window "
+                   "is focused.", "on")
+            toggle("larger_buttons", "larger buttons",
+                   "Bigger toolbar, transport and header buttons with a larger label "
+                   "font.", "on")
+            toggle("strong_focus", "strong focus ring",
+                   "Brighter outline around the card, log and input box so the focused "
+                   "panel is easy to see.", "on")
+            toggle("cb_safe", "colour-blind safe",
+                   "Use colour-blind-safe colours for OK, error and warning feedback "
+                   "instead of green, red and amber.", "on")
+            toggle("extended_tooltips", "extended tooltips",
+                   "Hover explanations on the toolbar, transport buttons and every "
+                   "setting name in this editor.", "on")
+            heading("ACTIVITY LOG")
+            chips("log rows", [(n, f"{n} rows") for n in LOG_ROW_CHOICES], "log_rows",
+                  "How many rows the compact log shows (5, 10 or 99). The Log button "
+                  "always expands up to 99 entries.")
+            heading("SHORTCUTS")
+            line = tk.Frame(body, bg=BG)
+            line.pack(fill="x", padx=14, pady=2)
+            kbd_btn = flat_button(line, "Keyboard shortcuts\u2026",
+                                  command=self.open_shortcuts, width=20, padx=2)
+            tip(kbd_btn, "Open a quick reference of every key and shortcut.")
+
+        # ---------------------------------------------------------- footer
+        def apply() -> None:
+            typed = str(pending.get("window") or "").strip() or DEFAULTS["window"]
+            window, clamped = fit_geometry(typed)
+            pending["window"] = window
+            self._editor_warning = (f"'{typed}' isn't usable - using {window} "
+                                    f"(minimum {MIN_W}x{MIN_H})") if clamped else ""
             self._editor_flash = True
             self.apply_theme(pending)      # editor stays open and redraws
 
-        bar = tk.Frame(win, bg=BG)
-        bar.pack(pady=(1, 3))
-        for text, command in (("Apply", apply), ("Reset", self.reset_theme),
-                              ("Close", self.close_editor)):
-            flat_button(bar, text, command=command, width=7, padx=3)
+        def reset_tab() -> None:
+            for key in EDITOR_TAB_KEYS.get(active, ()):
+                pending[key] = copy.deepcopy(DEFAULTS[key])
+            if active == "access" and str(pending.get("preset")) == "mono":
+                restore = self._hc_restore
+                if restore not in PRESETS or restore == "mono":
+                    restore = "nebula"
+                preset_backdrop(pending, restore)
+            self._editor_warning = f"{tab_label} tab reset to defaults - press Apply to save"
+            rerender()
 
-        hint = "visual only - Apply keeps this open"
+        def reset_all() -> None:
+            self._editor_pending = copy.deepcopy(DEFAULTS)
+            self._editor_warning = "every tab reset to defaults - press Apply to save"
+            rerender()
+
+        bar = tk.Frame(win, bg=HEADER_BG)
+        bar.pack(fill="x", pady=(6, 0))
+        apply_btn = flat_button(bar, "Apply", command=apply, width=7, padx=(12, 0))
+        tip(apply_btn, "Save these Appearance settings and redraw Curator with them. "
+                       "The panel stays open so you can keep testing.")
+        reset_tab_btn = flat_button(bar, "Reset tab", command=reset_tab, width=8, padx=3)
+        tip(reset_tab_btn, f"Put every {tab_label} option back to its default "
+                           "(nothing is saved until you press Apply).")
+        reset_all_btn = flat_button(bar, "Reset all", command=reset_all, width=8, padx=3)
+        tip(reset_all_btn, "Put every option on all five tabs back to its default "
+                           "(nothing is saved until you press Apply).")
+        close_btn = flat_button(bar, "Close", command=self.close_editor, width=7, padx=3)
+        tip(close_btn, "Close without saving anything changed since the last Apply.")
+
         note_text, note_colour = ("applied \u2713 saved", OK) if flash else (hint, MUTED)
         if warning:
             note_text, note_colour = warning, WARN
-        note = tk.Label(win, bg=BG, fg=note_colour, font=("Segoe UI", 7), text=note_text,
-                        wraplength=310)
-        note.pack(pady=(0, 6))
+        note = tk.Label(win, bg=HEADER_BG, fg=note_colour, font=fs(7), text=note_text,
+                        anchor="w", justify="left", wraplength=436)
+        note.pack(fill="x", padx=12, pady=(3, 6))
         if flash or warning:
             win.after(3200, lambda: note.winfo_exists()
                       and note.configure(fg=MUTED, text=hint))
 
     def reset_theme(self) -> None:
+        """Reset every Appearance option to its default and apply it now."""
         self._editor_flash = True
-        self.apply_theme(dict(DEFAULTS))
+        self.apply_theme(copy.deepcopy(DEFAULTS))
 
     def apply_theme(self, data: dict) -> None:
-        save_appearance(data)
+        save_appearance(copy.deepcopy(data))
         self.theme = load_appearance()
+        self._editor_pending = None       # the editor redraws from the saved theme
         self.rebuild()
 
     def rebuild(self) -> None:
@@ -2977,6 +4467,19 @@ class CuratorApp:
         editor = self.editor
         if editor is not None and not editor.winfo_exists():
             editor = self.editor = None
+        shortcuts = getattr(self, "shortcuts_win", None)
+        if shortcuts is not None and shortcuts.winfo_exists():
+            shortcuts.destroy()
+        self.shortcuts_win = None
+        for task in (self._stage_after, self._motion_after, self._clock_after):
+            if task:
+                try:
+                    self.root.after_cancel(task)
+                except Exception:  # noqa: BLE001 - already gone
+                    pass
+        self._stage_after = self._motion_after = self._clock_after = None
+        self._motion_key = None
+        self._motion_photos = []
         for child in self.root.winfo_children():
             if editor is not None and child is editor:
                 continue                          # keep the editor alive
@@ -2986,20 +4489,88 @@ class CuratorApp:
         self._debug_win = None                    # ...and the Debug window: reopened below
         self._debug_text = None
         self.root.configure(bg=BG)
-        place(self.root, WINDOW)                  # stay centred after a resize
+        try:
+            self.root.attributes("-topmost", bool(self.theme.get("always_on_top")))
+        except Exception:  # noqa: BLE001 - topmost is cosmetic
+            pass
+        place(self.root, WINDOW, position=self.theme.get("position", "center"),
+              last=(self.theme.get("last_x", -1), self.theme.get("last_y", -1)))
         self._collapsed_rect = None               # the new place() starts compact
         self._build()
         if self._log_expanded:                    # keep the Log button's state on restyle
             self._grow_log()
         if self._debug_on:                        # reopen in the new theme, tail intact
             self._open_debug_window()
-        if self.art_source:                       # art_size changed: re-render the cover
+        if self.art_source:                       # art size changed: re-render the cover
             threading.Thread(target=self.load_art, args=(self.art_source,), daemon=True).start()
         self.set_status(*self._status_text)       # the merged feed survived the rebuild
         if editor is not None:                    # restyle it in place, keep it on top
             self._editor_body(editor)
             self._place_editor(editor)
             editor.lift()
+
+    def open_shortcuts(self) -> None:
+        """Keyboard + mouse quick reference (Access tab > Keyboard shortcuts...)."""
+        existing = getattr(self, "shortcuts_win", None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Shortcuts")
+        win.configure(bg=BG)
+        self.shortcuts_win = win
+        head = tk.Frame(win, bg=HEADER_BG)
+        head.pack(fill="x")
+        bullet = tk.Label(head, text="\u25cf", bg=HEADER_BG, fg=ACCENT2, font=fs(10))
+        bullet.pack(side="left", padx=(12, 2), pady=6)
+        caption = tk.Label(head, text=" Keyboard shortcuts", bg=HEADER_BG, fg=FG,
+                           font=fs(11, "bold"))
+        caption.pack(side="left")
+        chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0",
+                    command=lambda: self._close_shortcuts(win), pack_padx=10)
+        attach_drag(win, head, caption, bullet)
+        try:
+            hold_choice = str(sc.load_config().get("hold_key") or "numpad_enter")
+            hold_key = sc.HOLD_KEYS.get(hold_choice, sc.HOLD_KEYS["numpad_enter"])[2]
+        except Exception:  # noqa: BLE001 - fall back to the default key name
+            hold_key = "Numpad Enter"
+        rows = (
+            ("Hold " + hold_key,
+             "Push-to-talk: hold the key, speak, release to send. Change it in "
+             "Setup \u203a hold key."),
+            ("Enter", "Send what you typed in the input box."),
+            ("Up / Down", "Walk back through this session's commands (and scroll the log)."),
+            ("Mouse wheel", "Scroll the activity log, or the Debug window when open."),
+            ("Esc", "Close the Appearance editor or the Shortcuts panel."),
+            ("Say 'system command'",
+             "Hands-free: opens the mic for your next request (Mic button armed)."),
+            ("Log button", "Expand the log to up to 99 entries; click again to fold back."),
+            ("Debug button", "Live debug log on/off - what Curator is doing right now."),
+            ("Cmds button", "Every command Curator understands, with examples."),
+            ("Theme / Setup", "Appearance editor / microphone, hold key and speech setup."),
+            ("Transport", "Previous, play/pause and next buttons (click)."),
+            ("Header", "Drag to move the window; \u2013 minimises, \u2715 closes Curator."),
+        )
+        grid = tk.Frame(win, bg=BG)
+        grid.pack(fill="both", expand=True, padx=12, pady=8)
+        for row, (key, text) in enumerate(rows):
+            left = tk.Label(grid, text=key, bg=BG, fg=ACCENT, anchor="w", justify="left",
+                            font=fs(8, "bold"), width=22)
+            left.grid(row=row, column=0, sticky="nw", padx=(0, 6), pady=2)
+            right = tk.Label(grid, text=text, bg=BG, fg=FG, anchor="w", justify="left",
+                             wraplength=330, font=fs(8))
+            right.grid(row=row, column=1, sticky="w", pady=2)
+        win.update_idletasks()
+        panel_place(win, win.winfo_reqwidth(), win.winfo_reqheight(), "left",
+                    anchor=self.root)
+        win.protocol("WM_DELETE_WINDOW", lambda: self._close_shortcuts(win))
+        win.bind("<Escape>", lambda _e: self._close_shortcuts(win))
+
+    def _close_shortcuts(self, win: tk.Toplevel) -> None:
+        if win is not None and win.winfo_exists():
+            win.destroy()
+        if getattr(self, "shortcuts_win", None) is win:
+            self.shortcuts_win = None
 
 
     # --------------------------------------------------------------- player
@@ -3140,6 +4711,10 @@ class CuratorApp:
                 elif kind == "art":
                     self.art_img = payload
                     self.art.configure(image=payload, text="")
+                elif kind == "palette":
+                    self._set_palette(payload)
+                elif kind == "motion_frames":
+                    self._handle_motion_frames(payload)
                 elif kind == "next":
                     self.update_next(payload)
                 elif kind == "next_art":
@@ -3261,7 +4836,10 @@ class CuratorApp:
                              "album_total": int(data.get("album_total") or 0)}
         self._total_ms = data["total"]
         self._progress_ms = data["progress"]
+        was_playing = self._playing
         self._playing = data["playing"]
+        if self._playing != was_playing:
+            self._sync_motion()        # background drift follows play/pause
         self._allow_prev = bool(data.get("allow_prev", True))
         self._allow_next = bool(data.get("allow_next", True))
         self._sync_play_btn()
@@ -3361,7 +4939,7 @@ class CuratorApp:
             image = Image.open(io.BytesIO(raw)).convert("RGB")
             resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
             image = image.resize((NEXT_ART, NEXT_ART), resample)
-            self.events.put(("next_art", ImageTk.PhotoImage(image)))
+            self.events.put(("next_art", ImageTk.PhotoImage(image, master=self.root)))
         except Exception:  # noqa: BLE001 - art is cosmetic
             pass
 
@@ -3370,13 +4948,16 @@ class CuratorApp:
             from PIL import Image, ImageTk
 
             raw = urllib.request.urlopen(url, timeout=10).read()
-            image = Image.open(io.BytesIO(raw)).convert("RGB")
+            original = Image.open(io.BytesIO(raw)).convert("RGB")
+            colors = extract_palette(original)      # glow colours for the backdrop
+            image = original
             size = self._art_px
             if image.size != (size, size):
                 resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
                 image = image.resize((size, size), resample)
             self.art_source = url
-            self.events.put(("art", ImageTk.PhotoImage(image)))
+            self.events.put(("art", ImageTk.PhotoImage(image, master=self.root)))
+            self.events.put(("palette", colors))
         except Exception:  # noqa: BLE001 - art is cosmetic
             pass
 

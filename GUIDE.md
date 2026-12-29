@@ -20,7 +20,8 @@ release. It also types, shows your library stats, and builds playlists.
 
 ```text
   +------------------------------------------------------------+
-  |                      Curator             (o)  -  x         |  title | mic ring | min/close
+  | 6:27 PM             Curator              (o)  -  x         |  clock + date | title | ring | min/close
+  | 12/29/26                                                   |
   +------------------------------------------------------------+
   | +----+  Track title               Up Next... [1/2]         |  cover | now playing | up next
   | |art |  Artist                     Next song  [cd]         |
@@ -36,23 +37,41 @@ release. It also types, shows your library stats, and builds playlists.
 
 Plain ASCII on purpose: every character is the same width in every font, so the
 right wall never drifts. The drawing is a map, not a pixel match - the real
-window is 500 x 284 px by default.
+window is 600 x 360 px by default, with a rendered glass backdrop behind the
+rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 
 | Part | What it does |
 | --- | --- |
+| **clock** | top-left of the header: the local time (e.g. `6:10 PM`, 12-hour, no leading zero) with the date under it (e.g. `12/29/26`), ticking every second from the Windows clock and time zone. Show/hide the time and date and pick Small / Medium / Large under **Theme ▸ General** |
 | **cover** | current album art, left of the title. Spans from the top of the title down to the bottom of the progress bar |
 | **progress bar** | white fill up to a small black playhead. The current time sits above the playhead; the full track length is printed in white at the far right. The bar stops just short of the total |
 | **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off |
 | **`Mic`** | voice activation on/off: lit = listening hands-free for `system command`, quiet amber = push-to-talk only |
 | **`Cmds`** | full command reference card (also by saying/typing `commands`, `show commands` or `help`) |
-| **`Theme`** | live appearance editor: colours, art size, font size, window size |
+| **`Theme`** | live appearance editor (Appearance) with five tabs: **Theme**, **Background**, **Player**, **General**, **Access** - see Appearance below |
 | **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
 | **`Debug`** | live debug log on/off - sits right **before `Log`**. Opens a borderless Debug window beside the curator that tails what Curator is actively doing, timestamped: listener start-up and mic control (`arm`/`hold`/`send`), `READY`, each recorded clip and how long speech recognition took plus the text it produced, every spoken or typed command with the branch it took and the action it matched, the hands-free window countdown (once a second) and a heartbeat every 5 s when idle, every Spotify poll and its result, queue reads, track changes, feed lines and errors. Lights up while recording; click again (or the window's ✕ / Esc) to stop recording and close it. The same lines are saved to `snapshots/debug.log` (fresh file each time it is turned on; kept after it is off). **Setup ▸ Debug on Startup** turns it on at every launch |
-| **`Log`** | expands the log from 5 rows to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back to 5 rows in the spot the window grew from. Stays expanded through a Theme Apply |
+| **`Log`** | expands the log from its compact rows (5 by default; 5 / 10 / 99 under **Theme ▸ Access ▸ log rows**) to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back in the spot the window grew from. Stays expanded through a Theme Apply |
 | **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row (drawn as `<<  ||  >>` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next always advances**: with an empty queue and no playlist it continues **Spotify's own album order** (starts the album as context at the next track) - never a curated pick. At the last track it says so instead |
 | **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued, with a small faded cover (`[cd]` in the map). Plain `Up Next...` when nothing is queued |
 | **log** | last commands + results. 5 rows at a time, or up to 99 with **Log**. Wheel scrolls back, `↑`/`↓` recall + scroll |
 | **input** | type a command and press Enter. `↑`/`↓` walk this session |
+
+### Appearance (`Theme` button)
+
+Opens beside the curator on its right (borderless panel, drag by its header, `Esc`
+or its **✕** closes). Five tabs; unsaved edits stay while you switch tabs, **Apply**
+saves and redraws the whole window while leaving the panel open so you can test back
+to back, **Close** discards, **Reset tab** / **Reset all** fill the defaults until
+Apply. Every setting name has a hover tooltip.
+
+| Tab | What you can change |
+| --- | --- |
+| **Theme** | 6 presets - **Nebula Glass** (default), **Velvet Silk** (purple), **Aurora Drift**, **Solar Bloom**, **Ocean Tide**, **Mono Contrast** - and a 4-column colour grid to fine-tune any of the 14 colours with a colour picker |
+| **Background** | Backdrop style (Silk, Aurora, Bloom, Waves, Nebula, Gradient); glow colours from **Album art**, **Preset** or a **Custom hue**; preset glows; sliders for Glass opacity, Backdrop dim, Blur, Grain, Brightness, Saturation, Contrast, Vignette, Pattern size, Particles; Pattern direction; Motion off/subtle/full; an optional custom background picture |
+| **Player** | Window size (type it, or **Standard** 600x360 / **Compact** 500x284); Position (Center, the four corners, or Last spot); Always on top; Vinyl deck (a static record beside the cover) |
+| **General** | Show clock, Show date, Clock size (Small / Medium / Large), Motion frame rate (10 / 15 / 30 fps), version |
+| **Access** | Text scale 100 / 115 / 130 / 150%; High contrast (Mono Contrast); Reduced motion; Larger buttons; Strong focus ring; Colour-blind-safe status colours; Extended tooltips; Log rows 5 / 10 / 99; **Keyboard shortcuts...** |
 
 ---
 
@@ -200,7 +219,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (49),
-`test_matcher.py` (8), `test_gui_smoke.py` (63), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (8), `test_gui_smoke.py` (75), plus `py -3 curator\curator.py selftest`.
 The GUI tests park every window far off-screen before it is first shown, so a
 test run never flashes a window on the desktop (`CURATOR_SHOW_TEST_WINDOWS=1`
 puts them back on screen when working on visuals).
@@ -253,6 +272,6 @@ Logs: `snapshots/gui.log`, `snapshots/focus.log`, `snapshots/debug.log` (only wh
 | `listen_py.py` | Current microphone listener (Python) |
 | `mic-check.ps1` | Optional: the `mic` command's level test |
 | `config.json` | Settings (hand-editable) |
-| `appearance.json` | Colours and window size from the Theme panel |
+| `appearance.json` | Theme, background, player, general and accessibility settings from the Appearance panel (Nebula Glass defaults; a pre-overhaul file without `"preset"` is ignored) |
 | `snapshots/` | Logs, library snapshot, play log, skip log, voice phrases |
 | `backups/` | Pre-edit playlist snapshots and code backups |
