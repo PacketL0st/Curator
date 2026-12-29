@@ -19,19 +19,19 @@ release. It also types, shows your library stats, and builds playlists.
 ## 2. The window
 
 ```text
-  +----------------------------------------------------+
-  |                      Curator             (o)  -  x |  title | mic ring | min/close
-  +----------------------------------------------------+
-  | +----+  Track title               Up Next... [1/2] |  cover | now playing | up next
-  | |art |  Artist                     Next song  [cd] |
-  | +----+  =====[#]===== 1:07                    3:54 |  bar | playhead time | total
-  | [Mic] [Cmds] [Theme] [Setup] [Log]    <<   ||   >> |  tools | back/pause/next
-  +----------------------------------------------------+
-  |  > last 5 commands and results                     |  last 5 results, wheel scrolls
-  |  > ...                                             |
-  +----------------------------------------------------+
-  |  > type here                                       |  type + Enter sends
-  +----------------------------------------------------+
+  +------------------------------------------------------------+
+  |                      Curator             (o)  -  x         |  title | mic ring | min/close
+  +------------------------------------------------------------+
+  | +----+  Track title               Up Next... [1/2]         |  cover | now playing | up next
+  | |art |  Artist                     Next song  [cd]         |
+  | +----+  =====[#]===== 1:07                    3:54         |  bar | playhead time | total
+  | [Mic] [Cmds] [Theme] [Setup] [Debug] [Log]    <<   ||   >> |  tools | back/pause/next
+  +------------------------------------------------------------+
+  |  > last 5 commands and results                             |  last 5 results, wheel scrolls
+  |  > ...                                                     |
+  +------------------------------------------------------------+
+  |  > type here                                               |  type + Enter sends
+  +------------------------------------------------------------+
 ```
 
 Plain ASCII on purpose: every character is the same width in every font, so the
@@ -46,7 +46,8 @@ window is 500 x 284 px by default.
 | **`Mic`** | voice activation on/off: lit = listening hands-free for `system command`, quiet amber = push-to-talk only |
 | **`Cmds`** | full command reference card (also by saying/typing `commands`, `show commands` or `help`) |
 | **`Theme`** | live appearance editor: colours, art size, font size, window size |
-| **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
+| **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
+| **`Debug`** | live debug log on/off - sits right **before `Log`**. Opens a borderless Debug window beside the curator that tails what Curator is actively doing, timestamped: listener start-up and mic control (`arm`/`hold`/`send`), `READY`, each recorded clip and how long speech recognition took plus the text it produced, every spoken or typed command with the branch it took and the action it matched, the hands-free window countdown (once a second) and a heartbeat every 5 s when idle, every Spotify poll and its result, queue reads, track changes, feed lines and errors. Lights up while recording; click again (or the window's ✕ / Esc) to stop recording and close it. The same lines are saved to `snapshots/debug.log` (fresh file each time it is turned on; kept after it is off). **Setup ▸ Debug on Startup** turns it on at every launch |
 | **`Log`** | expands the log from 5 rows to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back to 5 rows in the spot the window grew from. Stays expanded through a Theme Apply |
 | **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row (drawn as `<<  ||  >>` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next always advances**: with an empty queue and no playlist it continues **Spotify's own album order** (starts the album as context at the next track) - never a curated pick. At the last track it says so instead |
 | **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued, with a small faded cover (`[cd]` in the map). Plain `Up Next...` when nothing is queued |
@@ -191,8 +192,8 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py playstats` | Plays, minutes, top tracks |
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (19),
-`test_matcher.py` (8), `test_gui_smoke.py` (6).
+**Tests:** `py -3 curator\tests\test_voice.py` (40),
+`test_matcher.py` (8), `test_gui_smoke.py` (49).
 
 **Installing elsewhere:** `py -3 -m pip install -r requirements.txt`.
 
@@ -206,6 +207,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `voice_buffer_seconds` | 8 | how much audio the ring keeps |
 | `confirm_destructive` | true | ask before `close` / `skip queued` |
 | `local_stt.model` | tiny.en | `base.en` is ~2x slower with no measured gain |
+| `debug_on_startup` | false | true = open the live debug log (and its Debug window) automatically on every launch; same as the **Debug on Startup** checkbox in Setup |
 
 ---
 
@@ -223,8 +225,9 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `back` / `prev` errors or does nothing | Spotify refuses `previous` at the start of a playlist, so the app replays the song it saw you on before, by URI. If it says nothing to go back to, there is no earlier song this session |
 | Any "Spotify refused" message | `py -3 curator.py doctor` prints the device and what Spotify is refusing right now (`refuses now: pausing, skipping_prev, ...`) |
 | "Spotify rate limit: too many requests - try again in ..." | Spotify locked the app for the time shown (429 `QUOTA_EXCEEDED`). Curator sends nothing until it expires - wait it out; sending early only extends the lock. Voice activation and local commands keep working |
+| Voice command ignored / want to see why | Click **Debug** (button row, right before **Log**) or tick **Debug on Startup** in **Setup** → Apply and restart. The Debug window shows each clip, what it was recognised as, what it matched and whether the hands-free window was open. If it still misbehaves, send the last lines of `snapshots/debug.log` |
 
-Logs: `snapshots/gui.log`, `snapshots/focus.log`.
+Logs: `snapshots/gui.log`, `snapshots/focus.log`, `snapshots/debug.log` (only while the Debug log has been turned on).
 
 ---
 

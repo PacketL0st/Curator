@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import queue
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -191,7 +192,7 @@ class WindowSmokeTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(win.winfo_ismapped(), "settings panel never mapped")
         wanted = ("input device", "hold key", "works from", "whisper model",
-                  "wake level", "pause ms")
+                  "wake level", "pause ms", "Debug on Startup")
         found = {}
         stack = [win]
         while stack:
@@ -618,6 +619,91 @@ class WindowSmokeTests(unittest.TestCase):
 
     def test_undo_memory_starts_empty(self):
         self.assertEqual(self.app._last_action, "")
+
+    def test_debug_button_sits_before_log_and_toggles_the_live_log(self):
+        debug_frame, log_frame = self.app.debug_btn.master, self.app.log_btn.master
+        slaves = debug_frame.master.pack_slaves()
+        self.assertEqual(slaves.index(log_frame) - 1, slaves.index(debug_frame),
+                         "the Debug button must sit right before Log")
+        resting = self.app.debug_btn.cget("bg")
+        old_log, gui.DEBUG_LOG = gui.DEBUG_LOG, None
+        with tempfile.TemporaryDirectory() as folder:
+            gui.DEBUG_LOG = Path(folder) / "debug.log"
+            try:
+                self.assertFalse(self.app._debug_on)
+                self.app.toggle_debug()                 # click Debug: on
+                self.root.update()
+                self.assertTrue(self.app._debug_on)
+                self.assertIsNotNone(self.app._debug_win)
+                self.assertTrue(self.app._debug_win.winfo_exists())
+                self.assertNotEqual(self.app.debug_btn.cget("bg"), resting,
+                                    "Debug must be lit while it is recording")
+                self.app.debug("hello from the test")
+                self.app.pump()
+                self.assertIn("hello from the test",
+                              self.app._debug_text.get("1.0", "end"))
+                self.assertIn("hello from the test",
+                              gui.DEBUG_LOG.read_text(encoding="utf-8"))
+                self.app.toggle_debug()                 # click Debug again: off
+                self.root.update()
+                self.assertFalse(self.app._debug_on)
+                self.assertIsNone(self.app._debug_win)
+                self.assertEqual(self.app.debug_btn.cget("bg"), resting)
+                self.app.debug("while off")
+                self.assertNotIn("while off", gui.DEBUG_LOG.read_text(encoding="utf-8"))
+            finally:
+                gui.DEBUG_LOG = old_log
+                if self.app._debug_on:
+                    self.app.stop_debug()
+
+    def test_debug_on_startup_setting_opens_the_log_at_launch(self):
+        old_log = gui.DEBUG_LOG
+        with tempfile.TemporaryDirectory() as folder:
+            gui.DEBUG_LOG = Path(folder) / "debug.log"
+            try:
+                self.app.session.config["debug_on_startup"] = True
+                self.app._debug_on_startup()        # what __init__ schedules at launch
+                self.root.update()
+                self.assertTrue(self.app._debug_on)
+                self.assertIsNotNone(self.app._debug_win)
+                self.assertTrue(self.app._debug_win.winfo_exists())
+            finally:
+                gui.DEBUG_LOG = old_log
+                self.app.stop_debug()
+
+    def test_debug_on_startup_setting_is_saved_by_apply(self):
+        saved: dict = {}
+        old_load, old_save = gui.sc.load_config, gui.sc.save_config
+        gui.sc.load_config = lambda: {"client_id": "test", "debug_on_startup": False}
+        gui.sc.save_config = lambda data: saved.update(data)
+        self.app._start_numpad_watch = lambda: None
+        try:
+            self.app.open_settings()
+            win = self.app.settings_win
+            deadline = time.time() + 1.0
+            while time.time() < deadline and not win.winfo_ismapped():
+                self.root.update()
+                time.sleep(0.01)
+            box = apply_btn = None
+            stack = [win]
+            while stack:
+                widget = stack.pop()
+                if isinstance(widget, tk.Checkbutton) and "Debug log" in widget.cget("text"):
+                    box = widget
+                if isinstance(widget, tk.Button) and widget.cget("text") == "Apply":
+                    apply_btn = widget
+                stack.extend(widget.winfo_children())
+            self.assertIsNotNone(box, "Settings has no Debug on Startup checkbox")
+            self.assertIsNotNone(getattr(box, "_tooltip", None),
+                                 "the checkbox has no hover tooltip")
+            self.assertIsNotNone(apply_btn)
+            box.invoke()                            # tick the box
+            self.root.update()
+            apply_btn.invoke()                      # Apply
+            self.root.update()
+            self.assertTrue(saved.get("debug_on_startup"))
+        finally:
+            gui.sc.load_config, gui.sc.save_config = old_load, old_save
 
 
 if __name__ == "__main__":

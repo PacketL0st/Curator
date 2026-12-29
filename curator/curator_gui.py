@@ -6,6 +6,7 @@ this file only adds a window on top of the same engine functions.
 
 from __future__ import annotations
 
+from collections import deque
 import io
 import json
 import os
@@ -115,6 +116,9 @@ CHROME_DROP = 31                 # borderless sits where the title bar used to b
 #: Start Menu shortcuts carry the same id, so pin and window are one button.
 APP_ID = "PacketL0st.Curator"
 FOCUS_LOG = Path(__file__).resolve().parent / "snapshots" / "focus.log"
+DEBUG_LOG = Path(__file__).resolve().parent / "snapshots" / "debug.log"
+DEBUG_HISTORY = 500        # lines the Debug window keeps; older ones scroll off the screen
+DEBUG_SIZE = (600, 340)    # Debug panel size (width, height) when it opens
 
 
 def log_focus(message: str) -> None:
@@ -1010,6 +1014,15 @@ class CuratorApp:
         self.art_img = None
         self.editor = None           # the Appearance Toplevel, if open
         self._log_expanded = False   # Log button: merged list shows FEED_EXPANDED rows
+        self._debug_on = False       # Debug button: live debug capture + window on/off
+        self._debug_win = None       # the Debug Toplevel, if open
+        self._debug_text = None      # its Text widget, if open
+        self._debug_tail: deque = deque(maxlen=DEBUG_HISTORY)   # last lines, for redraws
+        self._debug_pending: list = []          # lines not drawn in the window yet
+        self._debug_lock = threading.Lock()
+        self._debug_beat = 0.0       # monotonic: last countdown / heartbeat line
+        self._debug_level_at = 0.0   # monotonic: last over-threshold mic line
+        self._next_debug_key = None  # last up-next shown in the debug log
         self._collapsed_rect = None  # window rectangle the expanded log was grown from
         self.commands_win = None     # the Commands reference Toplevel, if open
         self.settings_win = None     # the Settings Toplevel, if open
@@ -1069,6 +1082,7 @@ class CuratorApp:
         root.after(100, self.pump)
         root.after(500, self._tick_progress)
         root.after(900, self._tick_mic)
+        root.after(250, self._debug_on_startup)     # Settings > Debug on Startup
         root.after(300, self._start_numpad_watch)   # needs a mapped window handle
         self._pump_after = root.after(20, self._pump_keys)
 
@@ -1186,6 +1200,13 @@ class CuratorApp:
         flat_button(tools, "Cmds", command=self.open_commands, fg=ACCENT2, padx=3)
         self.theme_btn = flat_button(tools, "Theme", command=self.open_editor, fg=ACCENT)
         flat_button(tools, "Setup", command=self.open_settings, fg=MUTED, padx=(3, 0))
+        # Debug: the live debug log, right before Log. Click again to hide it and
+        # stop recording; Settings > Debug on Startup opens it on every launch.
+        self.debug_btn = flat_button(tools, "Debug", command=self.toggle_debug, fg=ACCENT2,
+                                     padx=(3, 0))
+        Tooltip(self.debug_btn, "Show the live debug log - what Curator is doing right "
+                                "now, line by line. Click again to hide it and stop recording")
+        self._sync_debug_btn()
         # Log: expands the merged list from FEED_LINES to up to FEED_EXPANDED rows.
         # The window grows to fit; click again to fold it back.
         self.log_btn = flat_button(tools, "Log", command=self.toggle_log, fg=ACCENT2,
@@ -1326,6 +1347,7 @@ class CuratorApp:
         if self.feed and self.feed[-1][0] == text and now - self._feed_last < 3.0:
             return
         self._feed_last = now
+        self.debug(f"feed [{tag}] {text.strip()}")
         self.feed.append((text, tag))
         del self.feed[:-FEED_HISTORY]
         self._render_feed()
@@ -1446,6 +1468,187 @@ class CuratorApp:
         self._log_scroll(-2 * steps if event.delta > 0 else 2 * steps)
         return "break"
 
+    # ---------------------------------------------------------- debug log
+    def debug(self, message: str) -> None:
+        """Record one line of what Curator is actively doing while the debug log is on.
+
+        Safe from any thread (poller, listener reader, command worker): the line is
+        timestamped, kept in the tail for redraws, queued for the Debug window and
+        appended to snapshots/debug.log. Does nothing while the debug log is off.
+        """
+        if not self._debug_on:
+            return
+        now = time.time()
+        line = (f"{time.strftime('%H:%M:%S', time.localtime(now))}."
+                f"{int((now % 1) * 1000):03d}  {message}")
+        with self._debug_lock:
+            self._debug_tail.append(line)
+            self._debug_pending.append(line)
+            try:
+                DEBUG_LOG.parent.mkdir(parents=True, exist_ok=True)
+                with DEBUG_LOG.open("a", encoding="utf-8") as handle:
+                    handle.write(line + "\n")
+            except OSError:
+                pass
+
+    def toggle_debug(self) -> None:
+        """The Debug button: start the live debug log (and its window), or stop both."""
+        if self._debug_on:
+            self.stop_debug()
+        else:
+            self.start_debug()
+
+    def start_debug(self) -> None:
+        """Turn the live debug log on: clean file, empty tail, Debug window open."""
+        if self._debug_on:
+            self._open_debug_window()          # already on: just bring the window back
+            return
+        self._debug_on = True
+        with self._debug_lock:
+            self._debug_tail.clear()
+            self._debug_pending.clear()
+        try:
+            DEBUG_LOG.parent.mkdir(parents=True, exist_ok=True)
+            DEBUG_LOG.write_text("", encoding="utf-8")   # every run starts clean
+        except OSError:
+            pass
+        self._debug_beat = time.monotonic()
+        self._sync_debug_btn()
+        self.debug(f"--- debug log on -> {DEBUG_LOG} ---")
+        self.debug(f"state: playing={self._playing} voice_on={self._voice_on} "
+                   f"mic_ready={self._mic_ready} hands_free={self._wake} "
+                   f"polls {POLL_PLAYING}s playing / {POLL_PAUSED}s paused / "
+                   f"{POLL_BACKOFF}s after an error, hands-free window {LISTEN_SECONDS:.0f} s")
+        self._open_debug_window()
+
+    def stop_debug(self) -> None:
+        """Turn the live debug log off and close its window; debug.log keeps the record."""
+        if not self._debug_on:
+            return
+        self.debug("--- debug log off ---")
+        self._debug_on = False
+        with self._debug_lock:
+            self._debug_pending.clear()
+        self._sync_debug_btn()
+        win, self._debug_win = self._debug_win, None
+        self._debug_text = None
+        if win is not None and win.winfo_exists():
+            win.destroy()
+
+    def _debug_on_startup(self) -> None:
+        """Launch hook for Settings > Debug on Startup."""
+        if self.session.config.get("debug_on_startup"):
+            self.start_debug()
+
+    def _sync_debug_btn(self) -> None:
+        """Lit while the debug log is on, quiet when it is off."""
+        if getattr(self, "debug_btn", None) is None:
+            return
+        resting = blend(ACCENT2, PANEL2, 0.25) if self._debug_on else button_face()
+        self.debug_btn._resting_bg = resting           # noqa: SLF001 - see pressable()
+        self.debug_btn.configure(bg=resting, fg=ACCENT2,
+                                 activebackground=pressed_shade(resting))
+
+    def _open_debug_window(self) -> None:
+        """The live Debug panel: tails the debug lines as they are written."""
+        if self._debug_win is not None and self._debug_win.winfo_exists():
+            self._debug_win.lift()
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Debug")
+        win.configure(bg=BG)
+        self._debug_win = win
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=8, pady=(7, 3))
+        bullet = tk.Label(head, text="\u25cf", bg=BG, fg=ACCENT2, font=("Segoe UI", 10))
+        bullet.pack(side="left")
+        caption = tk.Label(head, text=" Debug", bg=BG, fg=FG, font=("Segoe UI", 11, "bold"))
+        caption.pack(side="left")
+        chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.stop_debug)
+        attach_drag(win, head, caption, bullet)
+        tk.Label(win, text="live \u00b7 what Curator is doing right now "
+                           "\u00b7 also saved to snapshots/debug.log",
+                 bg=BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", padx=11, pady=(0, 4))
+        body = tk.Frame(win, bg=PANEL2)
+        body.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        scroll = tk.Scrollbar(body, width=10, bg=PANEL2, troughcolor=PANEL2, bd=0,
+                              highlightthickness=0, activebackground=ACCENT)
+        text = tk.Text(body, width=76, height=18, bg=PANEL2, fg=FG, relief="flat", bd=0,
+                       font=("Consolas", 8), wrap="word", padx=6, pady=5,
+                       selectbackground=PANEL, selectforeground=FG, takefocus=0,
+                       yscrollcommand=scroll.set, state="disabled")
+        scroll.configure(command=text.yview)
+        scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        text.bind("<MouseWheel>", lambda event: self._debug_wheel(event, text))
+        self._debug_text = text
+        win.protocol("WM_DELETE_WINDOW", self.stop_debug)
+        win.bind("<Escape>", lambda _e: self.stop_debug())
+        win.update_idletasks()
+        self._draw_debug_tail()
+        # sits beside the curator: left like Commands, or right while Commands is open
+        side = "left"
+        if (self.commands_win is not None and self.commands_win.winfo_exists()
+                and self.commands_win.winfo_viewable()):
+            side = "right"
+        panel_place(win, DEBUG_SIZE[0], DEBUG_SIZE[1], side, anchor=self.root)
+        win.lift()
+
+    def _debug_wheel(self, event, text) -> str:
+        """Mouse wheel over the Debug window scrolls its lines, not the window."""
+        steps = max(1, abs(int(getattr(event, "delta", 0))) // 120)
+        text.yview_scroll(-3 * steps if event.delta > 0 else 3 * steps, "units")
+        return "break"
+
+    def _draw_debug_tail(self) -> None:
+        """Fill a fresh Debug window with the lines this run already recorded."""
+        text = self._debug_text
+        if text is None or not text.winfo_exists():
+            return
+        with self._debug_lock:
+            lines = list(self._debug_tail)
+            self._debug_pending.clear()      # everything up to now is drawn right here
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+        if lines:
+            text.insert("end", "\n".join(lines))
+        text.configure(state="disabled")
+        text.see("end")
+
+    def _debug_drain(self) -> None:
+        """Draw the lines recorded since the last pump (called on the Tk thread)."""
+        with self._debug_lock:
+            if not self._debug_pending:
+                return
+            lines = self._debug_pending[:]
+            self._debug_pending.clear()
+        text = self._debug_text
+        if text is None or not text.winfo_exists():
+            return
+        follow = text.yview()[1] >= 0.999
+        text.configure(state="normal")
+        for line in lines:
+            text.insert("end", ("\n" if text.index("end-1c") != "1.0" else "") + line)
+        rows = int(text.index("end-1c").split(".")[0])
+        if rows > DEBUG_HISTORY:
+            text.delete("1.0", f"{rows - DEBUG_HISTORY + 1}.0")
+        text.configure(state="disabled")
+        if follow:
+            text.see("end")
+
+    def _debug_tick(self) -> None:
+        """Countdown while the hands-free window is open, else a slow heartbeat."""
+        now = time.monotonic()
+        if self._wake and not self._holding:
+            if now - self._debug_beat >= 1.0:
+                self._debug_beat = now
+                self.debug(f"hands-free window: {max(0.0, self._listen_until - now):.1f} s left")
+        elif now - self._debug_beat >= 5.0:
+            self._debug_beat = now
+            self.debug(f"heartbeat: playing={self._playing} mic_ready={self._mic_ready} "
+                       f"voice_on={self._voice_on} listening={self.listening} "
+                       f"commands_waiting={self._cmd_queue.qsize()}")
+
     def open_settings(self) -> None:
         """Input device, hold key and recognition settings, without editing JSON."""
         if self.settings_win is not None and self.settings_win.winfo_exists():
@@ -1473,7 +1676,7 @@ class CuratorApp:
             """One setting line. With `tip`, hovering the setting NAME explains it."""
             line = tk.Frame(body, bg=BG)
             line.pack(fill="x", pady=2)
-            name = tk.Label(line, text=label, bg=BG, fg=MUTED, width=12, anchor="w",
+            name = tk.Label(line, text=label, bg=BG, fg=MUTED, width=16, anchor="w",
                             font=("Segoe UI", 8))
             name.pack(side="left")
             if tip:
@@ -1600,6 +1803,29 @@ class CuratorApp:
                 "How long you have to stop talking before the listening mic sends the "
                 "clip. 650 ms is the default; lower is snappier but can cut you off mid-sentence.")
 
+        debug_var = tk.BooleanVar(value=bool(config.get("debug_on_startup")))
+        line, _name = row(
+            "Debug on Startup",
+            "Run the live debug log automatically every time Curator starts.\n"
+            "While the debug log is on, Curator records what it is actively doing - "
+            "listener start-up and mic control, each clip and how long speech "
+            "recognition took, every spoken or typed command and what it matched, "
+            "the hands-free listening window countdown, every Spotify poll and its "
+            "result - into snapshots/debug.log and shows it live in the Debug window. "
+            "The Debug button turns the same log on or off at any time. Leave this "
+            "off for everyday use: it writes a line every second or so. Apply saves "
+            "the choice; it takes effect the next time Curator starts.")
+        debug_widget = tk.Checkbutton(
+            line, text="open the Debug log at every launch",
+            variable=debug_var, bg=BG, fg=FG, selectcolor=PANEL2,
+            activebackground=BG, activeforeground=FG, highlightthickness=0,
+            bd=0, font=("Segoe UI", 8))
+        debug_widget.pack(side="left")
+        Tooltip(debug_widget,
+                "On: Curator launches with the live debug log already capturing and "
+                "its window open.\nOff: nothing is recorded until you click Debug. "
+                "Apply saves it; used from the next launch.")
+
         def apply() -> None:
             try:
                 device = int(device_var.get().split(" ")[0])
@@ -1611,6 +1837,7 @@ class CuratorApp:
                 "hold_key_global": bool(global_var.get()),
                 "voice_threshold": int(threshold_var.get() or 900),
                 "voice_silence_ms": int(silence_var.get() or 650),
+                "debug_on_startup": bool(debug_var.get()),
             })
             stt = dict(config.get("local_stt") or {})
             stt.update({"enabled": True, "model": model_var.get()})
@@ -1663,6 +1890,7 @@ class CuratorApp:
         body.pack(fill="both", expand=True, padx=16, pady=(0, 12))
         rows = [("keys", ["hold NUM ENTER to talk", "release to send",
                           "Mic = microphone on/off",
+                          "Debug = live debug log on/off",
                           "Log = expand the log to 99 rows"])] + list(sc.VOICE_HELP)
         for index, (group, examples) in enumerate(rows):
             card = tk.Frame(body, bg=PANEL if index % 2 == 0 else PANEL2)
@@ -1862,6 +2090,7 @@ class CuratorApp:
         self._listen_until = time.monotonic() + LISTEN_SECONDS if on else 0.0
         if note is None:
             note = "listening - say your command" if on else ""
+        self.debug(f"hands-free window {'OPEN' if on else 'CLOSED'} ({note or 'silent'})")
         if note:
             self.write(note, "info")
         self._sync_mic_btn()
@@ -1880,6 +2109,7 @@ class CuratorApp:
             self.set_wake(True, "listening - say your command" if announce else "")
         else:
             self._listen_until = time.monotonic() + LISTEN_SECONDS
+            self.debug(f"activation again: hands-free window extended to {LISTEN_SECONDS:.0f} s")
             if announce:
                 self.write("listening - say your command", "info")
 
@@ -1932,6 +2162,8 @@ class CuratorApp:
         self.play_btn.set_icon("pause" if self._playing else "play")
 
     def set_status(self, text: str, colour: str = MUTED) -> None:
+        if text != self._status_text[0]:
+            self.debug(f"status: {text!r}")
         self._status_text = (text, colour)
         # the red ring now says "listening"; anything else keeps its own word
         self.status.configure(text="" if text == "listening" else text, fg=colour)
@@ -2095,6 +2327,7 @@ class CuratorApp:
         self._user_idled = False
         self._mic_off = False
         self.listening = True            # 'hold' re-opens a released mic itself
+        self.debug("push-to-talk: key down, recording")
         self._write_control("hold")
         self.set_status("Recording", DOT)
 
@@ -2107,6 +2340,7 @@ class CuratorApp:
         if not self._holding:
             return
         self._holding = False
+        self.debug("push-to-talk: key up, sending the clip")
         self._write_control("send")
         self.set_status("listening", OK)
 
@@ -2114,7 +2348,9 @@ class CuratorApp:
         """Tell the listener to pause, resume, hold, send, arm or idle."""
         try:
             self.control.write_text(text, encoding="utf-8")
+            self.debug(f"listener control -> {text}")
         except OSError as exc:  # noqa: BLE001
+            self.debug(f"listener control '{text}' failed: {exc}")
             self.set_status(f"mic control failed \u00b7 {exc}", ERR)
 
     def _focus_out(self, _event=None) -> None:
@@ -2162,6 +2398,8 @@ class CuratorApp:
         local = bool((cfg.get("local_stt") or {}).get("enabled"))
         cloud = bool((cfg.get("cloud_stt") or {}).get("api_key"))
         self._voice_threshold = int(cfg.get("voice_threshold", 900))
+        self.debug(f"listener start: device={int(cfg.get('mic_device', 0))} "
+                   f"threshold={self._voice_threshold} local_stt={local} cloud_stt={cloud}")
         try:
             proc = sc._start_listener(
                 int(cfg.get("mic_device", 0)),
@@ -2175,6 +2413,7 @@ class CuratorApp:
         except Exception as exc:  # noqa: BLE001
             self._connecting = False
             self._mic_off = True
+            self.debug(f"listener failed to start: {type(exc).__name__}: {exc}")
             self._mic_retries += 1
             self._connect_failed_at = time.time()
             message = f"listener failed: {exc}"
@@ -2188,6 +2427,7 @@ class CuratorApp:
         self.listening = True
         self._mic_off = False
         self._mic_retries = 0
+        self.debug(f"listener started (pid {getattr(proc, 'pid', '?')})")
         self.events.put(("state", ("listening", OK)))
         self.read_listener(proc)
 
@@ -2196,6 +2436,7 @@ class CuratorApp:
             line = raw.strip()
             if line.startswith("ERROR="):
                 message = line[6:].strip()
+                self.debug(f"listener error: {message}")
                 if "already running" in message:
                     # A stray listener from an earlier run holds the mic. Ask it to
                     # stand down (control file "quit") and retry, rather than
@@ -2210,6 +2451,7 @@ class CuratorApp:
                 continue
             if line == "READY":
                 self._mic_ready = True      # commands are only safe from here on
+                self.debug(f"listener READY (voice_on={self._voice_on})")
                 if self._voice_on:          # (re)started: listen for "system command"
                     self._write_control("arm")
                 self.set_status(*self._status_text)   # drop "mic starting..." at once
@@ -2227,19 +2469,28 @@ class CuratorApp:
             if line.startswith("WAV="):
                 clip = Path(line[4:].strip())
                 hotwords = self._hotwords()     # bias towards what this user plays
+                self.debug(f"clip {clip.name}: transcribing "
+                           f"(hotwords {len(hotwords)} chars)")
+                started_clip = time.monotonic()
                 spoken = (sc._local_transcribe(clip, self.session.config, hotwords)
                           or sc._cloud_transcribe(clip, self.session.config, hotwords))
+                self.debug(f"clip {clip.name}: transcribed in "
+                           f"{time.monotonic() - started_clip:.2f} s -> {spoken!r}")
                 if spoken:
                     self.handle(spoken, background=True)
-                elif time.monotonic() - self._from_hold_at < 8:
-                    # push-to-talk on an empty clip (key held silently) must say so
-                    self.events.put(("info", "heard nothing"))
+                else:
+                    self.debug(f"clip {clip.name}: no speech recognised")
+                    if time.monotonic() - self._from_hold_at < 8:
+                        # push-to-talk on an empty clip (key held silently) must say so
+                        self.events.put(("info", "heard nothing"))
                 continue
             if line.startswith("DICT="):
                 line = line[5:].strip()
+                self.debug(f"dictation heard: {line!r}")
             if not line or not plausible_speech(line):
                 continue                      # diagnostics, not speech
             self.handle(line, background=True)
+        self.debug("listener stopped (its output closed)")
         self.events.put(("off", ("mic off \u00b7 typing still works", WARN)))
 
     def handle(self, phrase: str, explicit: bool = False, background: bool = False) -> None:
@@ -2260,11 +2511,14 @@ class CuratorApp:
         from_hold = explicit or (time.monotonic() - self._from_hold_at < 8)
         self._from_hold_at = 0.0
         activated = False
+        self.debug(f"heard {phrase!r} (explicit={explicit} background={background} "
+                   f"from_hold={from_hold} wake={self._wake} voice_on={self._voice_on})")
         if from_hold:
             # typed or push-to-talk: a direct request; a leading catchphrase is stripped
             if " ".join(str(phrase).lower().split()).startswith(self.wake_phrase()):
                 stripped = self.strip_wake(phrase)
                 if not stripped:
+                    self.debug("activation phrase: opening the hands-free window")
                     self.events.put(("heard", phrase))
                     self.events.put(("wakeup", True))
                     return
@@ -2274,6 +2528,7 @@ class CuratorApp:
             stripped = self.strip_wake(phrase)
             if stripped is not None:
                 if not stripped:
+                    self.debug("activation phrase again: hands-free window stays open")
                     self.events.put(("heard", phrase))
                     self.events.put(("wakeup", True))
                     return
@@ -2282,19 +2537,24 @@ class CuratorApp:
             # standby: "system command" is the activation voice command
             stripped = self.strip_wake(phrase)
             if stripped is None:
+                self.debug("standby: ignored (not 'system command')")
                 return                     # not for the mic: ignored, not even logged
             if not stripped:
+                self.debug("activation phrase: opening the hands-free window")
                 self.events.put(("heard", phrase))
                 self.events.put(("wakeup", True))
                 return
             phrase = stripped
             activated = True               # "system command <request>": activate as well
+            self.debug(f"activation phrase + request: {phrase!r}")
         self.events.put(("heard", phrase))
         self.events.put(("history", phrase))
         if activated:
             self.events.put(("wakeup", False))   # quiet: the request itself is the feedback
         if background:
             self._cmd_queue.put(phrase)    # the command worker runs it in order
+            self.debug(f"queued for the command worker: {phrase!r} "
+                       f"(waiting {self._cmd_queue.qsize()})")
             return
         self.run_command(phrase)
 
@@ -2306,9 +2566,11 @@ class CuratorApp:
 
     def run_command(self, phrase: str) -> None:
         """Execute one classified request; failures land in the log, never raise."""
+        self.debug(f"run: {phrase!r}")
         try:
             self._handle(phrase)
         except Exception as exc:  # noqa: BLE001 - a worker must never fail silently
+            self.debug(f"command raised: {type(exc).__name__}: {exc}")
             self.events.put(("err", f"{type(exc).__name__}: {exc}"))
         finally:
             self.refresh_now()             # show the result without waiting
@@ -2316,6 +2578,7 @@ class CuratorApp:
 
     def _handle(self, phrase: str) -> None:
         action = sc._match_phrase(phrase)
+        self.debug(f"matched {phrase!r} -> {action!r}")
         if self.pending:
             wanted, self.pending = self.pending, None
             if phrase.strip().lower().startswith(("confirm", "yes", "do it")):
@@ -2608,12 +2871,16 @@ class CuratorApp:
             child.destroy()
         self.commands_win = None                  # restyle drops the old reference
         self.settings_win = None
+        self._debug_win = None                    # ...and the Debug window: reopened below
+        self._debug_text = None
         self.root.configure(bg=BG)
         place(self.root, WINDOW)                  # stay centred after a resize
         self._collapsed_rect = None               # the new place() starts compact
         self._build()
         if self._log_expanded:                    # keep the Log button's state on restyle
             self._grow_log()
+        if self._debug_on:                        # reopen in the new theme, tail intact
+            self._open_debug_window()
         if self.art_source:                       # art_size changed: re-render the cover
             threading.Thread(target=self.load_art, args=(self.art_source,), daemon=True).start()
         self.set_status(*self._status_text)       # the merged feed survived the rebuild
@@ -2648,6 +2915,11 @@ class CuratorApp:
             try:
                 state = self.session.request("GET", "/me/player") or {}
                 item = state.get("item") or {}
+                self.debug(f"poll ok ({time.monotonic() - started:.2f} s): "
+                           f"{(item.get('name') or 'nothing playing')!r} "
+                           f"playing={bool(state.get('is_playing'))} "
+                           f"{int(state.get('progress_ms') or 0) // 1000}s/"
+                           f"{int(item.get('duration_ms') or 0) // 1000}s")
                 images = ((item.get("album") or {}).get("images")) or []
                 self.events.put(("now", {
                     "title": item.get("name") or "nothing playing",
@@ -2678,6 +2950,8 @@ class CuratorApp:
                     queue_state = self.session.request("GET", "/me/player/queue") or {}
                     upcoming = (queue_state.get("queue") or [{}])
                     upcoming = upcoming[0] if upcoming else {}
+                    self.debug(f"queue: {len(queue_state.get('queue') or [])} upcoming, "
+                               f"next {(upcoming.get('name') or 'queue empty')!r}")
                     self.events.put(("next", {
                         "position": 1,
                         "total": len(queue_state.get("queue") or []),
@@ -2687,13 +2961,16 @@ class CuratorApp:
                         "art": best_art(((upcoming.get("album") or {}).get("images")) or [], NEXT_ART),
                     }))
                 interval = POLL_PLAYING if self._playing else POLL_PAUSED
-            except Exception:  # noqa: BLE001 - offline, no device, rate limit
+            except Exception as exc:  # noqa: BLE001 - offline, no device, rate limit
                 interval = POLL_BACKOFF
+                self.debug(f"poll failed: {type(exc).__name__}: {exc}")
             if once:
                 return
             # Wait for the next tick, minus however long the request itself took,
             # and wake early when a command needs the screen to catch up.
-            self._poll_now.wait(max(0.05, interval - (time.monotonic() - started)))
+            wait = max(0.05, interval - (time.monotonic() - started))
+            self.debug(f"next poll in {wait:.2f} s (interval {interval:.1f} s)")
+            self._poll_now.wait(wait)
             self._poll_now.clear()
 
     # ----------------------------------------------------------------- pump
@@ -2710,6 +2987,10 @@ class CuratorApp:
                     if self._wake and payload >= self._voice_threshold:
                         # speaking keeps the window open - never cut off mid-request
                         self._listen_until = time.monotonic() + LISTEN_SECONDS
+                        if self._debug_on and time.monotonic() - self._debug_level_at >= 1.0:
+                            self._debug_level_at = time.monotonic()
+                            self.debug(f"mic level {payload} >= wake level "
+                                       f"{self._voice_threshold}: window kept open")
                 elif kind == "history":
                     self.remember(payload)
                 elif kind == "help":
@@ -2719,6 +3000,8 @@ class CuratorApp:
                 elif kind == "listened":
                     if self._wake:               # a request was heard: restart the countdown
                         self._listen_until = time.monotonic() + LISTEN_SECONDS
+                        self.debug(f"request heard: hands-free window reset to "
+                                   f"{LISTEN_SECONDS:.0f} s")
                 elif kind == "disarm":
                     if self._voice_on:
                         self.set_voice(False)        # "stop listening": Mic off
@@ -2744,6 +3027,7 @@ class CuratorApp:
                     text, colour = payload
                     self.proc = None
                     self._mic_ready = False
+                    self.debug(f"listener off: {text}")
                     self.listening = False          # flip first, so the ring redraws muted
                     self._mic_off = True
                     self._mic_retries += 1
@@ -2756,6 +3040,9 @@ class CuratorApp:
         if (self._wake and not self._holding
                 and time.monotonic() >= self._listen_until):
             self.set_wake(False, "hands-free input closed - say 'system command' again")
+        if self._debug_on:
+            self._debug_drain()          # draw new debug lines on the Tk thread
+            self._debug_tick()           # countdown while listening, else heartbeat
 
     def _hotwords(self) -> str:
         """Titles fed to the recognizer so it hears song names correctly.
@@ -2823,6 +3110,7 @@ class CuratorApp:
                                 or self._track_history[-1][0] != data["uri"]):
             self._track_history.append((data["uri"], data["title"]))
             del self._track_history[:-8]      # undo only needs a few steps back
+            self.debug(f"track changed: {data['title']!r} - {data['artists']}")
         # Skip tracking: a track abandoned well before its end counts as a skip.
         # The stored progress is the last value seen for the *previous* track.
         if self._track_state and data.get("uri") and data["uri"] != self._track_state["uri"]:
@@ -2878,6 +3166,12 @@ class CuratorApp:
             text=f"Up Next... [{position}/{total}]" if total else "Up Next...")
         self._next_title = data.get("title") or "queue empty"
         self._next_artist = data.get("artists") or ""
+        key = (self._next_title, self._next_artist, total, position)
+        if key != self._next_debug_key:
+            self._next_debug_key = key
+            label = f" [{position}/{total}]" if total else ""
+            self.debug(f"up next: {self._next_title!r}"
+                       f"{(' - ' + self._next_artist) if self._next_artist else ''}{label}")
         self.next_title.configure(text=self._next_title)
         self.next_artist.configure(text=self._next_artist)
         self._fit_soon()
@@ -2949,6 +3243,7 @@ class CuratorApp:
 
     # ----------------------------------------------------------------- exit
     def quit(self) -> None:
+        self.debug("--- quit ---")
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
         # Every recurring tick (pump, key poller, progress, mic, borderless...)

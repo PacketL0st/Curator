@@ -21,8 +21,10 @@ API keys for the voice part.
 - **History & stats**: `what did i play`, skip tracking, `playstats`, an
   all-time "wrapped" top-N of your library.
 - **UI**: borderless dark window, live theme editor, settings panel, push-to-talk
-  that bypasses the need to focus the window (optional), and a **Log** button that
-  expands the command log from 5 rows to up to 99 entries.
+  that bypasses the need to focus the window (optional), a **Debug** button that
+  opens a live debug log of what the app is doing (optionally on every launch via
+  **Debug on Startup** in Settings), and a **Log** button that expands the command
+  log from 5 rows to up to 99 entries.
 
 ## Requirements
 
@@ -103,8 +105,8 @@ Full reference: **[GUIDE.md](GUIDE.md)** (usage, settings, troubleshooting) and
 
 Click **Setup** in the app: input device (enumerated from Windows), hold key
 (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), "works from any app",
-whisper model, wake level, pause length. **Apply** writes `config.json` and
-restarts the listener.
+whisper model, wake level, pause length, Debug on Startup (open the live debug
+log on every launch). **Apply** writes `config.json` and restarts the listener.
 
 | Model | Size | Speed | Use |
 | --- | --- | --- | --- |
