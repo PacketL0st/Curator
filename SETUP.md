@@ -39,7 +39,6 @@ of them is published (they are in `.gitignore`).
 | **Toastify + `toastify-watch.ps1`** | third-party notification helper started after Spotify | the script hardcodes local paths and Toastify is a separate app | configured |
 | **Taskbar shortcut** | `.lnk` pointing at `pythonw.exe curator\curator_gui.py` | a local shortcut, not source | configured |
 | **Daily stats.fm sync task** | Windows Task Scheduler job running `py -3 curator.py sync` | personal automation | configured |
-| **Icon artwork (`branding/`)** | purple Toastify-derived icon for the shortcut | built from a third-party logo - not ours to publish | kept out |
 
 ## Kept out of the public repo (personal data)
 
@@ -53,8 +52,10 @@ of them is published (they are in `.gitignore`).
 | `curator/backups/` | snapshots of your playlists from before edits |
 | `curator/edits/*.json` except `example-plan.json` | your personal recipes (all-time top 100, mixes, retitles, tags) |
 | `curator/toastify-watch.ps1` | hardcodes your local paths |
-| `curator/branding/` | third-party-derived icon artwork |
 | `AGENT_NOTES.md` | internal working notes |
+
+The app icon (`curator/branding/curator.ico`, a recoloured Toastify icon) **is** in the
+repo by the owner's decision — used by the window, the shortcut and the docs.
 
 ## What a fresh user has to do (short version)
 

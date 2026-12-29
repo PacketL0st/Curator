@@ -866,6 +866,10 @@ class CuratorApp:
 
         self.theme = load_appearance()
         root.title("Curator")
+        try:                          # app icon - also set on the shortcut
+            root.iconbitmap(default=str(sc.HERE / "branding" / "curator.ico"))
+        except (tk.TclError, OSError):
+            pass
         root.configure(bg=BG)
         place(root, WINDOW)
         root.minsize(MIN_W, MIN_H)

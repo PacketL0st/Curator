@@ -16,5 +16,4 @@ curator/edits/*
 !curator/edits/example-plan.json
 # your personal launcher (hardcodes local paths + Toastify)
 curator/toastify-watch.ps1
-# Toastify-derived icon artwork - third-party logo, not ours to publish
-curator/branding/
+# curator/branding/ (the app icon) is included on purpose - see README

@@ -143,3 +143,6 @@ py -3 curator\tests\test_gui_smoke.py
 ## License
 
 MIT - see [LICENSE](LICENSE). Not affiliated with or endorsed by Spotify.
+
+**Icon:** `curator/branding/curator.ico` is a recoloured version of the Toastify app's
+icon, included for personal, non-commercial use. Not an official Toastify asset.
