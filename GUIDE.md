@@ -197,9 +197,13 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py sync` | Appends new plays from stats.fm to the play log |
 | `py -3 curator.py playstats` | Plays, minutes, top tracks |
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
+| `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (42),
-`test_matcher.py` (8), `test_gui_smoke.py` (56), plus `py -3 curator\curator.py selftest`.
+**Tests:** `py -3 curator\tests\test_voice.py` (47),
+`test_matcher.py` (8), `test_gui_smoke.py` (63), plus `py -3 curator\curator.py selftest`.
+The GUI tests park every window far off-screen before it is first shown, so a
+test run never flashes a window on the desktop (`CURATOR_SHOW_TEST_WINDOWS=1`
+puts them back on screen when working on visuals).
 
 **Installing elsewhere:** `py -3 -m pip install -r requirements.txt`.
 
@@ -214,6 +218,8 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `confirm_destructive` | true | ask before `close` / `skip queued` |
 | `local_stt.model` | tiny.en | `base.en` is ~2x slower with no measured gain |
 | `debug_on_startup` | false | true = open the live debug log (and its Debug window) automatically on every launch; same as the **Debug on Startup** checkbox in Setup |
+| `auto_update` | false | true = at every launch check GitHub for a newer version and install it in the background (it runs next launch). Never touches `config.json`, the login token, `appearance.json`, `snapshots/`, `backups/` or personal edits in `curator/edits/`; same as the **auto-update** checkbox in Setup |
+| `headless` | false | true = launch with no window at all - just the tray icon (same logo) and voice commands; tray icon ▸ Exit closes it. Same as the **headless** checkbox in Setup, or `curator_gui.py --headless` |
 
 ---
 

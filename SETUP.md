@@ -28,6 +28,8 @@ Without a Client ID the app stops with the exact instruction:
 | **Cloud speech-to-text** | an OpenAI API key | `config.json` -> `cloud_stt.api_key` | local faster-whisper is used - the default, free, offline | intentionally not used |
 | **Playlist description prefix** | the text every `create` playlist should start with | `config.json` -> `description_prefix` (default `Another banger...`; `--no-prefix` skips it once) | the default is used | configured (`Another banger...`) |
 | **Wake threshold / timing** | only if the defaults don't suit your mic | `config.json` -> `voice_threshold`, `voice_silence_ms`, `voice_min_speech_ms`, `voice_buffer_seconds`, `idle_seconds` | the defaults in `config.example.json` are fine | configured |
+| **Auto-update** | nothing - uses the public GitHub repo | `config.json` -> `auto_update` (or the **auto-update** checkbox in Setup); one-off: `py -3 curator.py update` | off: you update yourself with `py -3 curator.py update` | off |
+| **Headless (tray only)** | `pystray` (already in `requirements.txt`) | `config.json` -> `headless` (or the **headless** checkbox in Setup), or start `curator_gui.py --headless` | off: launches with the window | off |
 
 ## Personal extras - on your PC, not in the repo
 

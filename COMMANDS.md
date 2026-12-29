@@ -70,6 +70,10 @@ Already-running apps are skipped, never restarted. Set `CURATOR_MODE=voice` or `
 
 Borderless: no OS title bar, so the header carries **– minimise** and **✕ close**; drag the header to move the window. Size comes from Appearance → `window` (default `500x284`; art_size is ignored for the main cover, which now matches the title/artist/bar height). Ask Bionic to change it — there are no resize handles.
 
+### Headless mode (tray only)
+
+**Setup ▸ headless** (`config.json` `"headless": true`) or `pythonw curator\curator_gui.py --headless` starts Curator with **no window at all**: just its icon in the system tray (the same logo, `curator/branding/curator.ico`) and voice commands. Hands-free `system command` works as usual; the hold key works from any app (there is no window to focus); typed input, the panels and the Debug window are off (the debug log still writes to `snapshots/debug.log` when enabled). Right-click the tray icon ▸ **Exit** closes it - tray Exit runs the same quit path as ✕ and stops the listener. Launching Curator again (window or headless) closes the running one, even when its window is hidden. Needs `pystray` (in `requirements.txt`).
+
 Under the track sit three compact buttons: **Mic**, **Cmds** (Commands window) and **Theme** (Appearance).
 
 **Mic** turns **voice activation** off/on: lit = listening hands-free for `system command`, quiet amber = push-to-talk only. It is on at launch; turning it off also closes any open input window (`mic off - push-to-talk only`), and `stop listening` said inside that window does the same.
@@ -96,7 +100,7 @@ Placement follows the curator, not the screen: **Theme** hugs the curator's righ
 
 The **Theme** panel is condensed to a **273 × 193** card: an 11-swatch **4-column colour grid** (click a swatch → colour picker), one row for `art` / `font` / `window`, then **Apply · Reset · Close**. Apply redraws the curator and keeps the panel open so colours can be tested back to back; the small line under the buttons says what happened. `window` is clamped up to `420x200` and the panel tells you when it clamped. Every clickable control shares one look: a 1 px outline tinted from `accent` (one step brighter on hover) around a face a touch lighter than `panel2` - toolbar buttons, transport buttons, panel actions, colour swatches and the header minimise/close controls.
 
-The **Setup** panel holds the voice settings: **input device** (which microphone the listener opens), **hold key** (the push-to-talk key; Numpad Enter, Right Ctrl, F9, Insert or Scroll Lock), **works from** (hold key active only in Curator, or from any app), **whisper model** (tiny.en / base.en / small.en - local speech recognition), **wake level** (how loud the mic must be for the listening mic to count sound as speech), **pause ms** (how much silence ends a phrase while the mic is listening) and **Debug on Startup** (tick it to launch with the live debug log already on). Every setting has a hover tooltip on its **name** that says what the setting actually does, plus one on the control itself covering the choice. **Apply** writes `config.json`, re-arms the hold key and restarts the listener so a new device or model takes effect immediately; **Debug on Startup** is saved by Apply and used from the next launch.
+The **Setup** panel holds the voice settings: **input device** (which microphone the listener opens), **hold key** (the push-to-talk key; Numpad Enter, Right Ctrl, F9, Insert or Scroll Lock), **works from** (hold key active only in Curator, or from any app), **whisper model** (tiny.en / base.en / small.en - local speech recognition), **wake level** (how loud the mic must be for the listening mic to count sound as speech), **pause ms** (how much silence ends a phrase while the mic is listening), **Debug on Startup** (tick it to launch with the live debug log already on), **auto-update** (tick it to download a newer version from GitHub in the background at launch - config, token, theme, snapshots, backups and personal edit recipes are never touched) and **headless** (tick it to launch with no window - tray icon only). Every setting has a hover tooltip on its **name** that says what the setting actually does, plus one on the control itself covering the choice. **Apply** writes `config.json`, re-arms the hold key and restarts the listener so a new device or model takes effect immediately; **Debug on Startup** is saved by Apply and used from the next launch.
 
 **Only one curator runs at a time.** Launching it again sends the existing window a close request (its mic listener shuts down cleanly) and then opens the new one; if the old window refuses to close, the new launch exits instead of leaving two on screen.
 
@@ -293,6 +297,7 @@ verifies the finished playlist against the recipe afterwards.
 | `py -3 curator.py login` | Authorize or re-authorize |
 | `py -3 curator.py me` | Account check |
 | `py -3 curator.py selftest` | Offline engine test |
+| `py -3 curator.py update` / `update --check` | Install the newest version from GitHub (`--check` only reports). Keeps `config.json`, the login token, `appearance.json`, `snapshots/`, `backups/` and personal edit recipes |
 
 ## Scheduled tasks
 

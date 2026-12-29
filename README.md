@@ -106,13 +106,28 @@ Full reference: **[GUIDE.md](GUIDE.md)** (usage, settings, troubleshooting) and
 Click **Setup** in the app: input device (enumerated from Windows), hold key
 (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), "works from any app",
 whisper model, wake level, pause length, Debug on Startup (open the live debug
-log on every launch). **Apply** writes `config.json` and restarts the listener.
+log on every launch), auto-update (download a newer version in the background at
+launch) and headless (tray only - voice commands, no window). Every setting has a
+hover tooltip. **Apply** writes `config.json` and restarts the listener.
 
 | Model | Size | Speed | Use |
 | --- | --- | --- | --- |
 | `tiny.en` | ~75 MB | fastest (~0.3 s) | default |
 | `base.en` | ~145 MB | ~2x slower | better with noise and names |
 | `small.en` | ~480 MB | ~4x slower | most accurate, heavy for short commands |
+
+## Headless (tray only) and updates
+
+- **Tray-only mode:** tick **headless** in Settings (or start
+  `curator_gui.py --headless`). Curator starts with **no window at all** - just its
+  icon in the system tray (the same logo). Voice commands keep working (`system
+  command` hands-free; the hold key works from any app). Right-click the tray
+  icon -> **Exit** closes it. Set `headless` back to `false` for the window again.
+- **Auto-update:** tick **auto-update** in Settings, or run
+  `py -3 curator\curator.py update` (`--check` only reports). The update downloads
+  the newest code from GitHub and installs it ready for the next launch. It never
+  overwrites `config.json`, the login token, `appearance.json` (the theme),
+  `snapshots/`, `backups/` or your personal edit recipes - only code and docs.
 
 ## Known limitations
 
@@ -151,7 +166,7 @@ CI runs lint (`ruff check .`), the selftest and all three suites on every push
 
 ## License
 
-MIT - see [LICENSE](LICENSE). Not affiliated with or endorsed by Spotify.
+MIT - see [LICENSE](LICENSE). Current version: see the `VERSION` file at the top of the repo. Not affiliated with or endorsed by Spotify.
 
 **Icon:** `curator/branding/curator.ico` is a recoloured version of the Toastify app's
 icon, included for personal, non-commercial use. Not an official Toastify asset.

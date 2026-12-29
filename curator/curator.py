@@ -31,6 +31,7 @@ import difflib
 import html
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -3001,6 +3002,176 @@ def cmd_rollback(args: argparse.Namespace, session: Optional[Session] = None) ->
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# Update - install the newest version from GitHub, keeping everything the user owns
+# --------------------------------------------------------------------------- #
+
+ROOT = HERE.parent                     # install root: VERSION, docs and the curator/ folder
+UPDATE_FILE = ROOT / "VERSION"
+UPDATE_REPO = "PacketL0st/Curator"
+UPDATE_BRANCH = "main"
+UPDATE_TIMEOUT = 8                     # seconds per request
+UPDATE_MAX_BYTES = 20 * 1024 * 1024    # refuse an absurdly large archive
+UPDATE_MAX_FILE = 2 * 1024 * 1024      # no single source file is anywhere near this
+
+
+def app_version() -> str:
+    """This build's version, read from VERSION next to the curator folder."""
+    try:
+        return UPDATE_FILE.read_text(encoding="utf-8").strip() or "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
+def _version_tuple(text: str) -> tuple:
+    """'v1.2.3' / '1.2' -> (1, 2, 3) / (1, 2); unreadable text -> ()."""
+    return tuple(int(part) for part in re.findall(r"\d+", str(text))[:4])
+
+
+def is_newer_version(remote: str, local: str) -> bool:
+    """True only when `remote` is a strictly higher version than `local`."""
+    remote_parts = _version_tuple(remote)
+    if not remote_parts:
+        return False
+    return remote_parts > (_version_tuple(local) or (0,))
+
+
+def fetch_latest_version(repo: str = UPDATE_REPO, branch: str = UPDATE_BRANCH,
+                         timeout: float = UPDATE_TIMEOUT) -> str:
+    """The VERSION file at the top of the update branch (raw.githubusercontent.com)."""
+    url = f"https://raw.githubusercontent.com/{repo}/{branch}/VERSION"
+    request = urllib.request.Request(url, headers={"User-Agent": "curator-updater/1.0"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read(64).decode("utf-8", "replace").strip()
+
+
+def check_for_update(repo: str = UPDATE_REPO, branch: str = UPDATE_BRANCH,
+                     timeout: float = UPDATE_TIMEOUT) -> Optional[str]:
+    """The remote version when it is newer than this build, else None."""
+    remote = fetch_latest_version(repo, branch, timeout)
+    return remote if is_newer_version(remote, app_version()) else None
+
+
+def download_update(repo: str = UPDATE_REPO, branch: str = UPDATE_BRANCH,
+                    timeout: float = UPDATE_TIMEOUT) -> bytes:
+    """The newest code: GitHub's zip archive of the branch."""
+    url = f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}"
+    request = urllib.request.Request(url, headers={"User-Agent": "curator-updater/1.0"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = response.read(UPDATE_MAX_BYTES + 1)
+    if len(data) > UPDATE_MAX_BYTES:
+        raise PlanError("the update archive is unexpectedly large - not installing it")
+    return data
+
+
+# Files an update must never overwrite or delete: everything the user owns.
+# The updater only ever writes files that are in the archive AND allowed here;
+# nothing outside the archive is touched and nothing is ever deleted.
+UPDATE_PROTECTED_FILES = {
+    "curator/config.json",                 # settings, Client ID, mic, hold key
+    "curator/.curator_token.json",         # Spotify login token
+    "curator/.spotify_token.json",         # ...and the pre-rename token name
+    "curator/appearance.json",             # the theme
+    "curator/toastify-watch.ps1",          # personal launcher script
+    "AGENT_NOTES.md",
+    ".curator-clean-copy",
+}
+# Personal folders; the one public example recipe may still be refreshed.
+UPDATE_PROTECTED_DIRS = ("curator/snapshots/", "curator/backups/", "curator/edits/")
+UPDATE_ALLOWED_EXCEPTIONS = {"curator/edits/example-plan.json"}
+
+
+def update_allows(rel: str) -> bool:
+    """May an update write `rel` (a path relative to the install root)?"""
+    rel = str(rel).replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    if not rel or rel.startswith("/") or ":" in rel or ".." in rel.split("/"):
+        return False
+    if rel in UPDATE_PROTECTED_FILES:
+        return False
+    if rel.startswith(UPDATE_PROTECTED_DIRS) and rel not in UPDATE_ALLOWED_EXCEPTIONS:
+        return False
+    name = rel.rsplit("/", 1)[-1].lower()
+    if "token" in name or name == "config.json" or name.endswith((".log", ".wav")):
+        return False
+    return True
+
+
+def apply_update_zip(data: bytes, root: Optional[Path] = None) -> list:
+    """Write the archive's allowed files over the install; returns what changed.
+
+    User files (config, login token, theme, snapshots, backups, personal edit
+    recipes) are skipped by `update_allows`, and nothing is deleted. Each file
+    goes to a temp name first and is then swapped in, so a half-written file is
+    never left in place of a good one.
+    """
+    destination = Path(root) if root is not None else ROOT
+    try:
+        bundle = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise PlanError("the update archive is not a valid zip file") from exc
+    written = []
+    with bundle:
+        members = [m for m in bundle.infolist() if not m.is_dir()]
+        # GitHub archives wrap everything in one top folder ("Curator-main/...");
+        # drop it so archive paths line up with the install root.
+        tops = {m.filename.replace("\\", "/").split("/", 1)[0]
+                for m in members if "/" in m.filename.replace("\\", "/")}
+        prefix = f"{tops.pop()}/" if len(tops) == 1 else ""
+        for member in members:
+            name = member.filename.replace("\\", "/")
+            if prefix and name.startswith(prefix):
+                name = name[len(prefix):]
+            if not update_allows(name) or member.file_size > UPDATE_MAX_FILE:
+                continue
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temp = target.with_name(target.name + ".updating")
+            temp.write_bytes(bundle.read(member))
+            os.replace(temp, target)
+            written.append(name)
+    return written
+
+
+def apply_update(repo: str = UPDATE_REPO, branch: str = UPDATE_BRANCH,
+                 timeout: float = UPDATE_TIMEOUT, root: Optional[Path] = None) -> list:
+    """Download the newest code and install it; user data, settings and theme stay."""
+    return apply_update_zip(download_update(repo, branch, timeout), root=root)
+
+
+def cmd_update(args: argparse.Namespace, session: Optional[Session] = None) -> int:
+    """Install the newest version from GitHub (settings, theme and data untouched)."""
+    local = app_version()
+    say_title("update", f"installed {local}")
+    try:
+        remote = fetch_latest_version()
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        print(f"  {err('✗')} could not check GitHub: {exc}")
+        print(f"  {muted('check the connection and try again')}")
+        return 1
+    if not is_newer_version(remote, local):
+        note = f" (GitHub has {remote})" if remote and remote != local else ""
+        print(f"  {ok('✓')} already the newest version {value(local)}{muted(note)}")
+        return 0
+    print(f"  {accent('→')} newer version available: {value(remote)}  {muted('(you have ' + local + ')')}")
+    if getattr(args, "check", False):
+        print(f"  {muted('run: py -3 curator.py update   to install it')}")
+        return 0
+    try:
+        changed = apply_update()
+    except PlanError as exc:
+        print(f"  {err('✗')} {exc}")
+        return 1
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        print(f"  {err('✗')} download failed: {exc}")
+        return 1
+    print(f"  {ok('✓')} updated to {value(remote)}  {muted(str(len(changed)) + ' files')}")
+    print(f"  {muted('config, login token, theme, snapshots, backups and personal edits were left alone')}")
+    print(f"  {muted('restart Curator to use the new version')}")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace, session: Optional[Session] = None) -> int:
     """Check everything the curator needs, and name the fix for anything missing."""
     import ctypes          # only the mic probe needs it; keeps module import light
@@ -4414,6 +4585,7 @@ HELP_GROUPS = [
         ("login", "authorise or re-authorise"),
         ("me", "account check"),
         ("selftest", "offline engine tests"),
+        ("update [--check]", "install the newest version (keeps your data)"),
     ]),
 ]
 
@@ -4492,6 +4664,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rollback.add_argument("--list", action="store_true", help="list backups and exit")
     p_rollback.add_argument("--file", default="", help="restore this archive instead of the newest")
     p_rollback.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+
+    p_update = sub.add_parser("update", help="install the newest version from GitHub (keeps your settings)")
+    p_update.add_argument("--check", action="store_true", help="only report whether a newer version exists")
 
     sub.add_parser("player", help="Spotify playback state: track, device, volume")
     for name, text in (
@@ -4591,7 +4766,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             return cmd_login(args, config)
         # These commands never touch the API; don't pay for token loading.
         no_auth = {"launch", "window", "wrapped", "playstats", "mic", "doctor",
-                   "skips", "backup", "rollback"}
+                   "skips", "backup", "rollback", "update"}
         session = None if args.cmd in no_auth else Session(config)
         handlers = {
             "me": cmd_me,
@@ -4618,6 +4793,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "doctor": cmd_doctor,
             "backup": cmd_backup,
             "rollback": cmd_rollback,
+            "update": cmd_update,
             "collect": cmd_collect,
             "wrapped": cmd_wrapped,
             "create": cmd_create,

@@ -518,7 +518,13 @@ def close_other_instances(wait: float = 2.0) -> bool:
             found = []
 
             def visit(hwnd, _lparam):
-                if not user32.IsWindowVisible(hwnd):
+                # Tk windows only: the panels title themselves Settings/Commands/...,
+                # and the console from `curator.py launch` is class ConsoleWindowClass.
+                # A headless (tray-only) Curator has no visible window, so visibility
+                # is not required - its hidden "Curator" root is closed the same way.
+                cls = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(hwnd, cls, 64)
+                if not cls.value.startswith("Tk"):
                     return True
                 pid = wintypes.DWORD()
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -1008,8 +1014,13 @@ def save_appearance(data: dict) -> None:
 
 
 class CuratorApp:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, headless: bool = False):
         self.root = root
+        self.headless = bool(headless)     # tray-only: the window never appears
+        self._tray = None                  # the pystray icon, in headless mode
+        self._quitted = False
+        if self.headless:
+            root.withdraw()                # before anything could map it
         self.session = sc.Session(sc.load_config())
         self.events: "queue.Queue" = queue.Queue()
         self.control = sc.HERE / "snapshots" / "voice.control"
@@ -1084,12 +1095,14 @@ class CuratorApp:
         self.theme = load_appearance()
         root.title("Curator")
         root.configure(bg=BG)
-        place(root, WINDOW)
-        root.minsize(MIN_W, MIN_H)
+        if not self.headless:
+            place(root, WINDOW)
+            root.minsize(MIN_W, MIN_H)
         # pack() would otherwise grow the window back to its content's requested
         # size; the compact window is sized from appearance.json and stays there.
         root.pack_propagate(False)
-        set_window_icon(root)         # taskbar + Alt-Tab icon (after place, see above)
+        if not self.headless:
+            set_window_icon(root)     # taskbar + Alt-Tab icon (after place, see above)
         self._status_text = ("", MUTED)     # no listening label any more
 
         self._build()
@@ -1105,6 +1118,10 @@ class CuratorApp:
         root.after(250, self._debug_on_startup)     # Settings > Debug on Startup
         root.after(300, self._start_numpad_watch)   # needs a mapped window handle
         self._pump_after = root.after(20, self._pump_keys)
+        if self.headless:
+            self._start_tray()                      # the only UI: tray icon + Exit
+        if self.session.config.get("auto_update"):
+            threading.Thread(target=self._auto_update, daemon=True).start()
 
     # ---------------------------------------------------------------- layout
     def _build(self) -> None:
@@ -1563,6 +1580,26 @@ class CuratorApp:
         if self.session.config.get("debug_on_startup"):
             self.start_debug()
 
+    def _auto_update(self) -> None:
+        """Settings > Auto-update: install a newer build in the background at launch.
+
+        Worker thread. Only code/docs from the GitHub archive are written (see
+        sc.update_allows): config, login token, theme, snapshots, backups and
+        personal edit recipes are never touched, and nothing is deleted. The
+        running window keeps using what it loaded; the new code runs next launch.
+        """
+        try:
+            newer = sc.check_for_update()
+            if not newer:
+                self.debug("auto-update: already on the newest version")
+                return
+            self.debug(f"auto-update: version {newer} available - installing")
+            changed = sc.apply_update()
+            self.events.put(("info", f"updated to {newer} - restart Curator to use it "
+                                     f"({len(changed)} files)"))
+        except Exception as exc:  # noqa: BLE001 - an update must never break launch
+            self.debug(f"auto-update failed: {type(exc).__name__}: {exc}")
+
     def _sync_debug_btn(self) -> None:
         """Lit while the debug log is on, quiet when it is off."""
         if getattr(self, "debug_btn", None) is None:
@@ -1574,6 +1611,8 @@ class CuratorApp:
 
     def _open_debug_window(self) -> None:
         """The live Debug panel: tails the debug lines as they are written."""
+        if self.headless:
+            return                        # headless: debug.log only, never a window
         if self._debug_win is not None and self._debug_win.winfo_exists():
             self._debug_win.lift()
             return
@@ -1849,6 +1888,47 @@ class CuratorApp:
                 "its window open.\nOff: nothing is recorded until you click Debug. "
                 "Apply saves it; used from the next launch.")
 
+        auto_var = tk.BooleanVar(value=bool(config.get("auto_update")))
+        line, _name = row(
+            "auto-update",
+            "Install newer versions of Curator automatically when one is released.\n"
+            "At every launch, in the background, Curator asks GitHub for the newest "
+            "version. If it is newer, the code is downloaded and installed ready for "
+            "the next launch. Your config.json (settings, Client ID, mic, hold key), "
+            "login token, theme (appearance.json), snapshots, backups and personal "
+            "edit recipes are never overwritten or deleted.")
+        auto_widget = tk.Checkbutton(
+            line, text="install new versions on launch",
+            variable=auto_var, bg=BG, fg=FG, selectcolor=PANEL2,
+            activebackground=BG, activeforeground=FG, highlightthickness=0,
+            bd=0, font=("Segoe UI", 8))
+        auto_widget.pack(side="left")
+        Tooltip(auto_widget,
+                "On: checks GitHub for a newer version at launch and installs it in "
+                "the background (the new version runs next launch).\nOff: never "
+                "checks. Settings, theme and your data are never touched. Apply "
+                "saves it; used from the next launch.")
+
+        headless_var = tk.BooleanVar(value=bool(config.get("headless")))
+        line, _name = row(
+            "headless",
+            "Run Curator without a window: voice commands only, with a tray icon.\n"
+            "On: every launch starts tray-only. The Curator window never appears - "
+            "just its icon in the system tray (same logo). Voice still works "
+            "hands-free ('system command'), the hold key works from any app, and "
+            "right-click the tray icon -> Exit closes it. Off: launches with the "
+            "normal window. Apply saves it; used from the next launch.")
+        headless_widget = tk.Checkbutton(
+            line, text="tray only - no window (voice commands)",
+            variable=headless_var, bg=BG, fg=FG, selectcolor=PANEL2,
+            activebackground=BG, activeforeground=FG, highlightthickness=0,
+            bd=0, font=("Segoe UI", 8))
+        headless_widget.pack(side="left")
+        Tooltip(headless_widget,
+                "On: launch with just the tray icon (same logo) and voice commands - "
+                "no window. Right-click the tray icon -> Exit to close it.\nOff: the "
+                "normal window. Apply saves it; used from the next launch.")
+
         def apply() -> None:
             try:
                 device = int(device_var.get().split(" ")[0])
@@ -1861,6 +1941,8 @@ class CuratorApp:
                 "voice_threshold": int(threshold_var.get() or 900),
                 "voice_silence_ms": int(silence_var.get() or 650),
                 "debug_on_startup": bool(debug_var.get()),
+                "auto_update": bool(auto_var.get()),
+                "headless": bool(headless_var.get()),
             })
             stt = dict(config.get("local_stt") or {})
             stt.update({"enabled": True, "model": model_var.get()})
@@ -2231,7 +2313,7 @@ class CuratorApp:
         overrideredirect() would also remove the taskbar entry, so the styles are
         stripped directly instead: no caption, no thick frame, still minimisable.
         """
-        if not BORDERLESS:
+        if not BORDERLESS or self.headless:
             return
         try:
             strip_frame(self.root)
@@ -2318,8 +2400,10 @@ class CuratorApp:
         previous = getattr(self, "_numpad", None)
         if previous is not None:
             previous.stop()                     # the old key must stop working
+        # Headless has no focused window, so the hold key has to work from any app.
+        foreground_only = not (bool(config.get("hold_key_global")) or self.headless)
         self._numpad = HoldKeyWatch(hwnd, self._keys, vk=vk, extended=extended,
-                                    foreground_only=not bool(config.get("hold_key_global")))
+                                    foreground_only=foreground_only)
         self._numpad.start()
 
     def _pump_keys(self) -> None:
@@ -3036,7 +3120,8 @@ class CuratorApp:
                 elif kind == "history":
                     self.remember(payload)
                 elif kind == "help":
-                    self.open_commands()
+                    if not self.headless:
+                        self.open_commands()
                 elif kind == "wakeup":
                     self.wake_up(payload is not False)
                 elif kind == "listened":
@@ -3294,9 +3379,49 @@ class CuratorApp:
         except Exception:  # noqa: BLE001 - art is cosmetic
             pass
 
+    # ----------------------------------------------------------------- tray
+    def _start_tray(self) -> None:
+        """Headless mode: the only interface is the tray icon (same logo) with Exit."""
+        try:
+            import pystray
+            from PIL import Image
+        except ImportError as exc:
+            self.write(f"tray icon needs pystray ({exc}) - run: pip install -r requirements.txt", "err")
+            return
+        try:
+            image = Image.open(sc.HERE / "branding" / "curator.ico")
+        except Exception as exc:  # noqa: BLE001 - the icon is cosmetic
+            self.debug(f"tray icon image failed: {exc}")
+            image = None
+        try:
+            self._tray = pystray.Icon(
+                "Curator", image, "Curator - voice commands",
+                menu=pystray.Menu(pystray.MenuItem("Exit", self._tray_exit)))
+            self._tray.run_detached()          # its own message loop, beside Tk's
+            self.debug("tray icon started (Exit closes Curator)")
+        except Exception as exc:  # noqa: BLE001 - the tray must never kill the app
+            self._tray = None
+            self.write(f"tray icon failed: {exc}", "err")
+
+    def _tray_exit(self, _icon=None, _item=None) -> None:
+        """Tray menu > Exit: called on pystray's thread, so hand it to Tk's."""
+        try:
+            self.root.after(0, self.quit)
+        except Exception:  # noqa: BLE001 - window already gone
+            pass
+
     # ----------------------------------------------------------------- exit
     def quit(self) -> None:
+        if self._quitted:
+            return
+        self._quitted = True
         self.debug("--- quit ---")
+        tray, self._tray = getattr(self, "_tray", None), None
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:  # noqa: BLE001 - shutdown must never fail
+                pass
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
         # Every recurring tick (pump, key poller, progress, mic, borderless...)
@@ -3307,7 +3432,10 @@ class CuratorApp:
                 self.root.after_cancel(task)
         except Exception:  # noqa: BLE001 - shutdown must never fail
             pass
-        self.root.destroy()
+        try:
+            self.root.destroy()
+        except Exception:  # noqa: BLE001 - already destroyed
+            pass
 
 
 def main() -> int:
@@ -3316,9 +3444,18 @@ def main() -> int:
     if not close_other_instances():        # only one curator at a time
         return 0
     previous = previous_window()           # captured before Tk maps anything
+    # Headless (tray-only, voice commands): --headless, or Settings > headless.
+    headless = "--headless" in sys.argv[1:]
+    if not headless:
+        try:
+            headless = bool(sc.load_config().get("headless"))
+        except Exception:  # noqa: BLE001 - CuratorApp reports the real config error
+            headless = False
     root = tk.Tk()
+    if headless:
+        root.withdraw()                    # never mapped: no window, no taskbar button
     try:
-        app = CuratorApp(root)
+        app = CuratorApp(root, headless=headless)
     except sc.SpotifyError as exc:         # first run: no Client ID in config.json yet
         root.withdraw()
         messagebox.showerror(
@@ -3326,9 +3463,10 @@ def main() -> int:
             f"{exc}\n\nSee SETUP.md for the 4 setup steps (takes about 3 minutes).")
         root.destroy()
         return 1
-    if "--editor" in sys.argv[1:] or "--appearance" in sys.argv[1:]:
+    if not headless and ("--editor" in sys.argv[1:] or "--appearance" in sys.argv[1:]):
         root.after(400, app.open_editor)   # open straight into the visual editor
-    root.after(650, lambda: hand_focus_back(previous))
+    if not headless:
+        root.after(650, lambda: hand_focus_back(previous))
     root.mainloop()
     return 0
 

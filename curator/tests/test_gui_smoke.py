@@ -1,6 +1,7 @@
 """Smoke tests: the window builds, and the pieces the GUI depends on behave."""
 from __future__ import annotations
 
+import os
 import queue
 import sys
 import tempfile
@@ -14,6 +15,31 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
 import curator_gui as gui          # noqa: E402
+
+# --- Windows must never appear on screen during a test run -------------------
+# Every test builds a real Tk window. Positioned normally it mapped in the middle
+# of the desktop for a frame or two per test - a flicker dozens of times a run.
+# Here every window is parked far off-screen BEFORE its first map (no flash ever),
+# while still being a real Tk/Win32 window: geometry, Win32 rects, panels beside
+# the curator, log expansion - everything behaves exactly as it does on screen.
+# Set CURATOR_SHOW_TEST_WINDOWS=1 to watch a test on screen while working on visuals.
+OFF_X, OFF_Y = -4000, -4000
+if os.environ.get("CURATOR_SHOW_TEST_WINDOWS") != "1":
+    gui.virtual_screen = lambda: (OFF_X - 2000, OFF_Y - 2000, 6000, 6000)
+    gui.work_area = lambda win: (OFF_X - 2000, OFF_Y - 2000, 0, 0)
+
+    def _offscreen_place(window, geometry, bias=0.5):
+        """place(), but parked off-screen from the very first map (no flash)."""
+        try:
+            width, height = (int(part) for part in str(geometry).lower().split("x", 1))
+        except (TypeError, ValueError):
+            window.geometry(str(geometry))
+            return None
+        width, height = max(gui.MIN_W, width), max(gui.MIN_H, height)
+        gui.set_window_rect(window, OFF_X, OFF_Y, width, height)
+        return OFF_X, OFF_Y, width, height
+
+    gui.place = _offscreen_place
 
 
 class _SilentSession:
@@ -192,7 +218,7 @@ class WindowSmokeTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(win.winfo_ismapped(), "settings panel never mapped")
         wanted = ("input device", "hold key", "works from", "whisper model",
-                  "wake level", "pause ms", "Debug on Startup")
+                  "wake level", "pause ms", "Debug on Startup", "auto-update", "headless")
         found = {}
         stack = [win]
         while stack:
@@ -833,6 +859,160 @@ class WindowSmokeTests(unittest.TestCase):
                             "Apply must update the live session config, not only disk")
         finally:
             gui.sc.load_config, gui.sc.save_config = old_load, old_save
+
+    # ------------------------------------------------- headless / tray / update
+    def _settings_checkboxes(self) -> dict:
+        """Open Settings and return its Checkbuttons keyed by their text."""
+        self.app.open_settings()
+        win = self.app.settings_win
+        deadline = time.time() + 1.0
+        while time.time() < deadline and not win.winfo_ismapped():
+            self.root.update()
+            time.sleep(0.01)
+        boxes = {}
+        stack = [win]
+        while stack:
+            widget = stack.pop()
+            if isinstance(widget, tk.Checkbutton):
+                boxes[widget.cget("text")] = widget
+            stack.extend(widget.winfo_children())
+        return boxes
+
+    def test_auto_update_and_headless_are_saved_by_apply(self):
+        saved: dict = {}
+        old_load, old_save = gui.sc.load_config, gui.sc.save_config
+        gui.sc.load_config = lambda: {"client_id": "test", "auto_update": False,
+                                      "headless": False}
+        gui.sc.save_config = lambda data: saved.update(data)
+        self.app._start_numpad_watch = lambda: None
+        self.app.restart_listener = lambda: None
+        try:
+            boxes = self._settings_checkboxes()
+            auto = next((b for t, b in boxes.items() if "install new versions" in t), None)
+            head = next((b for t, b in boxes.items() if "tray only" in t), None)
+            self.assertIsNotNone(auto, "Settings has no auto-update checkbox")
+            self.assertIsNotNone(head, "Settings has no headless checkbox")
+            self.assertIsNotNone(getattr(auto, "_tooltip", None))
+            self.assertIsNotNone(getattr(head, "_tooltip", None))
+            auto.invoke()
+            head.invoke()
+            self.root.update()
+            win = self.app.settings_win
+            apply_btn = None
+            stack = [win]
+            while stack:
+                widget = stack.pop()
+                if isinstance(widget, tk.Button) and widget.cget("text") == "Apply":
+                    apply_btn = widget
+                stack.extend(widget.winfo_children())
+            apply_btn.invoke()
+            self.root.update()
+            self.assertTrue(saved.get("auto_update"))
+            self.assertTrue(saved.get("headless"))
+        finally:
+            gui.sc.load_config, gui.sc.save_config = old_load, old_save
+
+    def test_headless_mode_never_shows_a_window_and_starts_the_tray(self):
+        root = tk.Tk()
+        started: list[bool] = []
+        old_tray = gui.CuratorApp._start_tray
+        gui.CuratorApp._start_tray = lambda app: started.append(True)
+        try:
+            app = gui.CuratorApp(root, headless=True)
+            root.update()
+            self.assertTrue(app.headless)
+            self.assertEqual(started, [True], "headless mode starts the tray icon")
+            self.assertEqual(root.winfo_ismapped(), 0,
+                             "the headless window must never be mapped")
+            app.quit()
+        finally:
+            gui.CuratorApp._start_tray = old_tray
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+    def test_tray_exit_closes_the_headless_app(self):
+        root = tk.Tk()
+        stopped: list[bool] = []
+
+        class _FakeIcon:
+            def stop(self):
+                stopped.append(True)
+
+        old_tray = gui.CuratorApp._start_tray
+        gui.CuratorApp._start_tray = lambda app: setattr(app, "_tray", _FakeIcon())
+        try:
+            app = gui.CuratorApp(root, headless=True)
+            self.assertIsNotNone(app._tray)
+            app._tray_exit(app._tray, None)      # what the tray menu "Exit" calls
+            root.update()
+            self.assertEqual(stopped, [True], "Exit stops the tray icon")
+            self.assertTrue(app._quitted, "Exit runs the normal quit path")
+        finally:
+            gui.CuratorApp._start_tray = old_tray
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+    def test_quit_can_be_called_twice(self):
+        self.app.quit()
+        self.app.quit()                 # second close (WM_CLOSE + tray Exit) is a no-op
+        self.assertTrue(self.app._quitted)
+
+    def test_auto_update_installs_in_the_background_and_reports(self):
+        calls: list[str] = []
+        old_check, old_apply = gui.sc.check_for_update, gui.sc.apply_update
+        gui.sc.check_for_update = lambda *a, **k: "9.9.9"
+        gui.sc.apply_update = lambda *a, **k: (calls.append("applied"), ["curator/curator.py"])[1]
+        try:
+            self.app._auto_update()
+        finally:
+            gui.sc.check_for_update, gui.sc.apply_update = old_check, old_apply
+        self.assertEqual(calls, ["applied"])
+        events = []
+        while True:
+            try:
+                events.append(self.app.events.get_nowait())
+            except queue.Empty:
+                break
+        self.assertTrue(any(kind == "info" and "updated to 9.9.9" in text
+                            for kind, text in events), events)
+
+    def test_auto_update_does_nothing_when_up_to_date(self):
+        calls: list[str] = []
+        old_check, old_apply = gui.sc.check_for_update, gui.sc.apply_update
+        gui.sc.check_for_update = lambda *a, **k: None
+        gui.sc.apply_update = lambda *a, **k: calls.append("applied") or []
+        try:
+            self.app._auto_update()
+        finally:
+            gui.sc.check_for_update, gui.sc.apply_update = old_check, old_apply
+        self.assertEqual(calls, [], "no download when there is no newer version")
+
+    def test_headless_debug_never_opens_a_window(self):
+        root = tk.Tk()
+        old_tray = gui.CuratorApp._start_tray
+        gui.CuratorApp._start_tray = lambda app: None
+        old_log = gui.DEBUG_LOG
+        with tempfile.TemporaryDirectory() as folder:
+            gui.DEBUG_LOG = Path(folder) / "debug.log"
+            try:
+                app = gui.CuratorApp(root, headless=True)
+                app.start_debug()
+                root.update()
+                self.assertTrue(app._debug_on)
+                self.assertIsNone(app._debug_win, "headless must not open the Debug window")
+                self.assertFalse(root.winfo_ismapped())
+                app.quit()
+            finally:
+                gui.CuratorApp._start_tray = old_tray
+                gui.DEBUG_LOG = old_log
+                try:
+                    root.destroy()
+                except tk.TclError:
+                    pass
 
 
 if __name__ == "__main__":

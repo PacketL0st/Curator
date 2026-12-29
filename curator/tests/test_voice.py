@@ -11,6 +11,7 @@ import types
 import unittest
 import urllib.error
 import wave
+import zipfile
 from array import array
 from pathlib import Path
 
@@ -485,6 +486,69 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(title)
         self.assertEqual(len(uris), 15)
         self.assertEqual(len(set(uris)), 15)
+
+
+class UpdateTests(unittest.TestCase):
+    """Settings > Auto-update: version check + install that keeps every user file."""
+
+    def test_version_comparison(self):
+        self.assertTrue(sc.is_newer_version("1.0.1", "1.0.0"))
+        self.assertTrue(sc.is_newer_version("v2.0", "1.9.9"))
+        self.assertTrue(sc.is_newer_version("1.10.0", "1.9.9"))
+        self.assertFalse(sc.is_newer_version("1.0.0", "1.0.0"))
+        self.assertFalse(sc.is_newer_version("1.0.0", "1.0.1"))
+        self.assertFalse(sc.is_newer_version("", "1.0.0"))
+        self.assertFalse(sc.is_newer_version("garbage", "1.0.0"))
+
+    def test_local_version_is_read_from_the_version_file(self):
+        self.assertRegex(sc.app_version(), r"^\d+\.\d+")
+
+    def test_protected_user_files_are_never_updated(self):
+        for rel in ("curator/config.json", "curator/.curator_token.json",
+                    "curator/appearance.json", "curator/snapshots/plays.jsonl",
+                    "curator/backups/code.zip", "curator/edits/all-time-top100.json",
+                    "curator/toastify-watch.ps1", "AGENT_NOTES.md", "../outside.txt",
+                    "curator/../evil.py", "C:/Windows/evil.py", "other/config.json",
+                    "other/my_token.json"):
+            self.assertFalse(sc.update_allows(rel), rel)
+        for rel in ("VERSION", "curator/curator.py", "curator/curator_gui.py",
+                    "SETUP.md", "curator/edits/example-plan.json",
+                    "curator/branding/curator.ico"):
+            self.assertTrue(sc.update_allows(rel), rel)
+
+    def test_apply_update_zip_writes_code_and_keeps_user_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "curator" / "snapshots").mkdir(parents=True)
+            (root / "curator" / "config.json").write_text('{"mine": 1}', encoding="utf-8")
+            (root / "curator" / "appearance.json").write_text('{"accent": "#a855f7"}', encoding="utf-8")
+            (root / "curator" / "snapshots" / "plays.jsonl").write_text("play\n", encoding="utf-8")
+            (root / "curator" / "curator.py").write_text("old code", encoding="utf-8")
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as bundle:
+                bundle.writestr("Curator-main/VERSION", "1.2.3\n")
+                bundle.writestr("Curator-main/curator/curator.py", "new code")
+                bundle.writestr("Curator-main/curator/config.json", "OVERWRITTEN")
+                bundle.writestr("Curator-main/curator/appearance.json", "OVERWRITTEN")
+                bundle.writestr("Curator-main/curator/snapshots/plays.jsonl", "OVERWRITTEN")
+                bundle.writestr("Curator-main/curator/edits/mine.json", "OVERWRITTEN")
+                bundle.writestr("Curator-main/curator/edits/example-plan.json", "{}")
+            changed = sc.apply_update_zip(buf.getvalue(), root=root)
+            self.assertEqual((root / "curator" / "curator.py").read_text(encoding="utf-8"), "new code")
+            self.assertEqual((root / "VERSION").read_text(encoding="utf-8").strip(), "1.2.3")
+            self.assertEqual((root / "curator" / "config.json").read_text(encoding="utf-8"), '{"mine": 1}')
+            self.assertEqual((root / "curator" / "appearance.json").read_text(encoding="utf-8"),
+                             '{"accent": "#a855f7"}')
+            self.assertEqual((root / "curator" / "snapshots" / "plays.jsonl").read_text(encoding="utf-8"),
+                             "play\n")
+            self.assertFalse((root / "curator" / "edits" / "mine.json").exists(),
+                             "a personal edit recipe is never written by an update")
+            self.assertIn("curator/curator.py", changed)
+            self.assertNotIn("curator/config.json", changed)
+
+    def test_garbage_archive_is_refused(self):
+        with self.assertRaises(sc.PlanError):
+            sc.apply_update_zip(b"not a zip", root=Path(tempfile.gettempdir()))
 
 
 if __name__ == "__main__":

@@ -10,6 +10,8 @@
   "voice_buffer_seconds": 8,
   "idle_seconds": 10,
   "confirm_destructive": true,
+  "auto_update": false,
+  "headless": false,
   "hold_key": "numpad_enter",
   "hold_key_global": false,
   "local_stt": {
