@@ -43,7 +43,7 @@ window is 500 x 284 px by default.
 | **cover** | current album art, left of the title. Spans from the top of the title down to the bottom of the progress bar |
 | **progress bar** | white fill up to a small black playhead. The current time sits above the playhead; the full track length is printed in white at the far right. The bar stops just short of the total |
 | **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off |
-| **`Mic`** | opens/closes the microphone (green/amber). Not needed to talk - holds work anyway |
+| **`Mic`** | voice activation on/off: lit = listening hands-free for `system command`, quiet amber = push-to-talk only |
 | **`Cmds`** | full command reference card (also by saying/typing `commands`, `show commands` or `help`) |
 | **`Theme`** | live appearance editor: colours, art size, font size, window size |
 | **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
@@ -61,46 +61,49 @@ window is 500 x 284 px by default.
 | --- | --- |
 | **Hold numpad Enter**, speak, **release** | that clip is recognised and run |
 | Press **main Enter** | still submits the text box (typing is unaffected) |
-| Type `system command` (or hold the key and say it) | **turns the mic on**: listens hands-free for 15 s, so the next thing you say is the request - no catchphrase needed |
-| Click **Mic** | same as `system command`: lit = listening (hands-free, 15 s), quiet amber = push-to-talk only; click again to close early |
+| Say **`system command`** (hands-free) | **activation voice command**: opens hands-free input for 15 s - the next thing you say is the request, no key held |
+| Say **`system command play sarcoma`** | activates and runs the request in one breath |
+| Click **Mic** | voice activation off/on: lit = listening for `system command`, quiet amber = push-to-talk only |
 
 - Only what you say **while holding** is sent; the buffer starts fresh on key-down
   and keeps 150 ms of run-up so the first syllable is not clipped.
-- By default nothing listens hands-free: ambient conversation cannot trigger a
-  command.
 - The hold only works while the Curator window is focused; numpad Enter behaves
   normally in every other app.
 
-### Listening window (`system command`)
+### Voice activation (`system command`)
 
-`system command` turns the mic on and keeps it open just long enough to hear your
-request:
+Curator listens hands-free for one phrase - **`system command`** - whenever voice
+activation is on (on at launch; **`Mic`** turns it off/on):
 
 ```
-system command            <- opens the mic (Mic button lights up)
-play sarcoma              <- heard hands-free, runs as-is
+system command          <- heard hands-free: log says "listening - say your command"
+play sarcoma            <- the request, heard hands-free and run as-is
 ```
 
-- The window stays open for **15 seconds** (`LISTEN_SECONDS` in `curator_gui.py`).
-  Every request heard in it restarts the 15 s, and speech above the wake level
-  keeps it open while you talk - it cannot close mid-request.
-- When it runs out it closes on its own: the log shows `mic off - listening timed
-  out`, the Mic button goes quiet, and the mic is back to push-to-talk only.
-  **Mic** (or `stop listening`) closes it immediately.
-- Inside the window you do **not** need the catchphrase - whatever you say is the
-  request. `system command <request>` still works too (the words are stripped).
-- Saying/typing `system command` again while the window is open just resets the
-  15 s. On its own it never opens the Commands card (that is the **Cmds** button,
-  or `commands` / `help`).
-- Nothing is saved: every launch starts with the mic closed, and there is no
-  `wake on` / `wake off` command any more.
+or in one breath: `system command play sarcoma`.
+
+- Hearing `system command` opens the **hands-free input window** for **15 seconds**
+  (`LISTEN_SECONDS` in `curator_gui.py`). Inside the window whatever you say is the
+  request - no catchphrase needed. Each request heard, and speech above the wake
+  level, restarts the 15 s so it cannot cut you off mid-request.
+- After **15 s of quiet** the window closes by itself (log: `hands-free input
+  closed - say 'system command' again`) and the mic is back to listening for
+  `system command` only.
+- Anything heard outside the window that is not `system command` is ignored and
+  not even written to the log.
+- Saying `system command` again inside the window just resets the 15 s. It never
+  opens the Commands card (that is the **Cmds** button, or `commands` / `help`).
+- **Mic** turns voice activation off (Mic amber - push-to-talk only) or back on;
+  inside the input window `stop listening` turns it off too. Every launch starts
+  with it on, and there is no `wake on` / `wake off` command any more.
 - Typed or held input may start with the catchphrase too - `system command next`
   runs `next`; only a phrase that *starts* with it is stripped, so `play system
   command` still searches for that title.
-- **Push-to-talk and typing still work without the catchphrase** - a held clip or
-  a typed line counts as an explicit request.
-- Cost: while the window is open the mic listens hands-free and transcribes what
-  it hears (locally, via `tiny.en`); it closes by itself when idle.
+- **Push-to-talk and typing still work at any time** - a held clip or a typed line
+  counts as an explicit request.
+- Cost: while voice activation is on, the mic listens hands-free and transcribes
+  what it hears (locally, via `tiny.en`) to look for the phrase; turn **Mic** off
+  for push-to-talk only.
 
 ---
 

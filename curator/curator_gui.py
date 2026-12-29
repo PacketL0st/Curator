@@ -1024,7 +1024,8 @@ class CuratorApp:
         self._last_action = ""       # what `undo` reverts
         self._allow_prev = True      # Spotify's disallows for the current context
         self._allow_next = True
-        self._wake = False           # listening window open? ("system command" / Mic)
+        self._voice_on = True        # listening hands-free for "system command" (Mic)
+        self._wake = False           # hands-free input window open? ("system command" heard)
         self._listen_until = 0.0     # monotonic deadline; each heard request pushes it out
         self._voice_threshold = int(self.session.config.get("voice_threshold", 900))
         self._voice_lock = threading.Lock()   # one listener at a time, always
@@ -1179,7 +1180,7 @@ class CuratorApp:
         tools = tk.Frame(card, bg=PANEL)
         tools.pack(fill="x", padx=7, pady=(3, 6))
         self.mic_btn = flat_button(tools, "Mic", command=self.toggle_mic, width=4,
-                                   fg=OK if self._wake else WARN)
+                                   fg=ACCENT2 if self._voice_on else WARN)
         flat_button(tools, "Cmds", command=self.open_commands, fg=ACCENT2, padx=3)
         self.theme_btn = flat_button(tools, "Theme", command=self.open_editor, fg=ACCENT)
         flat_button(tools, "Setup", command=self.open_settings, fg=MUTED, padx=(3, 0))
@@ -1828,35 +1829,57 @@ class CuratorApp:
             return text[found + len(wake):].strip(" ,.-")
         return None
 
-    def set_wake(self, on: bool, note: str = "") -> None:
-        """Open or close the listening window ("system command" / the Mic button).
+    def set_voice(self, on: bool) -> None:
+        """Voice activation on/off (the Mic button): listen hands-free for "system command".
 
-        Open: the listener goes hands-free (control "arm") for LISTEN_SECONDS, so
-        the request itself is heard without a held key; every request heard in the
-        window pushes the deadline out again, and loud speech keeps it open while
-        you talk. Closed: the listener is back to push-to-talk only (control
-        "idle"). Nothing is saved - the window always closes on its own.
+        On: the listener goes hands-free (control "arm") and waits for the
+        activation phrase only. Off: any open input window closes and the listener
+        is back to push-to-talk only (control "idle"). Not saved - every launch
+        starts with voice activation on.
+        """
+        if on == self._voice_on:
+            return
+        self._voice_on = on
+        if not on:
+            self.set_wake(False, "")             # silent: the mic-off line says it all
+        self._write_control("arm" if on else "idle")
+        self._sync_mic_btn()
+        self.write("mic on - say 'system command' then your command" if on
+                   else "mic off - push-to-talk only", "info")
+
+    def set_wake(self, on: bool, note: "str | None" = None) -> None:
+        """Open or close the hands-free input window (no listener control needed).
+
+        Open: whatever is heard is the request itself for LISTEN_SECONDS; each
+        request heard (and speech above the wake level) pushes the deadline out.
+        Closed: back to standby - the listener keeps watching for "system command".
         """
         if on == self._wake:
             return
         self._wake = on
         self._listen_until = time.monotonic() + LISTEN_SECONDS if on else 0.0
-        self.write(note or ("listening - say your command" if on else "mic off"), "info")
+        if note is None:
+            note = "listening - say your command" if on else ""
+        if note:
+            self.write(note, "info")
         self._sync_mic_btn()
-        self._write_control("arm" if on else "idle")
-        self.set_status("listening", OK)
 
-    def wake_up(self) -> None:
-        """Bare "system command" (or Mic): open the listening window for a request.
+    def wake_up(self, announce: bool = True) -> None:
+        """Activation ("system command"): open the hands-free input window.
 
-        No mode to switch on first and no window opens: the mic listens hands-free
-        for LISTEN_SECONDS to hear the request itself and closes on its own.
+        Heard hands-free, typed or sent with the hold key. Turns voice activation
+        on if it was off (Mic amber), opens the input window for LISTEN_SECONDS -
+        never a window on screen. "system command next" opens it quietly: the
+        request itself is the feedback.
         """
+        if not self._voice_on:
+            self.set_voice(True)
         if not self._wake:
-            self.set_wake(True)
+            self.set_wake(True, "listening - say your command" if announce else "")
         else:
             self._listen_until = time.monotonic() + LISTEN_SECONDS
-            self.write("listening - say your command", "info")
+            if announce:
+                self.write("listening - say your command", "info")
 
     def restart_listener(self) -> None:
         """Drop the current listener and start one with the right mode.
@@ -2099,21 +2122,17 @@ class CuratorApp:
             self._hold_end()
 
     def toggle_mic(self) -> None:
-        """The Mic button: opens the listening window, or closes it if it is open.
-
-        Same switch as saying "system command" on its own: open = hands-free for
-        LISTEN_SECONDS, closed = push-to-talk only.
-        """
-        self.set_wake(not self._wake)
+        """The Mic button: voice activation off/on - listening for "system command"."""
+        self.set_voice(not self._voice_on)
 
 
     def _sync_mic_btn(self) -> None:
         """Lit and accent-coloured while listening, quiet amber when it is off."""
         if getattr(self, "mic_btn", None) is None:
             return
-        resting = blend(ACCENT2, PANEL2, 0.25) if self._wake else button_face()
+        resting = blend(ACCENT2, PANEL2, 0.25) if self._voice_on else button_face()
         self.mic_btn._resting_bg = resting           # noqa: SLF001 - see pressable()
-        self.mic_btn.configure(bg=resting, fg=ACCENT2 if self._wake else WARN,
+        self.mic_btn.configure(bg=resting, fg=ACCENT2 if self._voice_on else WARN,
                                activebackground=pressed_shade(resting))
 
     def start_voice(self) -> None:
@@ -2144,7 +2163,7 @@ class CuratorApp:
         try:
             proc = sc._start_listener(
                 int(cfg.get("mic_device", 0)),
-                auto=False,               # hands-free only while the listening window is open
+                auto=False,               # hands-free via the "arm" control while listening
                 control=self.control,
                 threshold=self._voice_threshold,
                 silence_ms=int(cfg.get("voice_silence_ms", 300)),
@@ -2189,7 +2208,7 @@ class CuratorApp:
                 continue
             if line == "READY":
                 self._mic_ready = True      # commands are only safe from here on
-                if self._wake:              # restarted mid-window: listen hands-free again
+                if self._voice_on:          # (re)started: listen for "system command"
                     self._write_control("arm")
                 self.set_status(*self._status_text)   # drop "mic starting..." at once
                 if self._hold_pending:      # key went down during startup
@@ -2209,9 +2228,8 @@ class CuratorApp:
                 spoken = (sc._local_transcribe(clip, self.session.config, hotwords)
                           or sc._cloud_transcribe(clip, self.session.config, hotwords))
                 if spoken:
-                    self.events.put(("heard", spoken))
                     self.handle(spoken)
-                else:
+                elif time.monotonic() - self._from_hold_at < 8:
                     # push-to-talk on an empty clip (key held silently) must say so
                     self.events.put(("info", "heard nothing"))
                 continue
@@ -2219,7 +2237,6 @@ class CuratorApp:
                 line = line[5:].strip()
             if not line or not plausible_speech(line):
                 continue                      # diagnostics, not speech
-            self.events.put(("heard", line))
             self.handle(line)
         self.events.put(("off", ("mic off \u00b7 typing still works", WARN)))
 
@@ -2228,30 +2245,48 @@ class CuratorApp:
 
         `explicit` marks input the user typed or sent with the push-to-talk key.
 
-        While the listening window is open ("system command" or Mic) whatever is
-        heard IS the request - the catchphrase is optional and stripped if it is
-        there. Said or typed on its own, "system command" opens (or keeps open) the
-        window instead of running anything or opening the Commands card (that is
-        the Cmds button, or `commands` / `help`).
+        While the hands-free input window is open, whatever is heard IS the request
+        - the catchphrase is optional and stripped if it is there. In standby only
+        "system command ..." is acted on: on its own it opens the input window, with
+        a request it opens it and runs the request. Other standby speech is ignored
+        and not even logged. Commands card = the Cmds button, or `commands` / `help`.
         """
         from_hold = explicit or (time.monotonic() - self._from_hold_at < 8)
         self._from_hold_at = 0.0
-        if self._wake and not from_hold:
+        activated = False
+        if from_hold:
+            # typed or push-to-talk: a direct request; a leading catchphrase is stripped
+            if " ".join(str(phrase).lower().split()).startswith(self.wake_phrase()):
+                stripped = self.strip_wake(phrase)
+                if not stripped:
+                    self.events.put(("heard", phrase))
+                    self.events.put(("wakeup", True))
+                    return
+                phrase = stripped
+        elif self._wake:
+            # hands-free input window open: the request is spoken as-is
             stripped = self.strip_wake(phrase)
             if stripped is not None:
-                phrase = stripped
-                if not phrase:
-                    self.events.put(("wakeup", None))   # catchphrase again: stay listening
+                if not stripped:
+                    self.events.put(("heard", phrase))
+                    self.events.put(("wakeup", True))
                     return
-        elif from_hold and " ".join(str(phrase).lower().split()).startswith(self.wake_phrase()):
-            stripped = self.strip_wake(phrase)   # typed / held "system command ..."
+                phrase = stripped
+        else:
+            # standby: "system command" is the activation voice command
+            stripped = self.strip_wake(phrase)
+            if stripped is None:
+                return                     # not for the mic: ignored, not even logged
             if not stripped:
-                self.events.put(("wakeup", None))   # catchphrase alone: open the mic
+                self.events.put(("heard", phrase))
+                self.events.put(("wakeup", True))
                 return
             phrase = stripped
-        elif not from_hold:
-            return                     # stray hands-free clip, window closed: ignore it
+            activated = True               # "system command <request>": activate as well
+        self.events.put(("heard", phrase))
         self.events.put(("history", phrase))
+        if activated:
+            self.events.put(("wakeup", False))   # quiet: the request itself is the feedback
         try:
             self._handle(phrase)
         except Exception as exc:  # noqa: BLE001 - a worker must never fail silently
@@ -2398,7 +2433,6 @@ class CuratorApp:
         self.hist_pos = len(self.history)
         self.entry.delete(0, "end")
         self.log.see("end")                # typing a command returns to the newest row
-        self.events.put(("heard", text))
         threading.Thread(target=self.handle, args=(text,), kwargs={"explicit": True},
                          daemon=True).start()
 
@@ -2652,7 +2686,8 @@ class CuratorApp:
             while True:
                 kind, payload = self.events.get_nowait()
                 if kind == "level":
-                    self._draw_dot(payload)
+                    if self._wake or self._holding:
+                        self._draw_dot(payload)   # the ring only fills while it takes input
                     if self._wake and payload >= self._voice_threshold:
                         # speaking keeps the window open - never cut off mid-request
                         self._listen_until = time.monotonic() + LISTEN_SECONDS
@@ -2661,13 +2696,13 @@ class CuratorApp:
                 elif kind == "help":
                     self.open_commands()
                 elif kind == "wakeup":
-                    self.wake_up()
+                    self.wake_up(payload is not False)
                 elif kind == "listened":
                     if self._wake:               # a request was heard: restart the countdown
                         self._listen_until = time.monotonic() + LISTEN_SECONDS
                 elif kind == "disarm":
-                    if self._wake:
-                        self.set_wake(False)
+                    if self._voice_on:
+                        self.set_voice(False)        # "stop listening": Mic off
                     else:
                         self.write("mic is not listening", "info")
                 elif kind == "now":
@@ -2701,7 +2736,7 @@ class CuratorApp:
             pass
         if (self._wake and not self._holding
                 and time.monotonic() >= self._listen_until):
-            self.set_wake(False, "mic off - listening timed out")
+            self.set_wake(False, "hands-free input closed - say 'system command' again")
 
     def _hotwords(self) -> str:
         """Titles fed to the recognizer so it hears song names correctly.

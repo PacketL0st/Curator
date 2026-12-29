@@ -35,7 +35,7 @@ py -3 curator.py voice
 
 **Phrases:** play · resume · pause · stop · next · skip · previous · back · **replay** (also: play last · last song · play it again) · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
 
-The **Cmds** button - or typing/saying `commands`, `show commands`, `list commands` or `help` - opens the reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it. **`system command` does not open it**: on its own it turns the mic on hands-free for **15 s** (`LISTEN_SECONDS`, same as the Mic button) - the next thing you say is the request, no catchphrase needed, and the window closes itself after 15 s of quiet; followed by a request (`system command next`) it runs that request. There is no `wake on` / `wake off` command.
+The **Cmds** button - or typing/saying `commands`, `show commands`, `list commands` or `help` - opens the reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it. **`system command` does not open it**: it is the activation voice command - heard hands-free (voice activation is on by default) it opens the hands-free input window for **15 s** (`LISTEN_SECONDS`) and the next thing you say is the request, no catchphrase needed; the window closes itself after 15 s of quiet and the mic goes back to listening for `system command` only. `system command <request>` runs the request. There is no `wake on` / `wake off` command.
 
 `queue playlist` / `queue artist` add the first **20** tracks one at a time, because Spotify's queue endpoint accepts single tracks only.
 
@@ -72,19 +72,19 @@ Borderless: no OS title bar, so the header carries **– minimise** and **✕ cl
 
 Under the track sit three compact buttons: **Mic**, **Cmds** (Commands window) and **Theme** (Appearance).
 
-**Mic** opens and closes the **listening window**: lit = listening hands-free (15 s, `LISTEN_SECONDS`, extended by every request heard and by speech above the wake level), quiet amber = push-to-talk only. Clicking it again closes the window early (`mic off`). The same window opens when you say/type `system command` on its own.
+**Mic** turns **voice activation** off/on: lit = listening hands-free for `system command`, quiet amber = push-to-talk only. It is on at launch; turning it off also closes any open input window (`mic off - push-to-talk only`), and `stop listening` said inside that window does the same.
 
 ### Push to talk (numpad Enter)
 
 **Hold numpad Enter → talk → release.** The request is recognised on release and only what you said while the key was down is sent (the buffer is flushed the moment the key goes down, so an earlier sentence can't leak into it). The header reads **Recording** (red) while held, then goes blank again — there is no "listening" state to show.
 
-**This is the normal way voice is taken.** Hands-free listening is off until the listening window is open (`system command` or **Mic**): the listener is started without `--auto` and only goes hands-free when the GUI sends it the `arm` control command, so ambient conversation cannot trigger a command. The window closes itself after 15 s of quiet (`idle`), and a launch always starts with it closed.
+**This is the normal way voice is taken.** Voice activation is on at launch: the listener runs hands-free (the GUI sends it the `arm` control command when it is ready) and watches for `system command` only - ambient conversation cannot trigger a command. **Mic** sends `idle` and returns to push-to-talk only. The hands-free input window that `system command` opens closes itself after 15 s of quiet.
 
 | Key | Does |
 | --- | --- |
 | **numpad Enter** (held) | records; sending happens on release |
 | **main Enter** | still submits the text box — unaffected |
-| **Mic** button | opens/closes the listening window: lit = listening hands-free, amber = push-to-talk only |
+| **Mic** button | voice activation off/on: lit = listening for `system command`, amber = push-to-talk only |
 
 Tk cannot tell numpad Enter from the main Enter (both arrive as keysym `Return`), so the curator watches the physical key with a low-level keyboard hook and swallows it only while its own window is focused — numpad Enter keeps working normally in every other app. Auto-repeat is ignored, and leaving the window ends a hold instead of recording forever.
 
@@ -119,7 +119,7 @@ The box under the track card is one merged list: **commands and their results to
 | **↑ / ↓** | recalls the previous/next command into the input box **and** walks the log with it, one line per press |
 | typing a command | jumps the log back to the newest row |
 
-If you scroll back, new feedback does **not** yank the view forward — it stays where you are reading until you scroll to the bottom (or type something). Pressing **Cmds**, or typing/saying `commands` or `help`, opens the full reference in its own window — `system command` does not: on its own it opens the 15 s listening window (the mic listens hands-free for your request, then closes itself), and `system command <request>` just runs the request.
+If you scroll back, new feedback does **not** yank the view forward — it stays where you are reading until you scroll to the bottom (or type something). Pressing **Cmds**, or typing/saying `commands` or `help`, opens the full reference in its own window — `system command` does not: it is the activation voice command (hearing it opens the 15 s hands-free input window for your request, then it closes itself), and `system command <request>` just runs the request.
 
 The ring in the top-right shows the microphone:
 
@@ -130,7 +130,7 @@ The ring in the top-right shows the microphone:
 | Circle with a slash + amber `mic off · typing still works` | nothing is recording; typing still works, and the app retries on its own |
 | Slashed circle + `mic off · click Mic` | retries used up — click **Mic** |
 
-**Mic** opens and closes the listening window (lit = listening hands-free for up to 15 s, amber = push-to-talk only); click it again to close the window early. It has nothing to do with when a push-to-talk clip is sent — that is the numpad Enter hold.
+**Mic** turns voice activation off/on (lit = listening hands-free for `system command`, amber = push-to-talk only). It has nothing to do with when a push-to-talk clip is sent — that is the numpad Enter hold.
 
 ### Voice pipeline: where the delay actually is
 
