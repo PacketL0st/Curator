@@ -1210,6 +1210,18 @@ class WindowSmokeTests(unittest.TestCase):
             (self.app._hidden, self.app._playing, self.app._total_ms,
              self.app._progress_ms, self.app._synced) = saved
 
+    def test_only_queue_commands_reread_the_up_next_list(self):
+        old_refresh = self.app.refresh_now
+        calls: list = []
+        self.app.refresh_now = lambda queue=True: calls.append(queue)
+        try:
+            self.app.run_command("volume 50")
+            self.app.run_command("pause")
+        finally:
+            self.app.refresh_now = old_refresh
+        self.assertEqual(calls, [False, False],
+                         "a volume / pause command leaves the queue alone")
+
     def test_what_is_playing_polls_once(self):
         old_poll = self.app.poll_player
         old_refresh = self.app.refresh_now

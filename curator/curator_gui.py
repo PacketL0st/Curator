@@ -429,6 +429,11 @@ POLL_QUEUE = 60.0                # up-next refresh cadence while playing (one ex
 POLL_QUEUE_PAUSED = 180.0        # ...while paused: only an action here can change it
 QUEUE_SETTLE = 3.0               # after a queue/play command, re-read the queue this long
 UNDO_STEPS = 3                   # how many actions `undo` remembers
+# Commands that can change the up-next list: only these re-read the queue after
+# running (refresh_now(queue=True)). A volume / pause / like / seek leaves it be.
+QUEUE_ACTIONS = {"play", "song", "queue", "queueplaylist", "queueartist", "mix",
+                 "album", "artist", "undo", "next", "prev", "replay",
+                 "clearqueue", "skipqueued"}
 CANCEL_WATCH_MS = 20000          # poll fast this close to a track end while an undo-skip waits
 TITLE_GAP_CHARS = 5              # blank space kept between the two titles, in characters
 NEXT_SHARE = 0.45                # most of the card width the up-next block may take
@@ -4010,6 +4015,7 @@ class CuratorApp:
         """Execute one classified request; failures land in the log, never raise."""
         self.debug(f"run: {phrase!r}")
         self._command_refreshed = False
+        self._command_wants_queue = True   # unknown actions refresh everything
         try:
             self._handle(phrase)
         except Exception as exc:  # noqa: BLE001 - a worker must never fail silently
@@ -4017,7 +4023,8 @@ class CuratorApp:
             self.events.put(("err", f"{type(exc).__name__}: {exc}"))
         finally:
             if not self._command_refreshed:
-                self.refresh_now()         # show the result without waiting
+                # only a queue-changing command re-reads the up-next list
+                self.refresh_now(queue=self._command_wants_queue)
 
     def _handle(self, phrase: str) -> None:
         action = sc._match_phrase(phrase)
@@ -4053,6 +4060,8 @@ class CuratorApp:
         if action == "close":
             self.events.put(("close", None))
             return
+        # only a queue-changing action re-reads the up-next list (QUEUE_ACTIONS)
+        self._command_wants_queue = action.split(":")[0] in QUEUE_ACTIONS
         try:
             snap = self._snap()                # player state before this action
             if action == "player":
