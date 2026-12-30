@@ -344,7 +344,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (80),
+**Tests:** `py -3 curator\tests\test_voice.py` (89),
 `test_matcher.py` (52), `test_gui_smoke.py` (148), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens

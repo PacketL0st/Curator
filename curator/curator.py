@@ -4568,13 +4568,40 @@ def stt_prompt() -> str:
     return STT_PROMPT + (", " + ", ".join(extra) if extra else "")
 
 
+#: What may follow "spot" in a real mis-hearing of "spotify": the "i-f" tail.
+#: "spot of" leaves "of", "spotted" leaves "et", "spiteful" has no spot start.
+_SPOTIFY_TAIL_RE = re.compile(r"[ia]?f[iy]?")
+
+
+def _wake_letters(text: str) -> str:
+    """Lower-case a-z only, ph read as f, d read as t, doubled letters collapsed."""
+    letters = re.sub(r"[^a-z]", "", str(text).lower()).replace("ph", "f").replace("d", "t")
+    return re.sub(r"(.)\1+", r"\1", letters)
+
+
+def _looks_like_spotify(letters: str) -> bool:
+    """True when `letters` has the "spot-i-f" shape of the word spotify.
+
+    Covers the real recognizer spellings: spotify, spotifi, spotiphy, "spot if I"
+    (spotifi), "spot a fi" (spotafi), spodify (d read as t -> spotify). The old
+    s-p-t-f consonant-skeleton test also accepted ordinary phrases and woke the
+    mic on them: "a spot of tea" (spotof), "spit of rain", "spotted", "spite".
+    Those leave something other than the short i-f tail after "spot".
+    """
+    if not letters.startswith("spot"):
+        return False
+    tail = letters[4:]
+    return bool(tail) and _SPOTIFY_TAIL_RE.fullmatch(tail) is not None
+
+
 def _wake_is_spotify(joined: str) -> bool:
     """True when the letters sound like "spotify" (optionally after a filler)."""
-    if _sound_key(joined) == "sptf":
+    letters = _wake_letters(joined)
+    if _looks_like_spotify(letters):
         return True
     for filler in _WAKE_FILLERS:
-        if joined.startswith(filler) and len(joined) > len(filler):
-            if _sound_key(joined[len(filler):]) == "sptf":
+        if letters.startswith(filler) and len(letters) > len(filler):
+            if _looks_like_spotify(letters[len(filler):]):
                 return True
     return False
 
@@ -4634,9 +4661,14 @@ def split_wake(text: str) -> Optional[tuple]:
                 break
             hit = _wake_is_spotify(joined)
             if not hit and end == start + 1:
-                # "hey spot": a clipped "spotify" right after the hey
-                hit = (_sound_key(tokens[start].group(0)) == "h"
-                       and _sound_key(tokens[end].group(0)) == "spt")
+                # "hey spot": a clipped "spotify" right after a real hey-word.
+                # The second word must be a "spot..." form: a bare s-p-t
+                # skeleton also caught "hey speed", "hey spit", "he sped",
+                # "hi speed" and "hey spout", then ran the rest as a command.
+                first = tokens[start].group(0).lower()
+                second = tokens[end].group(0).lower()
+                hit = (re.fullmatch(r"h[ae]y+", first) is not None
+                       and _wake_letters(second) in ("spot", "spots", "spoti", "spoty"))
             if hit:
                 # "spot if i" hits on "spot if"; take the dangling "i" too
                 while end + 1 < len(tokens) and len(joined) < 16:

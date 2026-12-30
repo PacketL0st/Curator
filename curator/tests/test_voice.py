@@ -222,6 +222,18 @@ class SplitWakeTests(unittest.TestCase):
                        "next", "hey, does Monday work?"):
             self.assertIsNone(sc.split_wake(phrase), phrase)
 
+    def test_everyday_sentences_with_similar_words_never_activate_the_mic(self):
+        # Regression: the old s-p-t-f consonant skeleton matched ordinary words,
+        # woke the mic and even ran the rest of the sentence as a command
+        # ("hey speed it up" -> request "it up", "a spot of tea" -> "tea").
+        for phrase in ("a spot of tea", "spot of lunch", "and spot of rain",
+                       "a spit of rain", "spit of rain", "spotted", "spite",
+                       "spiteful", "hey speed it up", "hey, speed it up",
+                       "hey spit it out", "hey spout", "he sped off", "hi speed",
+                       "hey, in spite of that", "he spotted me", "a special treat",
+                       "the speed of light", "he spoke about it", "a spotted dog"):
+            self.assertIsNone(sc.split_wake(phrase), phrase)
+
     def test_wake_inside_a_longer_phrase_keeps_the_text_before_it(self):
         self.assertEqual(sc.split_wake("play system command"), ("play", ""))
         self.assertEqual(sc.split_wake("play hey spotify"), ("play", ""))

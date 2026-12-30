@@ -411,8 +411,8 @@ py -3 curator\tests\test_gui_smoke.py
 
 - `selftest`: offline engine checks. `test_matcher` (52): command matching, queue, mix dedupe,
   playback, undo, confirmed writes, like/unlike copies, the Spotifast client bridge.
-  `test_voice` (80): echo filter, endpoint,
-  wake-phrase matching and the configurable activation phrases, ring buffer,
+  `test_voice` (89): echo filter, endpoint,
+  wake-phrase matching (incl. no false wakes on every-day words) and the configurable activation phrases, ring buffer,
   quota lock, whisper loading. `test_gui_smoke` (148): the real Tk window, panels,
   editor, wizard (incl. the voice-model step), log rows, the fade-in launch.
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
