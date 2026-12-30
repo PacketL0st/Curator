@@ -694,6 +694,15 @@ class IconButton(tk.Canvas):
     """
 
     WIDTH, HEIGHT = 26, 18
+    # Tk paints these primitives a pixel or two up-left of the coordinates it is
+    # given, and the prev/next bar + triangle pair is not symmetric about cx, so
+    # the artwork sat visibly off-centre inside its button. Measured from captured
+    # pixels (face margins in the 26x18 interior): prev had 6 px left / 9 right
+    # and 4 top / 6 bottom, next 4/6 top-bottom, pause 9/11 left-right and 3/5
+    # top-bottom; play was already 9/9 and 4/5 (9 px tall cannot split 18 evenly).
+    # The nudge per icon puts the painted box dead centre, and the same numbers
+    # hold for the 32x22 Larger Buttons interior (measured there too).
+    NUDGE = {"prev": (1, 1), "next": (0, 1), "play": (0, 0), "pause": (1, 1)}
 
     def __init__(self, master, icon: str, command):
         # Larger buttons (Accessibility) grows the transport a little too.
@@ -735,7 +744,8 @@ class IconButton(tk.Canvas):
         self.configure(bg=pressed_shade(face) if self._pressed else face)
         self.delete("all")
         dy = 1 if self._pressed else 0      # the icon sinks a pixel while held
-        cx, cy = self.WIDTH // 2, self.HEIGHT // 2
+        ox, oy = self.NUDGE.get(self.icon, (0, 0))
+        cx, cy = self.WIDTH // 2 + ox, self.HEIGHT // 2 + oy
         colour = FG if self.enabled else blend(MUTED, PANEL2, 0.55)
         if self.icon == "prev":
             self.create_line(cx - 5, cy - 4 + dy, cx - 5, cy + 4 + dy, fill=colour, width=2)

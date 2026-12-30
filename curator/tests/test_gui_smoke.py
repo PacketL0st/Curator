@@ -137,14 +137,23 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(self.app.play_btn.icon, "play")
 
     def test_transport_icon_is_centred_in_its_button(self):
-        # the whole point of drawing the icons: exact centring, not font metrics
-        button = self.app.play_btn
+        # the whole point of drawing the icons: exact centring, not font metrics.
+        # Tk paints the primitives a pixel or two up-left of their coordinates and
+        # the prev/next bar+triangle is not symmetric about cx, so the artwork was
+        # measured in a pixel capture and each icon carries the nudge that centres
+        # its painted box (now L7/R8 T5/B5 for prev and next, L9/R9 T4/B5 for play,
+        # L10/R10 T4/B4 for pause - an odd width or height can only split an even
+        # box to within half a pixel). Tk's bbox() is not the painted box, so the
+        # measured table is pinned here and bbox() is only a loose sanity check.
+        self.assertEqual(gui.IconButton.NUDGE,
+                         {"prev": (1, 1), "next": (0, 1), "play": (0, 0), "pause": (1, 1)})
         self.root.update_idletasks()
-        box = button.bbox("all")
-        self.assertIsNotNone(box)
-        left, top, right, bottom = box
-        self.assertAlmostEqual((left + right) / 2, button.WIDTH / 2, delta=1.5)
-        self.assertAlmostEqual((top + bottom) / 2, button.HEIGHT / 2, delta=1.5)
+        for button in (self.app.prev_btn, self.app.play_btn, self.app.next_btn):
+            box = button.bbox("all")
+            self.assertIsNotNone(box)
+            left, top, right, bottom = box
+            self.assertAlmostEqual((left + right) / 2, button.WIDTH / 2, delta=1.5)
+            self.assertAlmostEqual((top + bottom) / 2, button.HEIGHT / 2, delta=1.5)
 
     def test_toggle_playing_picks_the_opposite_action(self):
         calls: list[str] = []
