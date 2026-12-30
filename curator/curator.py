@@ -38,6 +38,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import ssl
 import subprocess
@@ -301,8 +302,58 @@ def load_config() -> dict:
     return config
 
 
+def _dpapi_seal(protect: bool, raw: bytes) -> Optional[bytes]:
+    """Seal or open bytes for the signed-in Windows user with DPAPI.
+
+    The token file is encrypted at rest with a key Windows derives for the
+    current user account, so a copied file is useless elsewhere and no key
+    has to live next to it. Returns None when DPAPI is unavailable or refuses
+    (never raises), so callers can fall back or report a clear error.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Blob(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD),
+                        ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+        buf = ctypes.create_string_buffer(raw, len(raw))
+        src = _Blob(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+        out = _Blob()
+        crypt32 = ctypes.windll.crypt32
+        args = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+        if protect:
+            crypt32.CryptProtectData.argtypes = args
+            ok_ = crypt32.CryptProtectData(
+                ctypes.byref(src), ctypes.c_wchar_p("Curator login token"),
+                None, None, None, 0x1, ctypes.byref(out))   # 0x1 = UI_FORBIDDEN
+        else:
+            crypt32.CryptUnprotectData.argtypes = args
+            ok_ = crypt32.CryptUnprotectData(
+                ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out))
+        if not ok_:
+            return None
+        try:
+            return ctypes.string_at(out.pbData, out.cbData)
+        finally:
+            ctypes.windll.kernel32.LocalFree(out.pbData)
+    except Exception:  # noqa: BLE001 - any ctypes surprise falls back cleanly
+        return None
+
+
 def save_token(token: dict) -> None:
-    TOKEN_PATH.write_text(json.dumps(token, indent=2), encoding="utf-8")
+    """Store the OAuth token encrypted at rest for this Windows user (DPAPI)."""
+    raw = json.dumps(token).encode("utf-8")
+    sealed = _dpapi_seal(True, raw)
+    if sealed is not None:
+        payload = {"dpapi": base64.b64encode(sealed).decode("ascii")}
+    else:  # non-Windows fallback: the app is Windows-only, tests may hit this
+        payload = token
+    TOKEN_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     try:  # best effort on Windows; keeps the file private where supported
         os.chmod(TOKEN_PATH, 0o600)
     except OSError:
@@ -319,12 +370,37 @@ def load_token() -> dict:
     if not path.exists():
         raise AuthError("Not logged in yet. Run:  py -3 curator.py login")
     try:
-        token = json.loads(path.read_text(encoding="utf-8"))
+        stored = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise AuthError(
-            "Saved token file is unreadable. Delete .curator_token.json and log in again."
+            "Saved token file is unreadable. Run:  py -3 curator.py logout  then log in again."
         ) from exc
-    if not token.get("refresh_token"):
+    token = stored
+    if isinstance(stored, dict) and "dpapi" in stored and "refresh_token" not in stored:
+        try:
+            blob = base64.b64decode(str(stored["dpapi"]))
+        except (ValueError, TypeError):
+            blob = b""
+        raw = _dpapi_seal(False, blob) if blob else None
+        if raw is None:
+            raise AuthError(
+                "Saved token could not be decrypted: it is encrypted for the Windows "
+                "user who logged in. Log in again:  py -3 curator.py login"
+            )
+        try:
+            token = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AuthError(
+                "Saved token file is unreadable. Run:  py -3 curator.py logout  then log in again."
+            ) from exc
+    elif isinstance(stored, dict) and path == TOKEN_PATH:
+        # A token file from an older build is plain text: seal it in place so
+        # nothing usable sits in the clear on disk after this read.
+        try:
+            save_token(stored)
+        except OSError:
+            pass
+    if not isinstance(token, dict) or not token.get("refresh_token"):
         raise AuthError("Saved token has no refresh token. Run:  py -3 curator.py login")
     return token
 
@@ -486,6 +562,89 @@ def cmd_login(args: argparse.Namespace, config: dict) -> int:
         print(f"  granted scopes: {token['scope']}")
     print(f"  token saved to {TOKEN_PATH.name}")
     return _print_me(Session(config, token))
+
+
+SPOTIFY_WEB = "https://open.spotify.com"
+
+
+def spotify_web_url(uri: str) -> str:
+    """The open.spotify.com page for a Spotify URI - the link back to the content."""
+    parts = str(uri or "").split(":")
+    if (len(parts) == 3 and parts[0] == "spotify" and parts[2]
+            and parts[1] in ("track", "album", "playlist", "artist", "episode", "show")):
+        return f"{SPOTIFY_WEB}/{parts[1]}/{parts[2]}"
+    return ""
+
+
+def cmd_logout(args: argparse.Namespace, session: Optional[Session] = None) -> int:
+    """Disconnect: delete the stored login token so Curator cannot reach the account."""
+    removed: list[str] = []
+    for path in (TOKEN_PATH, LEGACY_TOKEN_PATH):
+        if not path.exists():
+            continue
+        try:
+            path.unlink()
+            removed.append(path.name)
+        except OSError as exc:
+            print(f"  {err('✗')} could not delete {value(path.name)}: {exc}")
+            return 1
+    if removed:
+        print(f"  {ok('✓')} signed out - deleted {value(', '.join(removed))}")
+    else:
+        print("  no stored login token - Curator has no access to disconnect")
+    print(f"  {muted('Revoke the app in your Spotify account as well:')} "
+          f"{value('https://www.spotify.com/account/apps/')}")
+    print(f"  {muted('Delete everything Curator keeps on this PC too:')} "
+          f"{value('py -3 curator.py erase')}")
+    return 0
+
+
+def _erase_targets(include_all: bool) -> list[Path]:
+    """Files Curator created on this PC: login token, library/play logs, backups.
+
+    --all also removes the two settings files (config.json, appearance.json).
+    """
+    targets = [TOKEN_PATH, LEGACY_TOKEN_PATH, HERE / "snapshots", BACKUP_DIR]
+    if include_all:
+        targets += [CONFIG_PATH, HERE / "appearance.json"]
+    return targets
+
+
+def cmd_erase(args: argparse.Namespace, session: Optional[Session] = None) -> int:
+    """Delete every file Curator stored on this PC (disconnect + wipe local data)."""
+    include_all = bool(getattr(args, "all", False))
+    targets = [p for p in _erase_targets(include_all) if p.exists()]
+    if not targets:
+        print("  nothing stored - Curator has no local data to delete")
+        return 0
+    print("  this deletes:")
+    for path in targets:
+        if path.is_dir():
+            count = sum(1 for item in path.rglob("*") if item.is_file())
+            print(f"    {value(path.name + '/')}  {muted(f'({count} files)')}")
+        else:
+            print(f"    {value(path.name)}")
+    if not include_all:
+        print(f"  {muted('kept: config.json, appearance.json (add --all to delete them too)')}")
+    if not getattr(args, "yes", False) and not _confirm("  Delete all of it?"):
+        print("  cancelled - nothing was deleted")
+        return 0
+    failures: list[str] = []
+    for path in targets:
+        try:
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except OSError as exc:
+            failures.append(f"{path.name}: {exc}")
+    if failures:
+        print(f"  {err('✗')} some items could not be deleted (is Curator still running?):")
+        for line in failures:
+            print(f"    {line}")
+        return 1
+    print(f"  {ok('✓')} deleted {len(targets)} items - login token and stored data are gone")
+    return 0
 
 
 # --------------------------------------------------------------------------- #
@@ -1474,7 +1633,7 @@ def cmd_create(args: argparse.Namespace, session: Session) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# All-time collection snapshot + Wrapped ranking
+# All-time collection snapshot + all-time top ranking
 # --------------------------------------------------------------------------- #
 
 
@@ -1679,7 +1838,8 @@ def _dedupe_key(rec: dict) -> tuple[str, str]:
     return (_norm(rec.get("title")), _norm(primary))
 
 
-def cmd_wrapped(args: argparse.Namespace, session: Optional[Session] = None) -> int:
+def cmd_alltime(args: argparse.Namespace, session: Optional[Session] = None) -> int:
+    """Rank an all-time top-N from a collection snapshot (saved + playlists + affinity)."""
     source = Path(args.source)
     if not source.exists():
         raise PlanError(f"No snapshot at {source}. Run:  py -3 curator.py collect")
@@ -4423,7 +4583,7 @@ def split_wake(text: str) -> Optional[tuple]:
     """Split an utterance around a wake phrase: (before, request), or None.
 
     "hey spotify play [SONG]" -> ("", "play [SONG]"); "system command" ->
-    ("", ""); "play spotify wrapped" -> None (a bare "spotify" only counts at
+    ("", ""); "play spotify playlist" -> None (a bare "spotify" only counts at
     the start of what was said). The configured activation phrases (default
     "system command", "hey spotify"; Settings -> Activation Phrases) go through
     WAKE_RE. For the built-in two, while still configured, a sound-alike scan
@@ -5761,12 +5921,14 @@ HELP_GROUPS = [
         ("sync", "append new plays to the log"),
         ("playstats", "summarise the play log"),
         ("collect", "cache library, playlists, ranking"),
-        ("wrapped --top 100", "score an all-time top-N"),
+        ("alltime --top 100", "score an all-time top-N"),
     ]),
     ("setup", [
         ("launch", "start Spotify, Toastify and voice"),
         ("window", "maximise Spotify on the second display"),
         ("login", "authorise or re-authorise"),
+        ("logout", "disconnect: delete the stored login token"),
+        ("erase", "delete all data Curator stored on this PC"),
         ("me", "account check"),
         ("selftest", "offline engine tests"),
         ("update [--check]", "install the newest version (keeps your data)"),
@@ -5889,15 +6051,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_collect = sub.add_parser("collect", help="cache your library, playlists and affinity ranking")
     p_collect.add_argument("--out", default="snapshots/collection.json")
 
-    p_wrapped = sub.add_parser("wrapped", help="score an all-time top-N from a collection snapshot")
-    p_wrapped.add_argument("--source", default="snapshots/collection.json")
-    p_wrapped.add_argument("--top", type=int, default=100)
-    p_wrapped.add_argument("--name", default="All-Time Top 100")
-    p_wrapped.add_argument("--w-saved", type=float, default=300.0, help="weight for being in Liked Songs")
-    p_wrapped.add_argument("--w-playlist", type=float, default=60.0, help="weight per owned playlist containing it")
-    p_wrapped.add_argument("--w-rank", type=float, default=200.0, help="weight for Spotify's long-term rank (scaled to 0..1)")
-    p_wrapped.add_argument("--details", default="snapshots/wrapped-top.json")
-    p_wrapped.add_argument("--recipe", default="snapshots/wrapped-recipe.json")
+    p_alltime = sub.add_parser("alltime", help="score an all-time top-N from a collection snapshot")
+    p_alltime.add_argument("--source", default="snapshots/collection.json")
+    p_alltime.add_argument("--top", type=int, default=100)
+    p_alltime.add_argument("--name", default="All-Time Top 100")
+    p_alltime.add_argument("--w-saved", type=float, default=300.0, help="weight for being in Liked Songs")
+    p_alltime.add_argument("--w-playlist", type=float, default=60.0, help="weight per owned playlist containing it")
+    p_alltime.add_argument("--w-rank", type=float, default=200.0, help="weight for Spotify's long-term rank (scaled to 0..1)")
+    p_alltime.add_argument("--details", default="snapshots/alltime-top.json")
+    p_alltime.add_argument("--recipe", default="snapshots/alltime-recipe.json")
+
+    sub.add_parser("logout", help="disconnect: delete the stored login token")
+    p_erase = sub.add_parser("erase", help="delete all data Curator stored on this PC")
+    p_erase.add_argument("--all", action="store_true",
+                         help="also delete config.json and appearance.json")
+    p_erase.add_argument("--yes", action="store_true", help="skip the confirmation")
 
     p_show = sub.add_parser("show", help="print a playlist's tracks")
     p_show.add_argument("playlist")
@@ -5945,11 +6113,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         if args.cmd == "selftest":
             return _selftest()
+        # Disconnect and erase must work even when nothing is configured or the
+        # saved login is broken, so they run before the config is loaded.
+        if args.cmd == "logout":
+            return cmd_logout(args)
+        if args.cmd == "erase":
+            return cmd_erase(args)
         config = load_config()
         if args.cmd == "login":
             return cmd_login(args, config)
         # These commands never touch the API; don't pay for token loading.
-        no_auth = {"launch", "window", "wrapped", "playstats", "mic", "doctor",
+        no_auth = {"launch", "window", "alltime", "playstats", "mic", "doctor",
                    "skips", "backup", "rollback", "update"}
         session = None if args.cmd in no_auth else Session(config)
         handlers = {
@@ -5979,7 +6153,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "rollback": cmd_rollback,
             "update": cmd_update,
             "collect": cmd_collect,
-            "wrapped": cmd_wrapped,
+            "alltime": cmd_alltime,
             "create": cmd_create,
             "show": cmd_show,
             "search": cmd_search,

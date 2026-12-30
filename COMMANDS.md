@@ -41,7 +41,7 @@ The **Cmds** button - or typing/saying `commands`, `show commands`, `list comman
 
 `queue playlist` / `queue artist` add the first **20** tracks one at a time, because Spotify's queue endpoint accepts single tracks only.
 
-The built-in wake phrases tolerate what recognition writes for them: `hey spotifi`, `hey spot if I`, `hey spotiphy`, `a spotify`, `spodify`, `heyspotify`, a clipped `hey spot` or a clipped `spotify ...` start (the onset trim can drop the first syllable), and `systems command` / `system comand` / `systemcommand` (`sc.split_wake`, see *Additions*). A bare `spotify` only counts at the start of an utterance, so `play spotify wrapped` never activates the mic. That tolerance is on only while the matching built-in phrase is still one of the configured phrases (remove `hey spotify` in Setup and `hey spotifi` no longer wakes; `systems command` follows `system command` the same way). In standby the recognizer is primed with the wake phrases only - no song-title hotwords - so the catchphrase is what it expects to hear.
+The built-in wake phrases tolerate what recognition writes for them: `hey spotifi`, `hey spot if I`, `hey spotiphy`, `a spotify`, `spodify`, `heyspotify`, a clipped `hey spot` or a clipped `spotify ...` start (the onset trim can drop the first syllable), and `systems command` / `system comand` / `systemcommand` (`sc.split_wake`, see *Additions*). A bare `spotify` only counts at the start of an utterance, so `play spotify playlist` never activates the mic. That tolerance is on only while the matching built-in phrase is still one of the configured phrases (remove `hey spotify` in Setup and `hey spotifi` no longer wakes; `systems command` follows `system command` the same way). In standby the recognizer is primed with the wake phrases only - no song-title hotwords - so the catchphrase is what it expects to hear.
 
 **Playback contexts:** `play <song>` / `play song <title>` / a library song start the track inside its **album** context (`context_uri` + `offset`), never as a bare `{"uris": [track]}` - the desktop client ignores the bare form (204, nothing plays, current playback stops). The rest of the album then carries on and Spotify's own autoplay (Settings ▸ Playback ▸ Autoplay) continues at the end. `play` with nothing to resume starts Liked Songs; `queue <song>` / `queue playlist` / `queue artist` / `mix` with nothing playing start the first track instead of queueing into an idle player. Album lookups are cached in `snapshots/album-context.json`.
 
@@ -301,18 +301,23 @@ verifies the finished playlist against the recipe afterwards.
 - `py -3 curator.py selftest` runs the edit engine against fixtures, offline, no
   credentials needed.
 
-## All-time Wrapped
+## All-time Top (`alltime`)
 
 | Command | Does |
 | --- | --- |
 | `py -3 curator.py collect` | Cache library + playlists + long-term ranking |
-| `py -3 curator.py wrapped --top 100` | Score a top-N, write a recipe |
+| `py -3 curator.py alltime --top 100` | Score a top-N, write a recipe (`snapshots/alltime-top.json`, `snapshots/alltime-recipe.json`) |
+
+Renamed from the old subcommand (v1.1.9) - Spotify's trademark rules reserve the
+old name, so it is no longer used anywhere in the app or docs.
 
 ## Setup / health
 
 | Command | Does |
 | --- | --- |
 | `py -3 curator.py login` | Authorize or re-authorize |
+| `py -3 curator.py logout` | Disconnect: delete the stored login token (no network call) |
+| `py -3 curator.py erase [--all] [--yes]` | Delete all data Curator stored on this PC: token, `snapshots/`, `backups/` (`--all` also `config.json` + `appearance.json`) |
 | `py -3 curator.py me` | Account check |
 | `py -3 curator.py selftest` | Offline engine test |
 | `py -3 curator.py update` / `update --check` | Install the newest version from GitHub (`--check` only reports). Keeps `config.json`, the login token, `appearance.json`, `snapshots/`, `backups/` and personal edit recipes |
@@ -320,7 +325,7 @@ verifies the finished playlist against the recipe afterwards.
 ## Scheduled tasks
 
 - **Bionic - stats.fm daily sync** — daily 11:30 PM, appends plays to the log
-- **Bionic - Spotify Wrapped reminder** — Thu 31 Dec 2026, 10:00 AM
+- **Bionic - Curator top-100 reminder** — Thu 31 Dec 2026, 10:00 AM
 - **Bionic - Toastify follows Spotify** — runs at logon, starts Toastify ~10s after Spotify appears (log: `curator/snapshots/toastify-watch.log`)
 
 ## Conventions
@@ -354,6 +359,7 @@ verifies the finished playlist against the recipe afterwards.
 - **2026-12-30** — voice fixes: `voice_min_speech_ms` default 300 → **150** (a one-syllable `play` measures ~200-250 ms and was silently dropped - the intermittent "I said play and nothing happened"), and the burst's opening chunk now counts as speech; `play` is read back and retried once when Spotify accepts the call but does not start (`play ✓` / `play ✗`). A one-breath wake (`system command play ...`) no longer closes with a lone `Loop Closed` - only a loop that wrote `Loop Opened - Listening` writes it.
 - **2026-12-30** — confirmed writes: every Spotify write (play, pause, next, prev, replay, like/unlike, volume, mute, shuffle, seek, repeat, queue, mix, clear queue, play/queue named songs, build mix) is read back and its result ends in ` ✓` or ` ✗`; ✗ rows show amber.
 - **2026-12-30** — voice-recognition models listed with their download size and a recommendation (`SPEECH_MODELS` in `curator.py`): the installer has a model page (`tiny.en` ~75 MB recommended / `base.en` ~140 MB / `small.en` ~465 MB; models download once on first use, so the installer size never changes), the first-run wizard has step 5 with the same choice, and the Setup panel tooltip/hint shows the same sizes. A non-default installer choice is written to `config.json` only on an interactive fresh install (silent installs and upgrades are untouched).
+- **2026-12-30** - Spotify Developer Terms / Policy compliance (v1.1.9): the old year-end-style feature name is gone (the all-time ranking command is now `alltime`, default files `snapshots/alltime-top.json` + `snapshots/alltime-recipe.json`, docs and tests updated); [PRIVACY.md](PRIVACY.md) added (permissions, stored files, network destinations, retention, choices) and linked from the README before the install section; `logout` (delete the stored token = disconnect) and `erase [--all] [--yes]` (delete every local file) added and run before the config is loaded, so they work on a broken or unconfigured install; the login token is encrypted at rest with Windows DPAPI (`_dpapi_seal`; an older plaintext token is sealed the first time it is read); Spotify attribution in Settings (official unmodified Spotify icon, from developer.spotify.com brand assets) and a link back to the playing track on open.spotify.com when the album cover is clicked.
 - **2026-12-30** — smooth launch: the main window is built withdrawn (alpha 0), then revealed borderless at its final size (centred on the primary screen) and faded in (`-alpha` 0 → 1 in 10 steps of 12 ms, ~120 ms). No white default-sized frame and no shrink at startup. The wizard grows when a status line makes it taller; `docs/screenshot.png` and `docs/setup-wizard.png` refreshed to the current UI and the five-step wizard.
 
 - **2026-12-30** — any Spotify client: `launch` / `window` now recognise Spotifast (spotifast.exe, any window class) as well as official Spotify; `launch` starts the client that is running, else Spotifast when its exe exists (`%LOCALAPPDATA%\Programs\Spotifast\spotifast.exe`), else Spotify through its `spotify:` link. When a player write is refused with 403 `Restriction violated` while Spotifast owns the active device, the action is relayed to Spotifast's own local CLI (`spotifast.exe play-uri|play|pause|next|previous|seek-to|volume|shuffle|repeat`) and the usual read-back still decides the ✓/✗ (`_player_write`, `_spotifast_verb` in curator.py).

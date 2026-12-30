@@ -217,7 +217,7 @@ class SplitWakeTests(unittest.TestCase):
         self.assertEqual(sc.split_wake("systemcommand next"), ("", "next"))
 
     def test_ordinary_speech_never_activates_the_mic(self):
-        for phrase in ("play spotify wrapped", "play worth it", "hey there",
+        for phrase in ("play spotify playlist", "play worth it", "hey there",
                        "what is playing", "spot", "hey", "the system commanded",
                        "next", "hey, does Monday work?"):
             self.assertIsNone(sc.split_wake(phrase), phrase)
@@ -1030,6 +1030,113 @@ class UpdateTests(unittest.TestCase):
     def test_garbage_archive_is_refused(self):
         with self.assertRaises(sc.PlanError):
             sc.apply_update_zip(b"not a zip", root=Path(tempfile.gettempdir()))
+
+
+class TokenAtRestTests(unittest.TestCase):
+    """The login token is encrypted at rest (Windows DPAPI) and still loads."""
+
+    GOOD = {"access_token": "a", "refresh_token": "r", "expires_at": time.time() + 3600}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp = Path(self._tmp.name)
+        self._old = (sc.TOKEN_PATH, sc.LEGACY_TOKEN_PATH)
+        sc.TOKEN_PATH = tmp / ".curator_token.json"
+        sc.LEGACY_TOKEN_PATH = tmp / ".spotify_token.json"
+
+    def tearDown(self):
+        sc.TOKEN_PATH, sc.LEGACY_TOKEN_PATH = self._old
+        self._tmp.cleanup()
+
+    def test_saved_token_is_sealed_and_round_trips(self):
+        sc.save_token(self.GOOD)
+        on_disk = sc.TOKEN_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("refresh_token", on_disk, "the refresh token must not sit in plain text")
+        if os.name == "nt":
+            self.assertIn("dpapi", json.loads(on_disk))
+        self.assertEqual(sc.load_token(), self.GOOD)
+
+    def test_plaintext_token_from_an_old_build_is_sealed_on_first_read(self):
+        sc.TOKEN_PATH.write_text(json.dumps(self.GOOD), encoding="utf-8")
+        self.assertEqual(sc.load_token(), self.GOOD)       # an older file still works
+        if os.name == "nt" and sc._dpapi_seal(True, b"x") is not None:
+            self.assertNotIn("refresh_token", sc.TOKEN_PATH.read_text(encoding="utf-8"))
+            self.assertEqual(sc.load_token(), self.GOOD)   # the sealed copy loads too
+
+    def test_a_sealed_token_that_cannot_be_opened_asks_for_a_new_login(self):
+        if os.name != "nt" or sc._dpapi_seal(True, b"x") is None:
+            self.skipTest("DPAPI is Windows-only")
+        sc.TOKEN_PATH.write_text(json.dumps({"dpapi": "bm90LWEtcmVhbC1ibG9i"}),
+                                 encoding="utf-8")
+        with self.assertRaises(sc.AuthError):
+            sc.load_token()
+
+
+class DisconnectAndEraseTests(unittest.TestCase):
+    """logout deletes the token; erase deletes every file Curator stored."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._root = Path(self._tmp.name)
+        self._old = (sc.HERE, sc.TOKEN_PATH, sc.LEGACY_TOKEN_PATH, sc.BACKUP_DIR,
+                     sc.CONFIG_PATH)
+        sc.HERE = self._root
+        sc.TOKEN_PATH = self._root / ".curator_token.json"
+        sc.LEGACY_TOKEN_PATH = self._root / ".spotify_token.json"
+        sc.BACKUP_DIR = self._root / "backups"
+        sc.CONFIG_PATH = self._root / "config.json"
+        (self._root / "snapshots").mkdir()
+        (self._root / "snapshots" / "plays.jsonl").write_text("{}\n", encoding="utf-8")
+        sc.BACKUP_DIR.mkdir()
+        (sc.BACKUP_DIR / "b.json").write_text("{}", encoding="utf-8")
+        sc.TOKEN_PATH.write_text("{}", encoding="utf-8")
+        sc.CONFIG_PATH.write_text('{"client_id": "x"}', encoding="utf-8")
+        (self._root / "appearance.json").write_text("{}", encoding="utf-8")
+
+    def tearDown(self):
+        (sc.HERE, sc.TOKEN_PATH, sc.LEGACY_TOKEN_PATH, sc.BACKUP_DIR,
+         sc.CONFIG_PATH) = self._old
+        self._tmp.cleanup()
+
+    def test_logout_deletes_the_stored_token(self):
+        self.assertEqual(sc.main(["logout"]), 0)
+        self.assertFalse(sc.TOKEN_PATH.exists())
+        self.assertTrue((self._root / "snapshots" / "plays.jsonl").exists(),
+                        "logout keeps local data")
+
+    def test_erase_removes_token_logs_and_backups_but_keeps_settings(self):
+        self.assertEqual(sc.main(["erase", "--yes"]), 0)
+        self.assertFalse(sc.TOKEN_PATH.exists())
+        self.assertFalse((self._root / "snapshots").exists())
+        self.assertFalse(sc.BACKUP_DIR.exists())
+        self.assertTrue(sc.CONFIG_PATH.exists())
+        self.assertTrue((self._root / "appearance.json").exists())
+
+    def test_erase_all_also_removes_the_settings(self):
+        self.assertEqual(sc.main(["erase", "--all", "--yes"]), 0)
+        self.assertFalse(sc.CONFIG_PATH.exists())
+        self.assertFalse((self._root / "appearance.json").exists())
+
+    def test_erase_never_deletes_when_nobody_can_answer(self):
+        old_stdin = sys.stdin
+        sys.stdin = io.StringIO("")       # not a tty: _confirm returns False
+        try:
+            self.assertEqual(sc.main(["erase"]), 0)
+        finally:
+            sys.stdin = old_stdin
+        self.assertTrue(sc.TOKEN_PATH.exists())
+        self.assertTrue((self._root / "snapshots").exists())
+
+
+class SpotifyLinkBackTests(unittest.TestCase):
+    def test_spotify_uris_map_to_open_spotify_links(self):
+        self.assertEqual(sc.spotify_web_url("spotify:track:abc123"),
+                         "https://open.spotify.com/track/abc123")
+        self.assertEqual(sc.spotify_web_url("spotify:playlist:xyz"),
+                         "https://open.spotify.com/playlist/xyz")
+        for uri in ("", "spotify:local:a:b:1", "spotify:track:",
+                    "https://open.spotify.com/track/x", "spotify:user:1"):
+            self.assertEqual(sc.spotify_web_url(uri), "", uri)
 
 
 if __name__ == "__main__":

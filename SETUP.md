@@ -30,7 +30,7 @@ Without a Client ID the app stops with the exact instruction:
 
 | Integration | What you need | Where it goes | If you skip it | Owner status |
 | --- | --- | --- | --- | --- |
-| **Library index** | nothing - just run it | `py -3 curator.py collect` -> `snapshots/collection.json` (git-ignored) | matching falls back to plain Spotify search; mixes, `wrapped`, `playstats` and "all-time" have nothing to rank; `doctor` warns "run collect" | built |
+| **Library index** | nothing - just run it | `py -3 curator.py collect` -> `snapshots/collection.json` (git-ignored) | matching falls back to plain Spotify search; mixes, `alltime`, `playstats` and "all-time" have nothing to rank; `doctor` warns "run collect" | built |
 | **Microphone device** | pick yours in the app's **Setup** panel (Windows device index) | `config.json` -> `mic_device` (default `0` = system default) | voice cannot hear you; typing in the box still works | configured (headset, via the SteelSeries Sonar input line) |
 | **Hold key** | choose in Setup | `config.json` -> `hold_key`: `numpad_enter` (default) · `right_ctrl` · `f9` · `insert` · `scroll_lock`; `hold_key_global` = works from any app | default is Numpad Enter, window-focused only | configured (Numpad Enter) |
 | **Speech model** | nothing - pick it on the installer's model page, in wizard step 5, or in Setup; faster-whisper downloads it once on first use (`tiny.en` ~75 MB **recommended**, `base.en` ~140 MB, `small.en` ~465 MB - not bundled, the installer is the same size for all three) | `config.json` -> `local_stt.model` | - | downloaded (`tiny.en`) |

@@ -35,7 +35,7 @@ API keys for the voice part.
 - **Undo**: reverses the last action - remembers the last 3 (play/pause, like,
   volume, repeat, shuffle, seek, track changes, queued songs).
 - **History & stats**: `what did i play`, skip tracking, `playstats`, an all-time
-  "wrapped" top-N of your library.
+  top-N ranking of your library (`alltime --top 100`).
 - **UI**: borderless dark window with a rendered glass backdrop and rounded panels,
   a top-left clock + date callout with the volume readout and **M** mute button
   beside it, a live now-playing card (cover, title, up-next with queue position,
@@ -64,6 +64,9 @@ API keys for the voice part.
 
 `py -3 curator.py doctor` prints the live state of every requirement (and what is
 still missing). The full checklist is in **[SETUP.md](SETUP.md)**.
+
+**Before you install, read the [Privacy Policy](PRIVACY.md)**: what Curator reads from
+Spotify, what it keeps on your PC, and how to disconnect and delete everything.
 
 ---
 
@@ -349,12 +352,13 @@ window) and **typed** in the input box. `[SONG]` = song title, `[ARTIST]` = arti
 | | `plan NAME --file F` / `apply NAME --file F --yes` | Preview an edit / apply it (backs up first) |
 | | `undo NAME --yes` | Restore a backup |
 | **Stats** | `now` / `sync` / `playstats` | stats.fm: now playing / append new plays / summarise |
-| | `collect` / `wrapped --top 100` | Build the library index / score an all-time top-N |
+| | `collect` / `alltime --top 100` | Build the library index / score an all-time top-N |
 | **Setup** | `launch` / `window` | Start Spotify, Toastify and voice / maximise Spotify on the second display |
 | | `login` / `me` | Authorise (or re-authorise) / account check |
+| | `logout` / `erase [--all]` | Disconnect (delete the stored token) / delete all data Curator stored on this PC |
 | | `selftest` / `update [--check]` | Offline engine tests / install the newest version |
 
-Every flag and format (edit plans, recipes, the wrapped score): **[COMMANDS.md](COMMANDS.md)**.
+Every flag and format (edit plans, recipes, the `alltime` score): **[COMMANDS.md](COMMANDS.md)**.
 
 ---
 
@@ -382,10 +386,17 @@ Every flag and format (edit plans, recipes, the wrapped score): **[COMMANDS.md](
 
 ### Privacy
 
+- The full policy is **[PRIVACY.md](PRIVACY.md)**: every permission, every file kept
+  on your PC, every network destination, and how long data is kept.
 - Voice is transcribed **locally** with faster-whisper. Nothing is uploaded unless
   you deliberately configure a cloud key.
 - `curator/config.json`, `.curator_token.json` and `snapshots/` (play history,
-  library index) stay on your machine and are git-ignored.
+  library index) stay on your machine and are git-ignored. There is no telemetry.
+- The login token is **encrypted at rest** with Windows DPAPI (readable only by your
+  Windows user). No client secret exists: sign-in is PKCE with your own Client ID.
+- **Disconnect / delete at any time:** `py -3 curator.py logout` deletes the stored
+  token, and `py -3 curator.py erase` deletes the token, `snapshots/` and `backups/`
+  (`--all` also removes `config.json` and `appearance.json`).
 - `stats.fm` is optional: with `statsfm_user` empty, nothing is sent anywhere and the
   `now` / `sync` / `playstats` commands simply say there is no user set.
 
@@ -412,14 +423,23 @@ py -3 curator\tests\test_gui_smoke.py
   build ([`installer.yml`](.github/workflows/installer.yml)) only runs by hand or on
   a `v*` tag.
 
-### Licensing
+### Licensing & Attribution
 
 - **MIT** - see [LICENSE](LICENSE). Current version: the `VERSION` file at the top of
   the repo. Not affiliated with or endorsed by Spotify.
-- **Icon note:** `curator/branding/curator.ico` is a recoloured version of the
-  Toastify app's icon, included for personal, non-commercial use. Not an official
-  Toastify asset. The MIT license above covers the code; this icon note is the one
-  exception.
+- **Spotify attribution:** music metadata, cover art and playback information are
+  supplied by Spotify. In the window, clicking the album cover opens the playing
+  track on <https://open.spotify.com> (the link back to the content), and Settings
+  shows the official Spotify logo for attribution. "Spotify", the Spotify logo and
+  the Spotify marks are trademarks of Spotify AB; `curator/branding/` keeps the
+  unmodified logo exactly as published in Spotify's developer brand assets and uses
+  it only to attribute content.
+- **Icon note:** `curator/branding/curator.ico` (the app/shortcut/tray icon) is a
+  recoloured circular wave mark from the personal build. It is **scheduled to be
+  replaced** - Spotify's Branding Guidelines do not allow an app logo that resembles
+  the Spotify logo (the circle and the waves), recoloured or not. The MIT license
+  above covers the code and the original artwork in this repo; third-party marks
+  stay with their owners.
 
 ---
 
@@ -428,6 +448,7 @@ py -3 curator\tests\test_gui_smoke.py
 | Document | What it covers |
 | --- | --- |
 | [GUIDE.md](GUIDE.md) | Full user guide: the window, every button, the Theme editor, how it works, maintenance, troubleshooting, files |
-| [COMMANDS.md](COMMANDS.md) | Every CLI flag and command: playback, voice, playlists/recipes, stats, wrapped, conventions |
+| [COMMANDS.md](COMMANDS.md) | Every CLI flag and command: playback, voice, playlists/recipes, stats, alltime, conventions |
+| [PRIVACY.md](PRIVACY.md) | Privacy policy: permissions, what is stored on your PC, what leaves it, retention, disconnect/delete |
 | [SETUP.md](SETUP.md) | Complete setup checklist: every personal input, what is required vs optional, where it lives, what stays on your PC |
 | [config.example.json](curator/config.example.json) | Template for `curator/config.json` |

@@ -203,7 +203,7 @@ and the Commands card, the Mic tooltip and `voice --help` show the phrases in fo
   ending (`hey spot`) and a clipped start (`spotify play [SONG]` - the first
   syllable can be trimmed before speech is detected), plus `systems command` /
   `system comand` / `systemcommand`. A bare `spotify` only counts at the *start*
-  of what was said, so `play spotify wrapped` never activates the mic. While
+  of what was said, so `play spotify playlist` never activates the mic. While
   waiting in standby the recognizer is primed with the two wake phrases only (no
   song titles), so the catchphrase is what it expects to hear.
 

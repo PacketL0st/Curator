@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 # pythonw gives us no stdout/stderr at all; the engine prints during normal use,
@@ -2141,6 +2142,7 @@ class CuratorApp:
         self._dot_peak = 600         # auto-gain reference for the mic ring
         self.art_url = None
         self.art_source = None       # url of the cover currently on screen
+        self._track_uri = ""         # uri of the playing track: the open.spotify.com link-back
         self.art_img = None
         self.editor = None           # the Appearance Toplevel, if open
         self._log_expanded = False   # Log button: merged list shows FEED_EXPANDED rows
@@ -2387,6 +2389,9 @@ class CuratorApp:
         self.art = tk.Label(holder, bg=PANEL, text="\u266a", fg=MUTED, bd=0,
                             font=fs(max(14, ART_SIZE // 4)))
         self.art.pack(fill="both", expand=True)
+        # Clicking the cover is the link back to the playing track on Spotify.
+        self.art.configure(cursor="hand2")
+        self.art.bind("<Button-1>", self.open_current_on_spotify)
 
         # Vinyl deck (Player tab): a static record peeks out beside the cover.
         self.vinyl_holder = None
@@ -5631,6 +5636,32 @@ class CuratorApp:
             heading("ABOUT")
             hint_label(f"Curator v{sc.app_version()}  \u00b7  Appearance is saved to "
                        "curator/appearance.json")
+            # Attribution: Spotify supplies the metadata, artwork and playback state.
+            # The official white icon (Spotify's developer brand assets, unmodified,
+            # resized proportionally) sits beside the credit and a link to Spotify.
+            attrib = tk.Frame(body, bg=BG)
+            attrib.pack(fill="x", padx=14, pady=(4, 2))
+            self._spotify_badge = None
+            try:
+                from PIL import Image, ImageTk
+                badge = Image.open(sc.HERE / "branding" / "spotify-icon-white.png")
+                badge = badge.convert("RGBA").resize((22, 22), Image.LANCZOS)
+                self._spotify_badge = ImageTk.PhotoImage(badge, master=self.root)
+                tk.Label(attrib, image=self._spotify_badge, bg=BG, bd=0).pack(side="left")
+            except Exception:  # noqa: BLE001 - the text attribution still shows
+                self._spotify_badge = None
+            cred = tk.Frame(attrib, bg=BG)
+            cred.pack(side="left", padx=(12, 0))       # >= the logo's exclusion zone
+            tk.Label(cred, text="Metadata, artwork and playback state are supplied by "
+                                "Spotify.", bg=BG, fg=blend(MUTED, BG, 0.72), anchor="w",
+                     justify="left", wraplength=390, font=fs(7)).pack(anchor="w")
+            open_link = tk.Label(cred, text="Open Spotify \u2197", bg=BG, fg=ACCENT,
+                                 cursor="hand2", font=fs(7, "underline"))
+            open_link.pack(anchor="w")
+            open_link.bind("<Button-1>",
+                           lambda _e: webbrowser.open(sc.SPOTIFY_WEB))
+            tip(open_link, "Opens open.spotify.com in your browser - the service that "
+                           "supplies the music shown in Curator.")
 
         # ---------------------------------------------------------- Access
         elif active == "access":
@@ -6190,6 +6221,7 @@ class CuratorApp:
                              else data["title"])
         self.artist.configure(text=data["artists"])
         uri = data.get("uri") or ""
+        self._track_uri = uri
         if uri and uri in self._cancel_on_play:
             # an `undo` removed this queued song: skip it the moment it starts
             self._cancel_on_play.discard(uri)
@@ -6251,6 +6283,17 @@ class CuratorApp:
         if data["art"] and data["art"] != self.art_url:
             self.art_url = data["art"]
             threading.Thread(target=self.load_art, args=(data["art"],), daemon=True).start()
+
+    def open_current_on_spotify(self, _event=None) -> "str":
+        """Clicking the album cover opens the playing track on open.spotify.com.
+
+        That click is the link back to the Spotify content shown on the card
+        (required whenever Spotify metadata and artwork are displayed).
+        """
+        url = sc.spotify_web_url(getattr(self, "_track_uri", ""))
+        if url:
+            webbrowser.open(url)
+        return url
 
     def update_next(self, data: dict) -> None:
         """The faded up-next preview on the right of the card, with its position.
