@@ -414,18 +414,19 @@ def best_art(images: list, target: int) -> "str | None":
 
 MIN_W, MIN_H = 460, 200          # smallest window that still lays out cleanly (the
                                  # full toolbar row needs 455 px since shuffle + repeat)
-# Polling is adaptive to protect the Spotify quota: a command, a track change or
-# the launch itself opens a fast window, then the poller settles to POLL_SLOW.
-POLL_PLAYING = 0.8               # seconds between /me/player polls while playing, fast window
+# Polling is adaptive to protect the Spotify quota: only a command (or a player
+# button) opens a short fast window; a track change and the launch do not.
+# A hidden card (minimised or tray-only) only keeps a slow heartbeat.
+POLL_PLAYING = 1.0               # seconds between /me/player polls while playing, fast window
 POLL_PAUSED = 2.0                # ...while paused, fast window
-POLL_SLOW = 2.5                  # visible + playing, once the fast window has lapsed
+POLL_SLOW = 6.0                  # visible + playing, once the fast window has lapsed
 POLL_IDLE = 12.0                 # visible but paused / nothing playing: nothing moves
-POLL_HIDDEN_PLAYING = 8.0        # minimised or tray-only: the card is not on screen
-POLL_HIDDEN_PAUSED = 30.0        # ...and nothing is playing either
-POLL_FAST_WINDOW = 30.0          # a command / track change / launch stays fast this long
+POLL_HIDDEN_PLAYING = 60.0       # minimised or tray-only: the card is not on screen
+POLL_HIDDEN_PAUSED = 300.0       # ...and nothing is playing either
+POLL_FAST_WINDOW = 5.0           # a command / button press stays fast this long
 POLL_BACKOFF = 5.0               # ...after an error (offline / rate limited)
-POLL_QUEUE = 10.0                # up-next refresh cadence while playing (one extra call each)
-POLL_QUEUE_PAUSED = 45.0        # ...while paused: only an action here can change it
+POLL_QUEUE = 60.0                # up-next refresh cadence while playing (one extra call each)
+POLL_QUEUE_PAUSED = 180.0        # ...while paused: only an action here can change it
 QUEUE_SETTLE = 3.0               # after a queue/play command, re-read the queue this long
 UNDO_STEPS = 3                   # how many actions `undo` remembers
 CANCEL_WATCH_MS = 20000          # poll fast this close to a track end while an undo-skip waits
@@ -2020,7 +2021,7 @@ class CuratorApp:
         self._queue_at = 0.0         # last /me/player/queue fetch
         self._queue_dirty = 0.0      # re-fetch the queue every poll until this time
         self._poll_now = threading.Event()   # wake the poller after a command
-        self._fast_until = time.monotonic() + POLL_FAST_WINDOW   # launch starts fast
+        self._fast_until = 0.0       # no fast window at launch (it saved nothing)
         # No card on screen: minimised (updated by _sync_visibility on the Tk
         # thread) or tray-only (never visible). Read from the poller thread.
         self._hidden = self.headless
@@ -2087,7 +2088,13 @@ class CuratorApp:
         # 15k library titles normalized once in the background: the first
         # "play [SONG]" then searches in ~30 ms instead of ~300-750 ms.
         threading.Thread(target=sc.warm_collection_index, daemon=True).start()
-        threading.Thread(target=self._refresh_library_if_stale, daemon=True).start()
+        # One paged /me/playlists read at launch: play <playlist> / queue playlist
+        # match against this cache instead of paging /me/playlists per request.
+        threading.Thread(target=self._refresh_playlists, daemon=True).start()
+        # An aged library cache is refreshed 20 s after launch (idle), so the
+        # one-off burst never competes with the first polls.
+        root.after(20000, lambda: threading.Thread(
+            target=self._refresh_library_if_stale, daemon=True).start())
         root.after(PUMP_MS, self.pump)
         root.after(500, self._tick_progress)
         root.after(250, self._debug_on_startup)     # Settings > Debug on Startup
@@ -2097,6 +2104,20 @@ class CuratorApp:
             self._start_tray()                      # the only UI: tray icon + Exit
         if self.session.config.get("auto_update"):
             threading.Thread(target=self._auto_update, daemon=True).start()
+
+    def _refresh_playlists(self) -> None:
+        """Refresh the playlist-name cache in the background at launch.
+
+        play <playlist> and queue playlist resolve names from snapshots/playlists.json.
+        It used to be written only by the console voice mode, so the GUI never had
+        it. Failure (offline, quota lock) is harmless: the commands then fall back
+        to reading playlists themselves.
+        """
+        try:
+            count = sc._refresh_playlist_cache(self.session)
+            self.debug(f"playlist cache: {count} playlists")
+        except Exception as exc:  # noqa: BLE001 - a cache refresh must never hurt launch
+            self.debug(f"playlist cache refresh failed: {type(exc).__name__}: {exc}")
 
     # ---------------------------------------------------------------- layout
     def _build(self) -> None:
@@ -3069,7 +3090,7 @@ class CuratorApp:
         self.debug(f"--- debug log on -> {DEBUG_LOG} ---")
         self.debug(f"state: playing={self._playing} "
                    f"polls {POLL_PLAYING}s/{POLL_PAUSED}s playing/paused for "
-                   f"{POLL_FAST_WINDOW:.0f}s after a command or track change, else "
+                   f"{POLL_FAST_WINDOW:.0f}s after a command, else "
                    f"{POLL_SLOW}s playing / {POLL_IDLE}s idle; hidden "
                    f"{POLL_HIDDEN_PLAYING}s/{POLL_HIDDEN_PAUSED}s; "
                    f"{POLL_BACKOFF}s after an error")
@@ -3988,13 +4009,15 @@ class CuratorApp:
     def run_command(self, phrase: str) -> None:
         """Execute one classified request; failures land in the log, never raise."""
         self.debug(f"run: {phrase!r}")
+        self._command_refreshed = False
         try:
             self._handle(phrase)
         except Exception as exc:  # noqa: BLE001 - a worker must never fail silently
             self.debug(f"command raised: {type(exc).__name__}: {exc}")
             self.events.put(("err", f"{type(exc).__name__}: {exc}"))
         finally:
-            self.refresh_now()             # show the result without waiting
+            if not self._command_refreshed:
+                self.refresh_now()         # show the result without waiting
 
     def _handle(self, phrase: str) -> None:
         action = sc._match_phrase(phrase)
@@ -4033,7 +4056,10 @@ class CuratorApp:
         try:
             snap = self._snap()                # player state before this action
             if action == "player":
+                # one synchronous poll and no refresh_now in the finally: the
+                # command used to poll here AND wake the poller for a second read
                 self.poll_player(once=True)
+                self._command_refreshed = True
                 self.events.put(("ok", "now playing refreshed"))
             elif action.startswith("play:"):
                 self.events.put(("ok", sc._play_named(self.session, action[5:])))
@@ -5072,9 +5098,11 @@ class CuratorApp:
         few seconds the queue is re-fetched on every poll, which turns that into
         a sub-second correction.
 
-        Any call (a command, a player button) also opens the fast polling window
-        (POLL_FAST_WINDOW) so the card keeps catching up at POLL_PLAYING/POLL_PAUSED
-        for the next half minute before settling back to POLL_SLOW.
+        Any call (a command, a player button) also opens the short fast polling
+        window (POLL_FAST_WINDOW) so the card catches up at POLL_PLAYING/POLL_PAUSED
+        for a few seconds before settling back to POLL_SLOW. A command is the only
+        thing that opens it: a track change or the launch no longer does - the poll
+        that saw the change already carries the new track.
         """
         self._fast_until = time.monotonic() + POLL_FAST_WINDOW
         if queue:
@@ -5085,16 +5113,25 @@ class CuratorApp:
     def poll_interval(self) -> float:
         """Seconds to the next poll: fast inside a fast window, slow once settled.
 
-        A hidden card (minimised or tray-only) never pays for the fast window -
-        nothing is on screen to keep fresh, and refresh_now still wakes the
-        poller the instant a command needs it. With the card visible, a paused
-        or empty player backs off to POLL_IDLE because nothing on it can move
-        until something plays again (and playing is caught by the next poll or
-        at once by any command / button / restore).
+        A hidden card (minimised or tray-only) never pays for the fast window and
+        only keeps a slow heartbeat (POLL_HIDDEN_PLAYING / POLL_HIDDEN_PAUSED):
+        nothing is on screen to keep fresh, and refresh_now still wakes the poller
+        the instant a command needs it. With the card visible, a paused or empty
+        player backs off to POLL_IDLE because nothing on it can move until
+        something plays again (and playing is caught by the next poll or at once
+        by any command / button / restore).
+
+        An undo-skip waiting to fire needs a poll just before the queued song
+        starts: when hidden, the wait is cut short so the watch window still
+        opens in time instead of sleeping past the track end.
         """
         if self._cancel_on_play and self._playing and self._total_ms:
-            if self._total_ms - self._elapsed_ms() <= CANCEL_WATCH_MS:
+            remaining = (self._total_ms - self._elapsed_ms()) / 1000.0
+            if remaining <= CANCEL_WATCH_MS / 1000:
                 return POLL_PLAYING       # an undo-skip is about to start - catch it fast
+            if self._hidden:
+                return min(POLL_HIDDEN_PLAYING,
+                           max(0.5, remaining - CANCEL_WATCH_MS / 1000))
         if self._hidden:
             return POLL_HIDDEN_PLAYING if self._playing else POLL_HIDDEN_PAUSED
         if time.monotonic() < self._fast_until:
@@ -5134,8 +5171,8 @@ class CuratorApp:
                     "repeat": state.get("repeat_state") or "off",
                     "shuffle": bool(state.get("shuffle_state")),
                 }))
-                # Up next costs one extra call per 10 s (or a track change), not
-                # one per poll - /me/player itself does not carry the queue.
+                # Up next costs one extra call per POLL_QUEUE (or a track change),
+                # not one per poll - /me/player itself does not carry the queue.
                 track_id = item.get("id")
                 # paused: the queue can only change by an action here, which sets
                 # _queue_dirty and opens the fast window - so read it far less often
@@ -5298,7 +5335,8 @@ class CuratorApp:
                     or self._track_history[-1][0] != uri):
             self._track_history.append((uri, data["title"]))
             del self._track_history[:-8]      # prev/replay only need a few steps back
-            self._fast_until = time.monotonic() + POLL_FAST_WINDOW   # new song: go fast
+            # No fast window here on purpose: the poll that saw the change already
+            # carries the new track, so going fast after it bought nothing.
             self.debug(f"track changed: {data['title']!r} - {data['artists']}")
         self._track_state = {"uri": data.get("uri") or "", "title": data["title"],
                              "artists": data["artists"], "progress": data["progress"],

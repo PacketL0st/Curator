@@ -87,7 +87,7 @@ BACKUP_DIR = HERE / "backups"
 DEFAULT_PORT = 8888
 MAX_ITEMS_PER_WRITE = 100  # Spotify caps playlist writes at 100 URIs per request
 SEARCH_LIMIT = 10  # Spotify reduced the /search limit maximum from 50 to 10
-LIBRARY_MAX_AGE_DAYS = 14  # refresh the cached library index after this many days
+LIBRARY_MAX_AGE_DAYS = 30  # refresh the cached library index after this many days
 BACKUP_KEEP_DAYS = 30      # prune code backups older than this
 
 
@@ -2195,8 +2195,10 @@ CONFIRMED_MARK = "✓"
 UNCONFIRMED_MARK = "✗"
 #: How often and how long a read-back polls before giving up. Spotify answers a
 #: write before its read side catches up; the first check usually passes.
-VERIFY_DELAY = 0.15
-VERIFY_TRIES = 4
+#: Two tries (0.25 s apart) cover the read-side lag with half the reads of the
+#: old 4 x 0.15 s and keep the ✓/✗ mark: it still comes from Spotify's read-back.
+VERIFY_DELAY = 0.25
+VERIFY_TRIES = 2
 
 
 def _mark(result: str, confirmed: Optional[bool]) -> str:

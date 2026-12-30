@@ -185,16 +185,19 @@ typed command -> matcher -> Spotify Web API (kept-alive HTTPS connection)
 - **API connection**: one kept-alive HTTPS connection to Spotify is reused for
   every call; a pooled socket the server has closed is retried once on a fresh
   connection. Up to 4 idle sockets are kept for the poller and the command worker.
-- **Polling (adaptive, backs off when idle)**: a command, a player button, a track
-  change or the launch opens a **30 s fast window** (0.8 s while playing, 2 s
-  paused); once it lapses the poller settles to **2.5 s** while a track plays on
-  screen. When Curator is not in use it slows right down: **12 s** when the card is
-  visible but paused or nothing is playing, **8 s** while minimised or tray-only
-  and playing, and **30 s** while minimised/tray-only and paused or empty. The
-  queue is only read when the card can show it (10 s playing, 45 s paused), never
-  while hidden or nothing plays. Restoring the minimised window refreshes at once,
-  and any command wakes the poller, so the card updates in under a second; 5 s
-  after an error.
+- **Polling (adaptive, backs off when idle)**: only a command or a player button
+  opens a **5 s fast window** (1 s while playing, 2 s paused); once it lapses the
+  poller settles to **6 s** while a track plays on screen. A track change and the
+  launch no longer open a fast window - the poll that saw the change already
+  carries the new track. When Curator is not in use it slows right down: **12 s**
+  when the card is visible but paused or nothing is playing, **60 s** while
+  minimised or tray-only and playing, and **300 s** while minimised/tray-only and
+  paused or empty. The queue is only read when the card can show it (60 s
+  playing, 180 s paused), never while hidden or nothing plays. Restoring the
+  minimised window refreshes at once, and any command wakes the poller, so the
+  card updates in under a second; 5 s after an error. Confirmations read Spotify
+  back at most twice (`VERIFY_TRIES = 2`), `what is playing` polls once, and the
+  playlist-name cache is refreshed once in the background at launch.
 - **Quota lock**: a 429 asking for more than 30 s (`Retry-After`, Spotify's
   `QUOTA_EXCEEDED`) is stored as a deadline and not retried - every request fails
   at once with `Spotify rate limit: too many requests - try again in ...` until
@@ -210,7 +213,7 @@ typed command -> matcher -> Spotify Web API (kept-alive HTTPS connection)
 | `py -3 curator.py backup --note "before-x"` | Zips the code into `backups/code-<stamp>.zip` (keeps the newest 30 days) |
 | `py -3 curator.py rollback --list` | Lists code backups |
 | `py -3 curator.py rollback` | Restores the newest (asks first; `--yes` to skip) |
-| `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes (also auto-refreshed after 14 days at launch) |
+| `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes (also auto-refreshed after 30 days, 20 s after launch) |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_matcher.py` (46),
@@ -243,7 +246,7 @@ puts the windows back on your desktop when deliberately working on visuals).
 | Symptom | Fix |
 | --- | --- |
 | `py ...` says "Python was not found" | use `py -3` - bare `py` with a script argument hits the Microsoft Store stub on some PCs |
-| Command runs but the card lags | it should not - a command wakes the poller straight away; between commands it settles to 2.5 s while playing (12 s paused/empty; slower still when minimised) and goes fast (0.8 s for 30 s) after any command, player button, track change or restoring the window. Check `doctor` if it still lags |
+| Command runs but the card lags | it should not - a command wakes the poller straight away; between commands it settles to 6 s while playing (12 s paused/empty; 60 s when minimised) and goes fast (1 s for 5 s) after any command, player button or restoring the window (not after a track change or the launch). Check `doctor` if it still lags |
 | Wrong song plays | add the artist too (`play [SONG] [ARTIST]`), or add it to a playlist (library wins) |
 | Offline / no internet | commands reply `Offline - no internet connection. Spotify can still play downloaded songs; Curator needs internet to control it`. Curator reconnects by itself when the connection returns, and auto-update skips quietly on launch |
 | `Up Next` says "Queue Empty" | nothing is queued and nothing follows (single track, no playlist) |

@@ -183,8 +183,9 @@ flags: `--source FILE`, `--name`, `--details FILE`, `--recipe FILE`.
 ## Library cache
 
 `collect` writes `snapshots/collection.json` (library, playlists, affinity
-ranking). The GUI checks it at launch and refreshes it in the background once it is
-older than **14 days** (`LIBRARY_MAX_AGE_DAYS`). `alltime` reads the same snapshot.
+ranking). The GUI checks it at launch and refreshes it in the background 20 s later
+once it is older than **30 days** (`LIBRARY_MAX_AGE_DAYS`), so the one-off burst
+never competes with the first polls. `alltime` reads the same snapshot.
 
 ---
 

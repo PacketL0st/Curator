@@ -1157,29 +1157,72 @@ class WindowSmokeTests(unittest.TestCase):
         self.app._playing = False
         self.app._queue_track = "now"
         self.app._queue_dirty = 0.0
-        self.app._queue_at = time.monotonic() - 20     # stale while playing, fresh paused
+        self.app._queue_at = time.monotonic() - (gui.POLL_QUEUE + 1)  # stale while playing, fresh paused
         self.app.poll_player(once=True)
         self.assertEqual(calls.count("/me/player/queue"), 0, "no queue read while paused")
         self.app._playing = True
-        self.app._queue_at = time.monotonic() - 20
+        self.app._queue_at = time.monotonic() - (gui.POLL_QUEUE + 1)
         self.app.poll_player(once=True)
-        self.assertEqual(calls.count("/me/player/queue"), 1, "playing reads it every 10 s")
+        self.assertEqual(calls.count("/me/player/queue"), 1,
+                         "playing reads it every POLL_QUEUE (60 s)")
 
     def test_polling_is_fast_after_activity_and_slow_when_settled(self):
         self.app._playing = True
-        self.app._fast_until = time.monotonic() + gui.POLL_FAST_WINDOW   # just launched
+        self.app._fast_until = time.monotonic() + gui.POLL_FAST_WINDOW   # inside a command window
         self.assertEqual(self.app.poll_interval(), gui.POLL_PLAYING)
         self.app._fast_until = time.monotonic() - 1      # nothing happened for a while
         self.assertEqual(self.app.poll_interval(), gui.POLL_SLOW)
         self.app.refresh_now(queue=False)                # a command wakes the poller...
         self.assertEqual(self.app.poll_interval(), gui.POLL_PLAYING)
+        self.assertLessEqual(self.app._fast_until - time.monotonic(),
+                             gui.POLL_FAST_WINDOW + 0.05, "the fast window is short")
+        self.assertLessEqual(gui.POLL_FAST_WINDOW, 10.0,
+                             "a command opens a few-second window, not 30 s")
         self.app._fast_until = time.monotonic() - 1
         self.app.update_now({"title": "New Song", "artists": "X", "total": 1000,
                              "progress": 0, "playing": True, "uri": "spotify:track:new",
                              "art": None})
-        self.assertEqual(self.app.poll_interval(), gui.POLL_PLAYING,
-                         "a track change opens a fresh fast window")
+        self.assertEqual(self.app.poll_interval(), gui.POLL_SLOW,
+                         "a track change does not open a fast window")
         self.assertGreater(gui.POLL_SLOW, gui.POLL_PLAYING)
+
+    def test_hidden_undo_watch_wakes_before_the_track_ends(self):
+        saved = (self.app._hidden, self.app._playing, self.app._total_ms,
+                 self.app._progress_ms, self.app._synced)
+        try:
+            self.app._hidden = True
+            self.app._playing = True
+            self.app._total_ms = 60000
+            self.app._progress_ms = 0
+            self.app._synced = time.monotonic()
+            self.app._cancel_on_play.clear()
+            self.assertEqual(self.app.poll_interval(), gui.POLL_HIDDEN_PLAYING,
+                             "hidden, nothing armed: slow heartbeat")
+            self.app._cancel_on_play.add("spotify:track:armed")
+            interval = self.app.poll_interval()
+            # 60 s left, the watch opens 20 s before the end -> wake in ~40 s
+            self.assertLess(interval, 42, "hidden sleep must not pass the watch window")
+            self.assertGreater(interval, 35)
+            self.app._progress_ms = 50000               # 10 s left -> inside the watch
+            self.assertEqual(self.app.poll_interval(), gui.POLL_PLAYING)
+        finally:
+            self.app._cancel_on_play.clear()
+            (self.app._hidden, self.app._playing, self.app._total_ms,
+             self.app._progress_ms, self.app._synced) = saved
+
+    def test_what_is_playing_polls_once(self):
+        old_poll = self.app.poll_player
+        old_refresh = self.app.refresh_now
+        polls, refreshes = [], []
+        self.app.poll_player = lambda once=False: polls.append(once)
+        self.app.refresh_now = lambda queue=True: refreshes.append(queue)
+        try:
+            self.app.run_command("what is playing")
+        finally:
+            self.app.poll_player = old_poll
+            self.app.refresh_now = old_refresh
+        self.assertEqual(polls, [True], "one synchronous poll")
+        self.assertEqual(refreshes, [], "and no second poll from refresh_now")
 
     def test_polling_backs_off_when_paused_or_nothing_is_playing(self):
         self.app._hidden = False
