@@ -2243,6 +2243,24 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(edge.size, (40, 40))
 
     # ------------------------------------------- section gap / text casing
+    def test_header_and_player_card_do_not_touch(self):
+        """A clear gap between the header and the player card's top edge."""
+        self.root.update()
+        card = self.app._panel_specs()[0]
+        gap = card["rect"][1] - self.app.head.winfo_height()
+        self.assertGreaterEqual(gap, 8, "the card panel must sit clear of the header")
+        # the gap came out of the log's spare height: window, header and card keep size
+        self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (600, 360))
+        self.assertEqual(self.app.head.winfo_height(), 40)
+        self.assertEqual(self.app.card.winfo_height(), 120)
+        for index in range(8):
+            self.app._feed_add(f"row {index}", "ok")
+        self.root.update()
+        log = self.app.log
+        total = int(str(log.index("end-1c")).split(".")[0])
+        visible = [n for n in range(1, total + 1) if log.dlineinfo(f"{n}.0")]
+        self.assertGreaterEqual(len(visible), gui.FEED_LINES)
+
     def test_player_card_and_log_shell_do_not_touch(self):
         """A clear gap between the player card panel and the merged shell."""
         self.root.update()

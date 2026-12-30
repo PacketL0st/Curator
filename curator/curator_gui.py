@@ -2198,7 +2198,11 @@ class CuratorApp:
             widget.bind("<ButtonRelease-1>", self._drag_end)
 
         card = tk.Frame(self.root, bg=PANEL)
-        card.pack(fill="x", padx=22, pady=(6, 4))
+        # 18 px above the card: the card panel reaches 8 px above the card, so its
+        # top edge sits a clear 10 px below the header instead of touching it.
+        # The 12 px comes out of the log's spare height - the window, the header
+        # and the player card keep their size.
+        card.pack(fill="x", padx=22, pady=(18, 4))
         self.card = card
         body = tk.Frame(card, bg=PANEL)
         body.pack(fill="x", padx=10, pady=(8, 0))
