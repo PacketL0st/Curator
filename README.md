@@ -29,6 +29,9 @@ API keys for the voice part.
   so the rest has something to play after.
 - **Mixes**: `mix 12 [SONG]` queues 12 songs from the neighbourhood of a song in
   your own library (same artists, then artists you play in the same playlists).
+  **Every song appears once**: copies of the same song (same title + primary
+  artist, e.g. album cut and single) collapse to the best-ranked one, and the
+  seed song itself is never added back through another copy.
 - **Undo**: reverses the last action - remembers the last 3 (play/pause, like,
   volume, repeat, shuffle, seek, track changes, queued songs).
 - **History & stats**: `what did i play`, skip tracking, `playstats`, an all-time
@@ -293,7 +296,7 @@ window) and **typed** in the input box. `[SONG]` = song title, `[ARTIST]` = arti
 | | `queue artist <name>` | Queue the first 20 tracks of an artist |
 | | `skip queued` | Skip the track Curator queued, once it is playing |
 | | `clear queue` | Empty the queue (skips through it - asks `confirm` first) |
-| **Mix** | `mix <n> <song>` | Queue n (default 20) songs near `<song>` from your library - `mix 12 [SONG]` |
+| **Mix** | `mix <n> <song>` | Queue n (default 20) songs near `<song>` from your library - `mix 12 [SONG]`. No song twice: copies of the same song collapse to one and the seed is excluded; a thin library gives a shorter mix rather than a repeat |
 | | `mix <song> playlist` | Create a private playlist "Mix - <song>" instead (opt-in) |
 | **Undo** | `undo` | Reverse the last action; remembers the last 3 |
 | **Volume** | `volume <0-100>` | Set the volume, e.g. `volume 50` |
@@ -395,7 +398,7 @@ py -3 curator\tests\test_voice.py
 py -3 curator\tests\test_gui_smoke.py
 ```
 
-- `selftest`: offline engine checks. `test_matcher` (49): command matching, queue,
+- `selftest`: offline engine checks. `test_matcher` (52): command matching, queue, mix dedupe,
   playback, undo, confirmed writes, like/unlike copies, the Spotifast client bridge.
   `test_voice` (80): echo filter, endpoint,
   wake-phrase matching and the configurable activation phrases, ring buffer,

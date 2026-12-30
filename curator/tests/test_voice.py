@@ -933,6 +933,9 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(title)
         self.assertEqual(len(uris), 15)
         self.assertEqual(len(set(uris)), 15)
+        keys = [sc._song_key(self.tracks.get(uri, {})) for uri in uris]
+        self.assertEqual(len(set(keys)), len(keys),
+                         "the same song appeared twice in a mix")
 
 
 class UpdateTests(unittest.TestCase):

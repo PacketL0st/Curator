@@ -267,7 +267,7 @@ Spotify has nothing to continue with.
 
 | Command | Behaviour |
 | --- | --- |
-| `mix [n] <song>` | **Queues** n songs near `<song>`, e.g. `mix 12 [SONG]` (default 20). Spoken amounts work too: `mix twelve [SONG]`. Nothing is left in your account |
+| `mix [n] <song>` | **Queues** n songs near `<song>`, e.g. `mix 12 [SONG]` (default 20). Spoken amounts work too: `mix twelve [SONG]`. Nothing is left in your account. **No song is used twice**: copies of the same song (same title + primary artist, across releases) collapse to the one you liked / played most, and the seed song itself never comes back through another copy - a library with fewer distinct songs gives a shorter mix rather than a repeat |
 | `mix <song> playlist` | Opt in to creating a playlist "Mix - <song>" instead (see the limitation below) |
 | `what did i play` | The last 8 entries from the local play log, newest first |
 | `undo` | Reverses the **last action** and remembers the last **3** actions, so repeat `undo` to walk them back (a 4th says nothing is left). Each kind has its own inverse: play<->pause, like<->unlike; volume, repeat, shuffle and seek put the old value back; anything that changed the track uses **Spotify's own `previous`** so the queue and play context stay intact (only if Spotify refuses - start of a context - does it replay the **song you were on before** by URI). **A queue command unqueues what it added**: Spotify has no API to delete a queued song, so one that is playing right now is skipped at once and one still waiting is skipped the moment it starts (that automatic skip is not counted in your skip stats). `clear queue` and `mix ... playlist` cannot be undone |
@@ -275,7 +275,10 @@ Spotify has nothing to continue with.
 
 Similarity for both mix forms: same artists first, then artists you play in the same
 playlists, then your most-played — Spotify's audio-features API is closed to this
-app, so it uses your listening history instead.
+app, so it uses your listening history instead. Dedupe rule: two tracks are the same
+song when their normalized title and primary artist match (length is ignored - one
+recording drifts a few seconds between releases); a remix or live version carries
+its qualifier in the title and stays its own song.
 
 > **Playlist limitation (measured on this account):** the app can *create* a
 > playlist and *add songs*, and after a fresh `login` it can also **rename** it.
@@ -342,7 +345,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (80),
-`test_matcher.py` (49), `test_gui_smoke.py` (148), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (52), `test_gui_smoke.py` (148), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly

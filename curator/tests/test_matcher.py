@@ -182,6 +182,78 @@ class UnqueueTests(unittest.TestCase):
             sc._LAST_QUEUED["batch"] = old
 
 
+class MixDedupeTests(unittest.TestCase):
+    """mix_candidates: one song per mix - copies collapse, the seed never returns."""
+
+    def setUp(self):
+        def rec(title, artist, ms):
+            return {"title": title, "artists": [artist], "duration_ms": ms}
+
+        self.tracks = {
+            "spotify:track:seed": rec("Seed Song", "Zed Seed", 200000),
+            "spotify:track:seed2": rec("Seed Song", "Zed Seed", 205000),   # re-release
+            "spotify:track:a1": rec("Alpha", "Zed Seed", 180000),        # album cut
+            "spotify:track:a2": rec("Alpha", "Zed Seed", 181500),        # single copy
+            "spotify:track:a3": rec("Alpha", "Zed Seed", 196000),        # deluxe copy
+            "spotify:track:b1": rec("Beta", "Zed Seed", 170000),
+            "spotify:track:c1": rec("Gamma", "Zed Seed", 160000),
+            "spotify:track:d1": rec("Delta", "Zed Seed", 150000),
+            "spotify:track:remix": rec("Alpha (Remix)", "Zed Seed", 210000),
+            "spotify:track:other": rec("Alpha", "Other Artist", 180000),
+        }
+        self._saved = (sc._collection_tracks, sc._collection_lookup, sc._read_log,
+                       dict(sc._COLLECTION["liked"]), dict(sc._COLLECTION["rank"]))
+        sc._collection_tracks = lambda: self.tracks
+        sc._collection_lookup = lambda text, fuzzy=False: ("spotify:track:seed", "Seed Song")
+        sc._read_log = lambda path: []
+        sc._COLLECTION["liked"] = {"spotify:track:a2": True}
+        sc._COLLECTION["rank"] = {}
+
+    def tearDown(self):
+        (sc._collection_tracks, sc._collection_lookup, sc._read_log,
+         liked, rank) = self._saved
+        sc._COLLECTION["liked"] = liked
+        sc._COLLECTION["rank"] = rank
+
+    def test_no_song_appears_twice_in_a_mix(self):
+        title, uris = sc.mix_candidates("seed", 20)
+        self.assertEqual(title, "Seed Song")
+        self.assertEqual(len(set(uris)), len(uris), "a URI was reused")
+        keys = [sc._song_key(self.tracks[u]) for u in uris]
+        self.assertEqual(len(set(keys)), len(keys), "the same song was used twice")
+        # three copies of "Alpha" collapse to the liked one, never two of them
+        self.assertIn("spotify:track:a2", uris)
+        self.assertNotIn("spotify:track:a1", uris)
+        self.assertNotIn("spotify:track:a3", uris)
+        # the seed song does not come back through another copy of itself
+        self.assertNotIn("spotify:track:seed", uris)
+        self.assertNotIn("spotify:track:seed2", uris)
+        # a remix (its own title) and another artist's "Alpha" are own songs
+        self.assertIn("spotify:track:remix", uris)
+        self.assertIn("spotify:track:other", uris)
+
+    def test_a_thin_library_gives_a_shorter_mix_not_a_repeat(self):
+        # 6 distinct songs exist (Alpha, Alpha (Remix), Beta, Gamma, Delta and the
+        # other artist's Alpha); asking for 20 stops at 6 rather than repeating.
+        _title, uris = sc.mix_candidates("seed", 20)
+        self.assertEqual(len(uris), 6)
+        _title, smaller = sc.mix_candidates("seed", 2)
+        self.assertEqual(len(smaller), 2)
+        self.assertEqual(smaller[0], "spotify:track:a2", "the liked copy is the one kept")
+
+    def test_same_song_ignores_length_but_not_artist_or_title(self):
+        alpha = {"title": "Alpha", "artists": ["Zed Seed"], "duration_ms": 180000}
+        self.assertTrue(sc._same_song(
+            alpha, {"title": "alpha!", "artists": ["zed seed"], "duration_ms": 196000}),
+            "same title + artist across releases, lengths a few seconds apart")
+        self.assertFalse(sc._same_song(
+            alpha, {"title": "Alpha", "artists": ["Other Artist"], "duration_ms": 180000}))
+        self.assertFalse(sc._same_song(
+            alpha, {"title": "Alpha (Remix)", "artists": ["Zed Seed"], "duration_ms": 180000}))
+        blank = {"title": "", "artists": ["Zed Seed"], "duration_ms": 1000}
+        self.assertFalse(sc._same_song(blank, dict(blank)), "an empty title is never a match")
+
+
 class OfflineTests(unittest.TestCase):
     """No internet: requests fail fast and clearly, updates never install."""
 

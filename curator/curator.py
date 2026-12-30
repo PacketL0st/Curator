@@ -3604,6 +3604,26 @@ def make_private(session: Session, playlist_id: str) -> bool:
         return False
 
 
+def _song_key(rec: dict) -> tuple:
+    """(normalized title, normalized primary artist) - a song's identity."""
+    names = rec.get("artists") or []
+    return _norm(rec.get("title") or ""), (_norm(names[0]) if names else "")
+
+
+def _same_song(a: dict, b: dict) -> bool:
+    """True when two library records are the same song to the listener.
+
+    Same normalized title and primary artist. Length is deliberately NOT
+    compared: the same recording drifts by a few seconds between releases (a
+    compilation or remaster cut), which used to let one song into a mix twice.
+    A different version normally says so in its title ("[SONG] (Live)",
+    "[SONG] - Remix") and stays its own song, as does another artist's track
+    that happens to share the title.
+    """
+    title, artist = _song_key(a)
+    return bool(title) and (title, artist) == _song_key(b)
+
+
 def mix_candidates(seed_text: str, count: int = 20) -> "tuple[str, list[str]]":
     """(seed title, track uris) for a mix - no API writes, so it can be tested.
 
@@ -3611,6 +3631,13 @@ def mix_candidates(seed_text: str, count: int = 20) -> "tuple[str, list[str]]":
     apps), so similarity comes from what the library already knows: the seed's
     artists first, then whether each candidate is liked, then how often it is
     replayed.
+
+    Every song appears at most once: a library often holds the same song
+    several times (album cut, single, deluxe edition - different URIs, same
+    title and artist), so those copies collapse to the best-ranked one (liked,
+    then most played) and the seed's own copies are never included
+    (see `_same_song`). The mix can therefore come back shorter than asked
+    when the library has fewer distinct songs to give.
     """
     tracks = _collection_tracks()
     if not tracks:
@@ -3634,7 +3661,25 @@ def mix_candidates(seed_text: str, count: int = 20) -> "tuple[str, list[str]]":
             scored.append((shared, uri in liked, -rank.get(uri, 10 ** 6), uri))
     wanted = max(1, min(count, 100))
     scored.sort(reverse=True)
-    uris = [uri for *_rest, uri in scored[:wanted]]
+    # One song each. The sort already puts the copy to keep first (liked, then
+    # most played), so the first copy `take` sees is the one that goes in; any
+    # further copy of that recording, and every copy of the seed song itself,
+    # is refused. `taken` starts with the seed record for that reason.
+    taken: list[dict] = [seed] if seed else []
+    uris: list[str] = []
+
+    def take(uri: str) -> bool:
+        rec = tracks.get(uri) or {}
+        if len(uris) >= wanted or any(_same_song(rec, other) for other in taken):
+            return False
+        taken.append(rec)
+        uris.append(uri)
+        return True
+
+    for *_rest, uri in scored:
+        if len(uris) >= wanted:
+            break
+        take(uri)
 
     if len(uris) < wanted:
         # Thin by artist? Widen to artists the user actually listens to alongside
@@ -3653,25 +3698,28 @@ def mix_candidates(seed_text: str, count: int = 20) -> "tuple[str, list[str]]":
                             neighbours[artist] = neighbours.get(artist, 0) + 1
         if neighbours:
             extra: list[tuple[int, bool, int, str]] = []
-            chosen = set(uris)
             for uri, rec in tracks.items():
-                if not uri.startswith("spotify:track:") or uri == seed_uri or uri in chosen:
+                if not uri.startswith("spotify:track:") or uri == seed_uri:
                     continue
                 weight = sum(neighbours.get(str(a).casefold(), 0)
                              for a in (rec.get("artists") or []))
                 if weight:
                     extra.append((weight, uri in liked, -rank.get(uri, 10 ** 6), uri))
             extra.sort(reverse=True)
-            uris += [uri for *_rest, uri in extra[:wanted - len(uris)]]
+            for *_rest, uri in extra:
+                if len(uris) >= wanted:
+                    break
+                take(uri)
 
     if len(uris) < wanted:
         # Last resort so the playlist is never a 2-song stub: the user's most
         # played tracks fill the remainder (taste, not the seed's artist).
-        already = set(uris)
         filler = sorted((-rank.get(uri, 10 ** 6), uri) for uri in tracks
-                        if uri.startswith("spotify:track:") and uri != seed_uri
-                        and uri not in already)
-        uris += [uri for _score, uri in filler[:wanted - len(uris)]]
+                        if uri.startswith("spotify:track:") and uri != seed_uri)
+        for _score, uri in filler:
+            if len(uris) >= wanted:
+                break
+            take(uri)
 
     if not uris:
         raise PlanError(f"nothing else by {', '.join(seed.get('artists') or [])} in your library")
