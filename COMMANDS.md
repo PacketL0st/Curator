@@ -115,7 +115,7 @@ The track card: the cover is squared to span from the top of the title down to t
 | Minimised or tray-only, playing | 8 s (`POLL_HIDDEN_PLAYING`, 450/hr) | none |
 | Minimised or tray-only, paused or nothing playing | 30 s (`POLL_HIDDEN_PAUSED`, 120/hr) | none |
 
-A minimised or tray-only window never pays for the fast window either. **Restoring the window refreshes at once** (an immediate poll, the queue, and a fresh 30 s fast window), and any command, player button or voice request wakes the poller immediately, so the card shows the result after **one round trip (~0.3 s)**. A track started from another device is caught within one idle poll (at most 12 s, 30 s when hidden) and then goes fast. 5.0 s after an error so an offline spell or a rate limit cannot turn into a hammering loop. A 429 asking for more than 30 s (`Retry-After`, Spotify's `QUOTA_EXCEEDED`) is not retried: the session stores the deadline and every request fails at once with `Spotify rate limit: too many requests - try again in 7 h 27 min` (no network calls, no log spam) until it expires; shorter waits are still waited out. Voice activation and local commands keep working during a lock. Measured inside a fast window: consecutive polls 0.72–0.93 s apart while playing, and `refresh_now` → fresh data in **304 ms**. A single `/me/player` call costs ~0.3 s here, so the request time is subtracted from the wait to keep the cadence honest.
+A minimised or tray-only window never pays for the fast window either. **Restoring the window refreshes at once** (an immediate poll, the queue, and a fresh 30 s fast window), and any command, player button or voice request wakes the poller immediately, so the card shows the result after **one round trip (~0.3 s)**. A track started from another device is caught within one idle poll (at most 12 s, 30 s when hidden) and then goes fast. 5.0 s after an error so an offline spell or a rate limit cannot turn into a hammering loop. A 429 asking for more than 30 s (`Retry-After`, Spotify's `QUOTA_EXCEEDED`) is not retried: the session stores the deadline and every request fails at once with `Spotify rate limit: too many requests - try again in 7 h 27 min` (no network calls, no log spam) until it expires; shorter waits are still waited out. Voice activation and local commands keep working during a lock. **Offline / no connection:** a Spotify call fails fast (DNS failures are not retried; other errors get one short retry, 10 s per attempt) and shows one row in the log: `Offline - no internet connection. Spotify can still play downloaded songs; Curator needs internet to control it`. Spotify plays downloaded songs on its own; the poller retries every 5 s and the card recovers when the connection returns; auto-update skips quietly on launch. Measured inside a fast window: consecutive polls 0.72–0.93 s apart while playing, and `refresh_now` → fresh data in **304 ms**. A single `/me/player` call costs ~0.3 s here, so the request time is subtracted from the wait to keep the cadence honest.
 
 **Queued songs get a settle window** (`QUEUE_SETTLE = 3.0`): Spotify takes a moment to report a song that was just queued, so one immediate read can come back with the old queue and then not be retried for 10 s (45 s while paused) — that was the visible lag. For three seconds after any queue/play command the queue is re-read on every poll, so a late change is caught within ~0.8 s. Measured after a command: first queue read at **253 ms**, then reads 0.73–0.92 s apart (4 reads in 3.6 s) instead of one read every 10 s (45 s while paused).
 
@@ -157,17 +157,17 @@ Measured on this machine (16-core CPU, `tiny.en`, 8 s ring buffer, synthesized t
 | Stage | Cost | Notes |
 | --- | --- | --- |
 | Wait for silence after you stop | **~450–500 ms** | `voice_silence_ms` in `config.json` (450 default); counted in real elapsed time on 50 ms audio blocks |
-| Trim + normalise + write WAV | ~1–2 ms | ring trimmed to a 250 ms pre-roll; `system command play worth it` becomes a **2.2 s** clip instead of the full 8 s ring |
+| Trim + normalise + write WAV | ~1–2 ms | ring trimmed to a 250 ms pre-roll; `system command play [SONG]` becomes a **2.2 s** clip instead of the full 8 s ring |
 | Whisper `tiny.en` transcription | ~0.4–0.5 s | 8 CPU threads (capped); `base.en` is ~2x slower |
 | Library lookup | ~40–100 ms | pre-normalized cached index; was **300–750 ms** scanning 15k tracks per request |
 | Command matching | <1 ms | `_match_phrase` |
 | Spotify API call | ~0.1–0.3 s | network |
 
-One-breath **`system command play worth it`** now lands ~1.0–1.3 s after you stop talking — down from ~1.9–2.4 s, and it no longer gets dropped. Four things caused the old delay: a 650 ms setting actually took ~910 ms (the loop counted 50 ms but slept 70 ms), every clip carried the full 8 s ring of silence to Whisper, each play request rescanned all ~15k library tracks, and the echo guard could discard the whole phrase when "Worth It" was in the title hotwords. If you want it snappier still, lower `voice_silence_ms` (below 400 ms a mid-sentence pause can cut you off). `voice_threshold` (900) decides how loud speech must be to count at all — raise it in a noisy room. The library index warms in the background at launch (~0.5 s once).
+One-breath **`system command play [SONG]`** now lands ~1.0–1.3 s after you stop talking — down from ~1.9–2.4 s, and it no longer gets dropped. Four things caused the old delay: a 650 ms setting actually took ~910 ms (the loop counted 50 ms but slept 70 ms), every clip carried the full 8 s ring of silence to Whisper, each play request rescanned all ~15k library tracks, and the echo guard could discard the whole phrase when "[SONG]" was in the title hotwords. If you want it snappier still, lower `voice_silence_ms` (below 400 ms a mid-sentence pause can cut you off). `voice_threshold` (900) decides how loud speech must be to count at all — raise it in a noisy room. The library index warms in the background at launch (~0.5 s once).
 
-**Accuracy:** the transcriber is primed with the command vocabulary (`STT_PROMPT` in `curator.py`). Without it, "queue artist killstation" came back as `Q-artist kill station` and matched nothing — 3 of 8 test phrases failed; with it, 8 of 8 resolve. Held-out checks: 6 s of silence and 6 s of room noise both transcribe to **empty**, so the prompt does not invent commands. The matcher also rewrites a leading `Q` / `Q-` / `Cue` to `queue` as a second line of defence.
+**Accuracy:** the transcriber is primed with the command vocabulary (`STT_PROMPT` in `curator.py`). Without it, "queue artist [ARTIST]" came back as `Q-artist [ARTIST]` and matched nothing — 3 of 8 test phrases failed; with it, 8 of 8 resolve. Held-out checks: 6 s of silence and 6 s of room noise both transcribe to **empty**, so the prompt does not invent commands. The matcher also rewrites a leading `Q` / `Q-` / `Cue` to `queue` as a second line of defence.
 
-**Song titles are primed too** (`hotword_titles()`): the prompt carries this track, the next one, and the five most-played songs. This is aimed at the title mishearing class ("worth it" heard as "with it"). Measured on a noisy *play worth it* clip: plain prompt → `play working` (and at higher noise `play, resume, play, resume,`); with the title in the prompt → `play, worth it`. Silence and noise still transcribe to **empty** with the hotwords in place.
+**Song titles are primed too** (`hotword_titles()`): the prompt carries this track, the next one, and the five most-played songs. This is aimed at the title mishearing class ("[SONG]" heard as "[MISHEARD SONG]"). Measured on a noisy *play [SONG]* clip: plain prompt → `play [MISHEARD SONG]` (and at higher noise `play, resume, play, resume,`); with the title in the prompt → `play, [SONG]`. Silence and noise still transcribe to **empty** with the hotwords in place.
 
 Two guards sit around that:
 
@@ -176,7 +176,7 @@ Two guards sit around that:
 | **Echo filter** (`_prompt_echo`) | a 4+ token line made only of the fixed command vocabulary and with no wake phrase — noise read back as the prompt would otherwise become a real `play:` command. A real `system command ...` request is never treated as an echo, even when every word is also in the prompt or hotwords |
 | **Fuzzy library fallback** (`_fuzzy_collection_lookup`) | a misheard request falling through to a random catalogue search. Only for explicit `play <song>` / `queue <song>`: the closest library title wins if it scores ≥ 0.78 **and** no different title is within 0.02 of it. A shared-bigram candidate filter keeps this ~100 ms instead of ~450 ms |
 
-Fuzzy in practice, on your library: `with it` → **Worth It (from Cyberpunk: Edgerunners 2)**, `banana phone` → nothing, `in it` → unchanged, `worth it` → exact match as before. A qualified variant counts as the same song, and copies are ranked by liked-then-most-played, so the version you actually listen to wins.
+Fuzzy in practice, on your library: `[MISHEARD SONG]` → **[SONG] (from [SOUNDTRACK])**, `[NONSENSE]` → nothing, `[PARTIAL TITLE]` → unchanged, `[SONG]` → exact match as before. A qualified variant counts as the same song, and copies are ranked by liked-then-most-played, so the version you actually listen to wins.
 
 ## Live stats (stats.fm, no Spotify scopes)
 
@@ -206,17 +206,17 @@ multi-step edit never needs recomputed indexes.
 
 ```json
 {
-  "playlist": "Late Night Drive",
+  "playlist": "[PLAYLIST]",
   "note": "why this change exists",
   "ops": [
     { "op": "remove", "match": "#12" },
-    { "op": "remove_artist", "artist": "Nickelback" },
-    { "op": "move", "match": "Midnight City", "position": 1 },
-    { "op": "add", "search": "Tame Impala - Let It Happen", "position": 2 },
+    { "op": "remove_artist", "artist": "[ARTIST]" },
+    { "op": "move", "match": "[SONG]", "position": 1 },
+    { "op": "add", "search": "[ARTIST] - [SONG]", "position": 2 },
     { "op": "dedupe" },
     { "op": "trim", "max_minutes": 60 }
   ],
-  "settings": { "name": "Night Drive", "description": "tight, no filler", "public": false }
+  "settings": { "name": "[PLAYLIST]", "description": "tight, no filler", "public": false }
 }
 ```
 
@@ -229,8 +229,8 @@ multi-step edit never needs recomputed indexes.
 | `trim` | `max_items` and/or `max_minutes` | cut from the end until under the limit |
 | `dedupe` | - | drop repeated URIs, keep the first |
 
-`match` and `search` accept: `#12` or `12` (1-based slot) - `spotify:track:4uLU6...` (URI) -
-`id:4uLU6...` (bare id) - `"Artist - Title"`, `"Title"` or a fragment like `"midnight"`.
+`match` and `search` accept: `#12` or `12` (1-based slot) - `spotify:track:[ID]...` (URI) -
+`id:[ID]...` (bare id) - `"[ARTIST] - [SONG]"`, `"[SONG]"` or a fragment like `"[TITLE FRAGMENT]"`.
 An ambiguous text match **refuses and lists the candidates** instead of guessing - add
 `"all": true` or use a `#index`.
 
@@ -238,19 +238,19 @@ An ambiguous text match **refuses and lists the candidates** instead of guessing
 
 ```json
 {
-  "name": "Night Drive",
+  "name": "[PLAYLIST]",
   "description": "what it is, in one line",
   "public": false,
   "tracks": [
-    "Tame Impala - Let It Happen",
-    "spotify:track:4iV5W9uYEdYUVa79Axb7Rh",
-    { "search": "Bad Omens - THE DEATH OF PEACE OF MIND", "note": "why it's here" }
+    "[ARTIST] - [SONG]",
+    "spotify:track:[ID]",
+    { "search": "[ARTIST] - [SONG]", "note": "why it's here" }
   ]
 }
 ```
 
 Entries resolve by URI or Spotify search (top result). Spotify's filters work inside a
-search entry - `year:1990-1999`, `genre:"alt rock"`, `artist:"Bad Omens"`, `album:...`.
+search entry - `year:1990-1999`, `genre:"alt rock"`, `artist:"[ARTIST]"`, `album:...`.
 Duplicates and entries that don't resolve are **reported, not silently dropped**. It
 refuses to create a second playlist with a name you already own. Defaults to private, and
 verifies the finished playlist against the recipe afterwards.

@@ -113,7 +113,7 @@ Every setting name has a hover tooltip.
 | **Hold numpad Enter**, speak, **release** | that clip is recognised and run |
 | Press **main Enter** | still submits the text box (typing is unaffected) |
 | Say **`system command`** (hands-free) | **activation voice command**: opens hands-free input for 15 s - the next thing you say is the request, no key held |
-| Say **`system command play sarcoma`** | activates and runs the request in one breath |
+| Say **`system command play [SONG]`** | activates and runs the request in one breath |
 | Click **Mic** | voice activation off/on: lit = listening for `system command`, quiet amber = push-to-talk only |
 
 - Only what you say **while holding** is sent; the buffer starts fresh on key-down
@@ -128,10 +128,10 @@ activation is on (on at launch; **`Mic`** turns it off/on):
 
 ```
 system command          <- heard hands-free: one log row, "System Command - Listening"
-play sarcoma            <- the request, heard hands-free and run as-is
+play [SONG]            <- the request, heard hands-free and run as-is
 ```
 
-or in one breath: `system command play sarcoma` (a comma and the plural
+or in one breath: `system command play [SONG]` (a comma and the plural
 `system commands` are accepted too).
 
 - Hearing `system command` opens the **hands-free input window** for **15 seconds**
@@ -186,7 +186,7 @@ or in one breath: `system command play sarcoma` (a comma and the plural
 
 | Command | Behaviour |
 | --- | --- |
-| `mix [n] <song>` | **Queues** n songs near `<song>`, e.g. `mix 12 sarcoma` (default 20). Spoken amounts work too: `mix twelve sarcoma`. Nothing is left in your account |
+| `mix [n] <song>` | **Queues** n songs near `<song>`, e.g. `mix 12 [SONG]` (default 20). Spoken amounts work too: `mix twelve [SONG]`. Nothing is left in your account |
 | `mix <song> playlist` | Opt in to creating a playlist "Mix - <song>" instead (see the limitation below) |
 | `what did i play` | The last 8 entries from the local play log, newest first |
 | `undo` | Reverses the **last action** and remembers the last **3** actions, so repeat `undo` to walk them back (a 4th says nothing is left). Each kind has its own inverse: play<->pause, like<->unlike; volume, repeat, shuffle and seek put the old value back; anything that changed the track replays the **song you were on before** (by URI, because Spotify refuses `previous` at the start of a context). **A queue command unqueues what it added**: Spotify has no API to delete a queued song, so one that is playing right now is skipped at once and one still waiting is skipped the moment it starts (that automatic skip is not counted in your skip stats). `clear queue` and `mix ... playlist` cannot be undone |
@@ -220,7 +220,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
   correctly. A prompt-echo guard throws away noise that comes back as the prompt.
 - **Matching**: `_match_phrase` finds the intent anywhere in the sentence, and for
   explicit `play/queue` requests falls back to the nearest library title
-  ("with it" -> *Worth It*).
+  ("[MISHEARD SONG]" -> *[SONG]*).
 - **Polling (adaptive, backs off when idle)**: a command, a player button, a track
   change or the launch opens a **30 s fast window** (0.8 s while playing, 2 s
   paused); once it lapses the poller settles to **2.5 s** while a track plays on
@@ -256,7 +256,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (55),
-`test_matcher.py` (14), `test_gui_smoke.py` (113), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (17), `test_gui_smoke.py` (118), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly
@@ -277,7 +277,7 @@ puts the windows back on your desktop when deliberately working on visuals).
 | `confirm_destructive` | true | ask before `close` / `skip queued` |
 | `local_stt.model` | tiny.en | `base.en` is ~2x slower with no measured gain |
 | `debug_on_startup` | false | true = open the live debug log (and its Debug window) automatically on every launch; same as the **Debug on Startup** checkbox in Setup |
-| `auto_update` | false | true = at every launch check GitHub for a newer version and install it in the background (it runs next launch). Never touches `config.json`, the login token, `appearance.json`, `snapshots/`, `backups/` or personal edits in `curator/edits/`; same as the **auto-update** checkbox in Setup |
+| `auto_update` | false | true = at every launch check GitHub for a newer version and install it in the background (it runs next launch). Never touches `config.json`, the login token, `appearance.json`, `snapshots/`, `backups/` or personal edits in `curator/edits/`. If there is no connection at launch the check is skipped quietly and Curator starts normally - it can never block launch; same as the **auto-update** checkbox in Setup |
 | `github_token` | (empty) | optional GitHub token (read-only access to the repo) for auto-update **only while the repo is private**; a public repo needs no token |
 | `headless` | false | true = launch with no window at all - just the tray icon (same logo) and voice commands; tray icon ▸ Exit closes it. Same as the **headless** checkbox in Setup, or `curator_gui.py --headless` |
 
@@ -292,7 +292,8 @@ puts the windows back on your desktop when deliberately working on visuals).
 | Says "heard nothing" | you released before speaking, or the mic is muted in Windows |
 | `py ...` says "Python was not found" | use `py -3` - bare `py` with a script argument hits the Microsoft Store stub on some PCs |
 | Command runs but the card lags | it should not - a command wakes the poller straight away; between commands it settles to 2.5 s while playing (12 s paused/empty; slower still when minimised) and goes fast (0.8 s for 30 s) after any command, player button, track change or restoring the window. Check `doctor` if it still lags |
-| Wrong song plays | say the artist too (`play worth it corbin`), or add it to a playlist (library wins) |
+| Wrong song plays | say the artist too (`play [SONG] [ARTIST]`), or add it to a playlist (library wins) |
+| Offline / no internet | commands reply `Offline - no internet connection. Spotify can still play downloaded songs; Curator needs internet to control it`. DNS failures are not retried, so the message appears at once. Spotify keeps playing downloaded songs on its own; Curator reconnects by itself when the connection returns, and auto-update skips quietly on launch |
 | `Up Next` says "Queue Empty" | nothing is queued and nothing follows (single track, no playlist) |
 | `back` / `prev` errors or does nothing | Spotify refuses `previous` at the start of a playlist, so the app replays the song it saw you on before, by URI. If it says nothing to go back to, there is no earlier song this session |
 | Any "Spotify refused" message | `py -3 curator.py doctor` prints the device and what Spotify is refusing right now (`refuses now: pausing, skipping_prev, ...`) |

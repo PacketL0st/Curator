@@ -3,11 +3,11 @@
 
 The repo itself keeps the owner's PC details (the "Owner status" column in
 SETUP.md, the personal extras and scheduled tasks in COMMANDS.md, the
-"SteelSeries Sonar" tooltip in the GUI, the personal screenshot) and every
-song / artist / playlist example. This script writes a separate folder with
-those details scrubbed and every song example replaced by a clear placeholder
-(`<song>`, `<artist>`, `<album>`, `<playlist>`, `<misheard song>` ...) so the
-build can be handed out / distributed without naming what the owner listens to.
+"SteelSeries Sonar" tooltip in the GUI, the personal screenshot). Song, artist
+and playlist names are already scrubbed from the repo itself and appear as
+placeholders (`[SONG]`, `[ARTIST]`, `[PLAYLIST]` ...). This script writes a
+separate folder with the remaining PC-specific details scrubbed too, so the
+build can be handed out / distributed without any of the owner's setup.
 It is not a git repo and it never updates itself: re-run this script after any
 build change.
 
@@ -304,122 +304,13 @@ def _placeholder_screenshot() -> bytes:
     return buf.getvalue()
 
 
-# --------------------------------------------------------------------------- #
-# Song examples -> clearly marked placeholders (clean copy only)
-# --------------------------------------------------------------------------- #
-# Real song / artist / playlist examples in docs, comments, tests and the
-# example recipe become angle-bracket placeholders: <song>, <artist>, <album>,
-# <playlist>, <misheard song>, ... Same sentences, same assertions - the names
-# are now obviously placeholders. Exact phrases first (some contain a generic
-# word too), single examples last. Case-sensitive, applied in order, to every
-# text file in the clean copy.
-SONG_EXAMPLE_PHRASES = [
-    # the example recipes: "artist - title" strings and a match by title
-    ('"Tame Impala - Let It Happen"', '"<artist> - <song>"'),
-    ('"Bad Omens - THE DEATH OF PEACE OF MIND"', '"<artist> - <song>"'),
-    ('"match": "Midnight City"', '"match": "<song>"'),
-    # a qualified (soundtrack) variant of a title
-    ("Worth It (from Cyberpunk: Edgerunners 2)", "<song> (from <soundtrack>)"),
-    ("Worth It (from Cyberpunk: Edgerunners)", "<song> (from <soundtrack>)"),
-    # the two-titles test wants names long enough to really need clipping
-    ('"I Never Stay In Love No Matter How Hard I Try"',
-     '"<another long up-next song title placeholder here>"'),
-    ('"play drive"', '"play <song>"'),
-    ('"play:drive"', '"play:<song>"'),
-    # the misheard-title example split over two source lines
-    ('as "play\n    working"', 'as "play <misheard song>"'),
-    # match helpers shown with generic words -> the same placeholders
-    ('`"Artist - Title"`, `"Title"` or a fragment like `"midnight"`.',
-     '`"<artist> - <song>"`, `"<song>"` or a fragment like `"<title fragment>"`.'),
-    # README example line, with a legend for the placeholders
-    ("Examples: `play sarcoma`, `play liked songs`, `queue artist killstation`,\n"
-     "`volume 40`, `skip ahead 30`, `like this`, `mix 12 sarcoma`, `replay` (the last song\n"
-     "again), `what did i play`, `undo`, `clear queue`, `commands` (shows every command).",
-     "Examples (`<song>` = a track title, `<artist>` = an artist name):\n"
-     "`play <song>`, `play liked songs`, `queue artist <artist>`, `volume 40`,\n"
-     "`skip ahead 30`, `like this`, `mix 12 <song>`, `replay` (the last song again),\n"
-     "`what did i play`, `undo`, `clear queue`, `commands` (shows every command)."),
-]
-
-SONG_EXAMPLE_TOKENS = [
-    # the offline selftest's make-believe library: numbered so tracks stay distinct
-    ("Queen & David Bowie", "<artist 1> & <artist 2>"),
-    ("Bohemian Rhapsody", "<song 1>"),
-    ("Under Pressure", "<song 2>"),
-    ("Nightcall", "<song 3>"),
-    ("Midnight City", "<song 4>"),
-    ("Let It Happen", "<song 5>"),
-    ("Kavinsky", "<artist 3>"),
-    ("M83", "<artist 4>"),
-    ("Tame Impala", "<artist 5>"),
-    ("Queen", "<artist 1>"),
-    ('"queen"', '"<artist 1>"'),
-    # playlist names
-    ("Late Night Drive", "<playlist name>"),
-    ("Night Drive", "<playlist name>"),
-    ("late night", "<playlist>"),
-    # the owner's listening examples
-    ("killstation", "<artist>"),
-    ("kill station", "<artist>"),
-    ("sarcoma", "<song>"),
-    ("Corbin", "<artist>"),
-    ("corbin", "<artist>"),
-    ("Worth It", "<song>"),
-    ("worth it", "<song>"),
-    ('"with it"', '"<misheard song>"'),
-    ("`with it`", "`<misheard song>`"),
-    ("`in it`", "`<partial title>`"),
-    ("play working", "play <misheard song>"),
-    ("banana phone", "<nonsense>"),
-    ("i,me,myself by g-eazy", "<song> by <artist>"),
-    ("i,me,myself", "<song>"),
-    ("g-eazy", "<artist>"),
-    ("Roll With It", "<song>"),
-    ("cyberpunk", "<soundtrack>"),
-    # other examples used in tests and comments
-    ("Nutcase", "<song>"),
-    ("nutcase", "<song>"),
-    ("Ryan Caraveo", "<artist>"),
-    ("fireflies", "<song>"),
-    ("currents", "<album>"),
-    ("Bad Omens", "<artist>"),
-    ("bad omens", "<artist>"),
-    ("Faucet Failure", "<song>"),
-    ("Nickelback", "<artist>"),
-    # example Spotify ids
-    ("4uLU6...", "<id>..."),
-    ("4iV5W9uYEdYUVa79Axb7Rh", "<id>"),
-]
-
-# Anything from here still present after scrubbing is a missed example -> warning.
-SONG_EXAMPLE_GUARD = (
-    "sarcoma", "killstation", "kill station", "worth it", "corbin", "g-eazy",
-    "i,me,myself", "banana phone", "nutcase", "fireflies", "bad omens", "midnight",
-    "m83", "kavinsky", "nightcall", "tame impala", "let it happen", "bohemian rhapsody",
-    "under pressure", "nickelback", "faucet failure", "ryan caraveo", "late night",
-    "night drive", "roll with it", "cyberpunk", "edgerunners", "4ulu6", "4iv5w9",
-    "play working", '"with it"', "`with it`", "`in it`", "currents", "never stay in love",
-)
-
 TEXT_SUFFIXES = {".md", ".py", ".json", ".txt", ".yml", ".yaml", ".toml", ".ps1",
                  ".cfg", ".ini"}
 TEXT_NAMES = {".gitignore", ".gitattributes"}
-_EXAMPLE_FILES: dict = {}
 
 
 def _is_text_file(rel: Path) -> bool:
     return rel.suffix.lower() in TEXT_SUFFIXES or rel.name in TEXT_NAMES
-
-
-def scrub_song_examples(text: str) -> "tuple[str, int]":
-    """Replace real song/artist/playlist examples with <placeholder> names."""
-    count = 0
-    for old, new in SONG_EXAMPLE_PHRASES + SONG_EXAMPLE_TOKENS:
-        hits = text.count(old)
-        if hits:
-            text = text.replace(old, new)
-            count += hits
-    return text, count
 
 
 SCRUBBERS = {
@@ -458,13 +349,6 @@ def build(root: Path) -> dict[str, bytes]:
             else:
                 if rp in SCRUBBERS:
                     text = SCRUBBERS[rp](text)
-                text, examples = scrub_song_examples(text)
-                if examples:
-                    _EXAMPLE_FILES[rp] = examples
-                lowered = text.lower()
-                for term in SONG_EXAMPLE_GUARD:
-                    if term in lowered:
-                        _warn(f"{rp}: song example left behind: {term!r}")
                 data = text.encode("utf-8")
         files[rp] = data
     return files
@@ -530,10 +414,6 @@ def sync(dest: Path, files: dict[str, bytes], check: bool) -> int:
     print("  scrubbed (clean copy only):")
     for rp in scrubbed:
         print(f"    - {rp}: {SCRUB_NOTES[rp]}")
-    if _EXAMPLE_FILES:
-        total = sum(_EXAMPLE_FILES.values())
-        detail = ", ".join(f"{rp} {n}" for rp, n in sorted(_EXAMPLE_FILES.items()))
-        print(f"    - song examples -> <placeholders>: {total} replacements ({detail})")
     for w in _WARNINGS:
         print(f"  WARNING: {w} - check the scrubber in make_clean_copy.py")
     return 0

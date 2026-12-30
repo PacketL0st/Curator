@@ -11,12 +11,12 @@ API keys for the voice part.
 
 - **Push-to-talk** on a key you choose (Numpad Enter by default), or hands-free
   **voice activation**: say **`system command`** and the mic listens for your
-  request for 15 s (`system command play sarcoma` works in one breath; the window
+  request for 15 s (`system command play [SONG]` works in one breath; the window
   closes itself after 15 s of quiet; **Mic** toggles voice activation).
 - **Playback**: play, pause, next, back, volume, seek, like, shuffle, repeat.
 - **Queue**: queue a song, a playlist or an artist; `skip queued` drops the last
   one; `clear queue` empties it.
-- **Mixes**: `mix 12 sarcoma` queues 12 songs from the neighbourhood of a song in
+- **Mixes**: `mix 12 [SONG]` queues 12 songs from the neighbourhood of a song in
   your own library (same artists, then artists you play in the same playlists).
 - **History & stats**: `what did i play`, skip tracking, `playstats`, an
   all-time "wrapped" top-N of your library.
@@ -96,9 +96,10 @@ your machine: **[SETUP.md](SETUP.md)**.
 | Say **`system command`** (or type it) | activates hands-free input for 15 s: the next thing you say is the request; it closes on its own. **Mic** = voice activation off/on |
 | Type in the box and press Enter | same commands, no microphone |
 
-Examples: `play sarcoma`, `play liked songs`, `queue artist killstation`,
-`volume 40`, `skip ahead 30`, `like this`, `mix 12 sarcoma`, `replay` (the last song
-again), `what did i play`, `undo`, `clear queue`, `commands` (shows every command).
+Examples (`[SONG]` = song title, `[ARTIST]` = artist, `[PLAYLIST]` = playlist):
+`play [SONG]`, `play liked songs`, `queue artist [ARTIST]`, `volume 40`,
+`skip ahead 30`, `like this`, `mix 12 [SONG]`, `replay` (the last song again),
+`what did i play`, `undo`, `clear queue`, `commands` (shows every command).
 
 Full reference: **[GUIDE.md](GUIDE.md)** (usage, settings, troubleshooting) and
 **[COMMANDS.md](COMMANDS.md)** (every CLI flag and command).
@@ -130,6 +131,8 @@ hover tooltip. **Apply** writes `config.json` and restarts the listener.
   the newest code from GitHub and installs it ready for the next launch. It never
   overwrites `config.json`, the login token, `appearance.json` (the theme),
   `snapshots/`, `backups/` or your personal edit recipes - only code and docs.
+  With no connection at launch the check is skipped quietly and Curator starts
+  normally - auto-update can never block the app.
 
 ## Known limitations
 

@@ -509,6 +509,8 @@ SHELL_PROCESSES = {"explorer.exe", "python.exe", "pythonw.exe", "cmd.exe", "powe
 MIC_RETRIES = 6        # auto-recovery attempts before the ring asks for a click
 LISTEN_SECONDS = 15.0  # "system command" keeps the mic listening this long for a request
 WAKE_NOTE = "System Command - Listening"   # the single log row the wake phrase writes
+OFFLINE_NOTE = ("Offline - no internet connection. Spotify can still play downloaded "
+                "songs; Curator needs internet to control it")
 FEED_LINES = 5         # rows visible in the merged activity list
 FEED_EXPANDED = 99     # rows shown after pressing the Log button
 FEED_HISTORY = 500     # rows kept, so the log can be scrolled back through
@@ -2116,7 +2118,7 @@ class CuratorApp:
         threading.Thread(target=self._command_worker, daemon=True).start()
         threading.Thread(target=self.poll_player, daemon=True).start()
         # 15k library titles normalized once in the background: the first
-        # "play worth it" then searches in ~30 ms instead of ~300-750 ms.
+        # "play [SONG]" then searches in ~30 ms instead of ~300-750 ms.
         threading.Thread(target=sc.warm_collection_index, daemon=True).start()
         root.after(100, self.pump)
         root.after(500, self._tick_progress)
@@ -3124,6 +3126,11 @@ class CuratorApp:
             changed = sc.apply_update(token=token)
             self.events.put(("info", f"updated to {newer} - restart Curator to use it "
                                      f"({len(changed)} files)"))
+        except (OSError, sc.PlanError) as exc:
+            # No connection (URLError and TimeoutError are OSErrors), GitHub
+            # unreachable or no curl: skip quietly and carry on - the app starts
+            # and works offline exactly as before.
+            self.debug(f"auto-update: skipped - offline or GitHub unreachable ({exc})")
         except Exception as exc:  # noqa: BLE001 - an update must never break launch
             self.debug(f"auto-update failed: {type(exc).__name__}: {exc}")
 
@@ -3624,10 +3631,19 @@ class CuratorApp:
 
         threading.Thread(target=run, daemon=True).start()
 
+    @staticmethod
+    def is_offline_error(exc) -> bool:
+        """True when the connection itself is down (no internet / Spotify unreachable)."""
+        text = str(exc)
+        return ("Network error talking to Spotify" in text
+                or "Could not reach Spotify" in text)
+
     def friendly_error(self, action: str, exc) -> str:
         """Turn Spotify's raw status text into something the user can act on."""
         status = getattr(exc, "status", 0)
         text = str(exc)
+        if self.is_offline_error(exc):
+            return OFFLINE_NOTE
         if status == 404:
             return "no active device - open Spotify on this PC first"
         if status == 403:
@@ -3687,7 +3703,7 @@ class CuratorApp:
     def strip_wake(self, phrase: str) -> "str | None":
         """Text after the catchphrase, or None when it was not spoken.
 
-        "system command play worth it" -> "play worth it"; the phrase alone -> "".
+        "system command play [SONG]" -> "play [SONG]"; the phrase alone -> "".
         Accepts "system commands" and "system, command" because recognition
         writes both; punctuation around the phrase is trimmed off the request.
         """
@@ -4389,7 +4405,7 @@ class CuratorApp:
                     self._push_undo("track", uri=snap["uri"])
                     self.events.put(("ok", f"playing {label} (your library)"))
                 except sc.SpotifyError as exc:
-                    self.events.put(("err", str(exc)))
+                    self.events.put(("err", self.friendly_error("play", exc)))
             else:
                 self.events.put(("info", "no action"))
             return
@@ -4466,7 +4482,8 @@ class CuratorApp:
                 self.events.put(("ok", sc._do(action, self.session)))
                 self._record_do_undo(action, snap)
         except (sc.SpotifyError, sc.PlanError) as exc:
-            self.events.put(("err", str(exc)))
+            offline = isinstance(exc, sc.SpotifyError) and self.is_offline_error(exc)
+            self.events.put(("err", OFFLINE_NOTE if offline else str(exc)))
 
     # -------------------------------------------------------------- history
     def remember(self, phrase: str) -> None:
@@ -5649,7 +5666,7 @@ class CuratorApp:
         """Titles fed to the recognizer so it hears song names correctly.
 
         This song and the next one, then the user's most-played songs: Whisper
-        misheard "worth it" as "with it", which no amount of matching can undo
+        misheard "[SONG]" as "[MISHEARD SONG]", which no amount of matching can undo
         once the wrong words are written down.
         """
         parts = [self._now_title, self._next_title]

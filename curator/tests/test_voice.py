@@ -26,23 +26,23 @@ import curator as sc          # noqa: E402
 class EchoGuardTests(unittest.TestCase):
     """Noise read back as the prompt must never become a command."""
 
-    prompt = sc.STT_PROMPT + ", worth it, corbin"
+    prompt = sc.STT_PROMPT + ", [song], [artist]"
 
     def test_prompt_echo_is_rejected(self):
         self.assertTrue(sc._prompt_echo("play, resume, play, resume,", self.prompt))
 
     def test_short_real_commands_survive(self):
-        for phrase in ("next", "play next", "volume 50", "play worth it",
-                       "queue playlist late night"):
+        for phrase in ("next", "play next", "volume 50", "play [song]",
+                       "queue playlist [playlist]"):
             self.assertFalse(sc._prompt_echo(phrase, self.prompt), phrase)
 
     def test_one_breath_system_command_survives_even_with_title_hotwords(self):
-        # Regression: every word of "system command play worth it" is in the
-        # command prompt + the "Worth It" hotword, so the old echo guard threw
+        # Regression: every word of "system command play [song]" is in the
+        # command prompt + the "[song]" hotword, so the old echo guard threw
         # the whole one-breath request away (transcribed -> None).
-        for prompt in (self.prompt, sc.STT_PROMPT + ", worth it"):
+        for prompt in (self.prompt, sc.STT_PROMPT + ", [song]"):
             self.assertFalse(
-                sc._prompt_echo("System command play worth it.", prompt), prompt)
+                sc._prompt_echo("System command play [song].", prompt), prompt)
             self.assertFalse(sc._prompt_echo("system commands next", prompt), prompt)
 
     def test_prompt_noise_without_wake_is_still_rejected(self):
@@ -85,40 +85,40 @@ class EndpointTests(unittest.TestCase):
 
 class MatcherAdditionsTests(unittest.TestCase):
     def test_one_breath_system_command_matches_play(self):
-        self.assertEqual(sc._match_phrase("System command play worth it."), "play:worth it")
-        self.assertEqual(sc._match_phrase("system commands, play worth it"), "play:worth it")
+        self.assertEqual(sc._match_phrase("System command play [song]."), "play:[song]")
+        self.assertEqual(sc._match_phrase("system commands, play [song]"), "play:[song]")
 
     def test_mix_amount_first(self):
-        self.assertEqual(sc._match_phrase("mix 25 sarcoma"), "mix:sarcoma|25|queue")
+        self.assertEqual(sc._match_phrase("mix 25 [song]"), "mix:[song]|25|queue")
 
     def test_mix_amount_first_multiword_song(self):
-        self.assertEqual(sc._match_phrase("mix 12 worth it"), "mix:worth it|12|queue")
+        self.assertEqual(sc._match_phrase("mix 12 [song]"), "mix:[song]|12|queue")
 
     def test_mix_old_amount_last_still_works(self):
-        self.assertEqual(sc._match_phrase("mix sarcoma 25"), "mix:sarcoma|25|queue")
+        self.assertEqual(sc._match_phrase("mix [song] 25"), "mix:[song]|25|queue")
 
     def test_mix_defaults_to_queue(self):
         # queueing leaves nothing behind, so it is the default
-        self.assertEqual(sc._match_phrase("mix sarcoma"), "mix:sarcoma|queue")
+        self.assertEqual(sc._match_phrase("mix [song]"), "mix:[song]|queue")
 
     def test_mix_spoken_amount_word(self):
-        # speech arrives as words: "mix twelve sarcoma" must mean 12, not 20
-        self.assertEqual(sc._match_phrase("mix twelve sarcoma"), "mix:sarcoma|12|queue")
+        # speech arrives as words: "mix twelve [song]" must mean 12, not 20
+        self.assertEqual(sc._match_phrase("mix twelve [song]"), "mix:[song]|12|queue")
 
     def test_mix_spoken_compound_amount(self):
-        self.assertEqual(sc._match_phrase("mix twenty five sarcoma"), "mix:sarcoma|25|queue")
+        self.assertEqual(sc._match_phrase("mix twenty five [song]"), "mix:[song]|25|queue")
 
     def test_mix_amount_last_as_a_word(self):
-        self.assertEqual(sc._match_phrase("mix sarcoma twelve"), "mix:sarcoma|12|queue")
+        self.assertEqual(sc._match_phrase("mix [song] twelve"), "mix:[song]|12|queue")
 
     def test_mix_amount_with_playlist(self):
-        self.assertEqual(sc._match_phrase("mix 12 sarcoma playlist"), "mix:sarcoma|12|playlist")
+        self.assertEqual(sc._match_phrase("mix 12 [song] playlist"), "mix:[song]|12|playlist")
 
     def test_mix_playlist_is_opt_in(self):
-        self.assertEqual(sc._match_phrase("mix sarcoma playlist"), "mix:sarcoma|playlist")
+        self.assertEqual(sc._match_phrase("mix [song] playlist"), "mix:[song]|playlist")
 
     def test_mix_queue_with_amount(self):
-        self.assertEqual(sc._match_phrase("mix 8 sarcoma queue"), "mix:sarcoma|8|queue")
+        self.assertEqual(sc._match_phrase("mix 8 [song] queue"), "mix:[song]|8|queue")
 
     def test_mix_alone_is_not_a_command(self):
         self.assertIsNone(sc._match_phrase("mix"))
@@ -144,8 +144,8 @@ class MatcherAdditionsTests(unittest.TestCase):
         self.assertEqual(sc._match_phrase("play mix tape"), "play:mix tape")
 
     def test_queue_garbling_still_works(self):
-        self.assertEqual(sc._match_phrase("Q-artist kill station"),
-                         "queueartist:kill station")
+        self.assertEqual(sc._match_phrase("Q-artist [artist]"),
+                         "queueartist:[artist]")
 
 
 class RingBufferTests(unittest.TestCase):
@@ -405,9 +405,9 @@ class ListenerArmTests(unittest.TestCase):
 
 class HistoryTests(unittest.TestCase):
     def test_describe_play_is_readable(self):
-        row = {"end_time": "2026-12-29T04:56:07.308Z", "title": "Nutcase",
-               "artists": ["Ryan Caraveo"]}
-        self.assertEqual(sc.describe_play(row), "04:56  Nutcase - Ryan Caraveo")
+        row = {"end_time": "2026-12-29T04:56:07.308Z", "title": "[song]",
+               "artists": ["[artist]"]}
+        self.assertEqual(sc.describe_play(row), "04:56  [song] - [artist]")
 
     def test_recent_plays_newest_first(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -446,11 +446,11 @@ class HistoryTests(unittest.TestCase):
 DOCUMENTED = {
     "playback": ("next", "next"),
     "mic": ("system command", "help"),
-    "music": ("play song sarcoma", "song:sarcoma"),
-    "mix": ("mix 12 sarcoma", "mix:sarcoma|12|queue"),
+    "music": ("play song [song]", "song:[song]"),
+    "mix": ("mix 12 [song]", "mix:[song]|12|queue"),
     "history": ("what did i play", "history"),
     "undo": ("undo", "undo"),
-    "queue": ("queue sarcoma", "queue:sarcoma"),
+    "queue": ("queue [song]", "queue:[song]"),
     "volume": ("volume 50", "volset:50"),
     "seek": ("skip ahead 30", "seek:+30"),
     "repeat": ("repeat song", "repeat:track"),
@@ -539,18 +539,36 @@ class LibraryTests(unittest.TestCase):
         self.assertGreaterEqual(len(words), 3)
 
     def test_misheard_title_falls_back_to_the_real_one(self):
+        # Data-driven: the misheard title is built from a real snapshot entry
+        # (one letter dropped, the way STT hears it), so no song name is
+        # hard-coded here.
         self.require_library()
-        found = sc._collection_lookup("with it", fuzzy=True)
-        self.assertIsNotNone(found)
-        self.assertIn("worth it", found[1].lower())
+        for row in self.tracks.values():
+            title = str(row.get("title") or "").strip()
+            words = title.split()
+            if not (2 <= len(words) <= 6) or not (10 <= len(title) <= 40):
+                continue
+            victim = max(words, key=len)
+            if len(victim) < 5:
+                continue
+            misheard = title.replace(victim, victim[:-1], 1)
+            if misheard == title:
+                continue
+            found = sc._collection_lookup(misheard, fuzzy=True)
+            if found and sc._norm(victim[:-1]) in sc._norm(found[1]):
+                return                     # the near miss resolved to the real song
+        self.fail("no library title survived a one-letter mishearing")
 
     def test_nonsense_matches_nothing(self):
         self.require_library()
-        self.assertIsNone(sc._collection_lookup("banana phone", fuzzy=True))
+        self.assertIsNone(sc._collection_lookup("[no such song]", fuzzy=True))
 
     def test_mix_fills_to_the_requested_size(self):
         self.require_library()
-        title, uris = sc.mix_candidates("sarcoma", 15)
+        seed = next((str(row.get("title") or "").strip()
+                     for row in self.tracks.values() if row.get("title")), "")
+        self.assertTrue(seed, "the snapshot has at least one title")
+        title, uris = sc.mix_candidates(seed, 15)
         self.assertTrue(title)
         self.assertEqual(len(uris), 15)
         self.assertEqual(len(set(uris)), 15)

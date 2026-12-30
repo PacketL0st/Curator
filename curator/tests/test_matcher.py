@@ -1,4 +1,7 @@
+import socket
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -48,19 +51,19 @@ class PhraseTests(unittest.TestCase):
         "rewind 20": "seek:-20",
         "restart": "seek:0",
         # arguments
-        "queue nutcase": "queue:nutcase",
-        "queue song fireflies": "queue:fireflies",
-        "play drive": "play:drive",
-        "play song nutcase": "song:nutcase",
-        "play album currents": "album:currents",
-        "play artist bad omens": "artist:bad omens",
-        "queue i,me,myself by g-eazy": "queue:i,me,myself by g-eazy",
+        "queue [song]": "queue:[song]",
+        "queue song [song]": "queue:[song]",
+        "play [song]": "play:[song]",
+        "play song [song]": "song:[song]",
+        "play album [album]": "album:[album]",
+        "play artist [artist]": "artist:[artist]",
+        "queue [song] by [artist]": "queue:[song] by [artist]",
         # whole-string scanning with garbage prefixes
-        "ququeue iqueue i,me,myself by g-eazy": "queue:i,me,myself by g-eazy",
-        "um queue nutcase": "queue:nutcase",
+        "ququeue iqueue [song] by [artist]": "queue:[song] by [artist]",
+        "um queue [song]": "queue:[song]",
         "okay next": "next",
-        "hey play song fireflies": "song:fireflies",
-        "can you play album currents": "album:currents",
+        "hey play song [song]": "song:[song]",
+        "can you play album [album]": "album:[album]",
         # info / app
         "what is playing": "player",
         "what is playing right now": "player",
@@ -165,6 +168,52 @@ class UnqueueTests(unittest.TestCase):
             self.assertEqual(sc._LAST_QUEUED["batch"], ["spotify:track:a", "spotify:track:b"])
         finally:
             sc._LAST_QUEUED["batch"] = old
+
+
+class OfflineTests(unittest.TestCase):
+    """No internet: requests fail fast and clearly, updates never install."""
+
+    def setUp(self):
+        self._urlopen = sc.urllib.request.urlopen
+
+        def offline(*_a, **_k):
+            raise sc.urllib.error.URLError(
+                socket.gaierror(11001, "getaddrinfo failed"))
+
+        sc.urllib.request.urlopen = offline
+
+    def tearDown(self):
+        sc.urllib.request.urlopen = self._urlopen
+
+    @staticmethod
+    def session(expired=False):
+        expires = time.time() - 60 if expired else time.time() + 3600
+        return sc.Session({"client_id": "x"},
+                          {"access_token": "t", "refresh_token": "r",
+                           "expires_at": expires})
+
+    def test_dns_failure_fails_at_once_with_a_network_error(self):
+        started = time.monotonic()
+        with self.assertRaises(sc.SpotifyError) as caught:
+            self.session().request("GET", "/me/player")
+        self.assertLess(time.monotonic() - started, 1.0, "no retry delay offline")
+        self.assertIn("Network error talking to Spotify", str(caught.exception))
+
+    def test_expired_token_offline_reports_spotify_unreachable(self):
+        with self.assertRaises(sc.SpotifyError) as caught:
+            self.session(expired=True).request("GET", "/me/player")
+        self.assertIn("Could not reach Spotify", str(caught.exception))
+
+    def test_update_check_offline_raises_and_installs_nothing(self):
+        with self.assertRaises(OSError):
+            sc.check_for_update()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "VERSION").write_text("0.0.1", encoding="utf-8")
+            with self.assertRaises(OSError):
+                sc.apply_update(root=root)
+            self.assertEqual([p.name for p in root.rglob("*")], ["VERSION"],
+                             "a failed update must write nothing")
 
 
 class PlayResumeTests(unittest.TestCase):

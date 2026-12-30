@@ -16,10 +16,10 @@ What it can't do
 Typical use (on Windows, `py -3` always finds the installed Python)
     py -3 curator.py login
     py -3 curator.py playlists
-    py -3 curator.py show "Late Night Drive"
-    py -3 curator.py plan "Late Night Drive" --file edits/2026-12-28-a.json
-    py -3 curator.py apply "Late Night Drive" --file edits/2026-12-28-a.json --yes
-    py -3 curator.py undo "Late Night Drive" --yes
+    py -3 curator.py show "[PLAYLIST]"
+    py -3 curator.py plan "[PLAYLIST]" --file edits/2026-12-28-a.json
+    py -3 curator.py apply "[PLAYLIST]" --file edits/2026-12-28-a.json --yes
+    py -3 curator.py undo "[PLAYLIST]" --yes
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import ssl
 import subprocess
 import sys
@@ -501,7 +502,7 @@ class Session:
         for attempt in range(4):
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
                     raw = resp.read()
                     if not raw:
                         return {}
@@ -531,10 +532,14 @@ class Session:
                     continue
                 raise SpotifyError(_format_api_error(method, path, exc.code, payload), exc.code, payload) from exc
             except urllib.error.URLError as exc:
-                if attempt < 2:
-                    time.sleep(1 + attempt)
-                    continue
-                raise SpotifyError(f"Network error talking to Spotify: {exc.reason}") from exc
+                reason = getattr(exc, "reason", exc)
+                # A DNS failure means there is no connection at all: retrying
+                # only delays the error. Spotify still plays downloaded songs
+                # offline; Curator just cannot reach its API until it is back.
+                if isinstance(reason, socket.gaierror) or attempt >= 2:
+                    raise SpotifyError(f"Network error talking to Spotify: {reason}") from exc
+                time.sleep(1 + attempt)
+                continue
         raise SpotifyError(f"{method} {path} kept failing after retries")
 
     def _quota_message(self, seconds: float) -> str:
@@ -553,6 +558,7 @@ def _read_error(exc: urllib.error.HTTPError) -> Any:
 
 
 QUOTA_RIDE_OUT = 30   # s: a 429 wait longer than this is a lock, not a blip
+REQUEST_TIMEOUT = 10  # s per API call: normal calls take ~0.3 s, offline errors land fast
 
 
 def _retry_after(exc: urllib.error.HTTPError) -> int:
@@ -1016,7 +1022,7 @@ def apply_ops(
         elif kind == "add":
             query = op.get("search") or op.get("query") or op.get("track")
             if not query:
-                raise PlanError(f'{where}: needs "search" (for example "Tame Impala - Let It Happen")')
+                raise PlanError(f'{where}: needs "search" (for example "[ARTIST] - [SONG]")')
             track = search(str(query))
             if any(t.uri == track.uri for t in tracks) and not op.get("duplicates"):
                 log.append(f"skip    {track.label}  (already in playlist)")
@@ -2034,8 +2040,8 @@ def cmd_shuffle(args: argparse.Namespace, session: Session) -> int:
     return 0
 
 
-# Speech arrives as words ("mix twelve sarcoma"), typing as digits ("mix 12
-# sarcoma"), and the amount may come before or after the song. Both are read here.
+# Speech arrives as words ("mix twelve [SONG]"), typing as digits ("mix 12
+# [SONG]"), and the amount may come before or after the song. Both are read here.
 NUMBER_WORDS = {
     "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
@@ -2072,7 +2078,7 @@ def _take_number(tokens: list[str]) -> int:
 def _match_phrase(text: str) -> Optional[str]:
     """Find a command anywhere in the utterance.
 
-    Recognition often prefixes garbage ("ququeue iqueue i,me,myself by g-eazy").
+    Recognition often prefixes garbage ("ququeue iqueue [SONG] by [ARTIST]").
     We normalise, then look for the last usable match of each argument-taking
     pattern, because the later occurrence is the clean one.
     """
@@ -2080,7 +2086,7 @@ def _match_phrase(text: str) -> Optional[str]:
     if not heard:
         return None
     # Safety net behind STT_PROMPT: Whisper writes a leading "queue" as "q",
-    # "q-" or "cue" ("Q-artist kill station"). Only rewritten at the start, so a
+    # "q-" or "cue" ("Q-artist [ARTIST]"). Only rewritten at the start, so a
     # song genuinely called "Q" in the middle of a phrase is left alone.
     heard = re.sub(r"^(?:queue|que|cue|q)[\s,\-:]+(?=\S)", "queue ", heard)
 
@@ -2104,8 +2110,8 @@ def _match_phrase(text: str) -> Optional[str]:
     # with "mix", which is the trade the command makes.
     started = re.match(r"^mix\s+(.+)$", heard)
     if started:
-        # "mix 20 sarcoma" - the amount comes right after the word mix.
-        # "mix sarcoma 20" (older form) and "mix 20 sarcoma queue" also work.
+        # "mix 20 [SONG]" - the amount comes right after the word mix.
+        # "mix [SONG] 20" (older form) and "mix 20 [SONG] queue" also work.
         tokens = started.group(1).split()
         # Queue is the default: a playlist created here can never be made private
         # or deleted with this account's permissions, so "playlist" is opt-in.
@@ -2113,7 +2119,7 @@ def _match_phrase(text: str) -> Optional[str]:
         queue_only = bool(tokens) and tokens[-1] in ("queue", "queued")
         if create or queue_only:
             tokens.pop()
-        # amount first ("mix 12 sarcoma"), else amount last ("mix sarcoma 12");
+        # amount first ("mix 12 [SONG]"), else amount last ("mix [SONG] 12");
         # a trailing word is only taken as a number when something is left over
         count = _take_number(tokens)
         if not count and len(tokens) > 1:
@@ -2296,8 +2302,8 @@ FUZZY_MARGIN = 0.02   # ...but only if no *other* title is nearly as close
 def _fuzzy_collection_lookup(query: str, entries: list) -> Optional[tuple[str, str]]:
     """Closest title in the library when no word of the request matches at all.
 
-    Recognition writes "worth it" as "with it"; not one token of that appears in
-    "Worth It", so the exact scorer returns nothing while the titles differ by a
+    Recognition writes "[SONG]" as "[MISHEARD SONG]"; not one token of that appears in
+    "[SONG]", so the exact scorer returns nothing while the titles differ by a
     single letter. Only a clear winner is accepted: if a *different* title lands
     within FUZZY_MARGIN of the best, the request is treated as ambiguous rather
     than quietly playing the wrong song.
@@ -2337,14 +2343,14 @@ def _fuzzy_collection_lookup(query: str, entries: list) -> Optional[tuple[str, s
     winner = scored[0][1].title_norm
 
     def same_song(entry: _CollectionEntry) -> bool:
-        """Same title, allowing a qualified variant ("worth it (from …)")."""
+        """Same title, allowing a qualified variant ("[SONG] (from …)")."""
         title = entry.title_norm
         return title == winner or title.startswith(winner)
 
     if any(ratio >= best_ratio - FUZZY_MARGIN and not same_song(entry)
            for ratio, entry in scored):
         return None                    # a different song is just as close
-    # A qualified variant ("worth it (from …)") is longer than the fuzzy query,
+    # A qualified variant ("[SONG] (from …)") is longer than the fuzzy query,
     # so it may be outside the length-prefiltered candidates yet still the same
     # song; collect every copy of the winning title before taste picks one.
     tied = [(entry.uri, entry.label) for entry in entries if same_song(entry)]
@@ -2400,13 +2406,13 @@ def _collection_lookup(text: str, fuzzy: bool = False) -> Optional[tuple[str, st
         return _fuzzy_collection_lookup(query, entries) if fuzzy else None
     if fuzzy and best_score < 3:
         # An explicit song request that only matched loosely. A substring hit
-        # ("with it" inside "Roll With It") is worse evidence than the library's
-        # own nearest title ("Worth It"), so the fuzzy guess wins when it has one.
+        # ("[MISHEARD SONG]" inside "[SONG]") is worse evidence than the library's
+        # own nearest title ("[SONG]"), so the fuzzy guess wins when it has one.
         guessed = _fuzzy_collection_lookup(query, entries)
         if guessed:
             return guessed
 
-    # Near-equal is common ("worth it" vs "worth it (from cyberpunk…)"). Keep
+    # Near-equal is common ("[SONG]" vs "[SONG] (from [SOUNDTRACK]…)"). Keep
     # everything within one point of the best and let taste break the tie.
     close = [(u, label) for u, label, score in rivals if score >= best_score - 1]
     if len(close) == 1:
@@ -2418,7 +2424,7 @@ def _collection_lookup(text: str, fuzzy: bool = False) -> Optional[tuple[str, st
     rank = _COLLECTION["rank"]
     finals = [r for r in rivals if r[0] in liked] or rivals
 
-    # "worth it corbin": count how many words of the request appear in the label
+    # "[SONG] [ARTIST]": count how many words of the request appear in the label
     tokens = set(query.lower().split())
 
     def overlap(item: tuple[str, str]) -> int:
@@ -2484,7 +2490,7 @@ def _play_named(session: Session, wanted: str) -> str:
         return f"playing {pick[0]}"
 
     # their own library first: faster and only offers songs they have. A near
-    # miss is corrected here ("with it" -> "Worth It") because the request was
+    # miss is corrected here ("[MISHEARD SONG]" -> "[SONG]") because the request was
     # explicitly a song name.
     found = _collection_lookup(wanted, fuzzy=True)
     if found:
@@ -2492,7 +2498,7 @@ def _play_named(session: Session, wanted: str) -> str:
         _start_playback(session, {"uris": [uri]})
         return f"playing {label}"
 
-    # otherwise a catalog search ("play worth it" for a song not in the library)
+    # otherwise a catalog search ("play [SONG]" for a song not in the library)
     try:
         track = search_track(session, wanted)
     except PlanError as exc:
@@ -3445,7 +3451,7 @@ _WHISPER = {"model": None, "name": None}
 _WHISPER_LOCK = threading.Lock()   # preload and the first clip share one load
 
 # Whisper renders "queue" as "Q", "Q-" or "cue" when it has no context, which
-# broke "queue artist killstation" and "queue playlist late night" outright.
+# broke "queue artist [ARTIST]" and "queue playlist [PLAYLIST]" outright.
 # Priming it with the command vocabulary fixes those with no added latency
 # (measured: 3/3 queue phrases recovered, 0.30 s vs 0.31 s per clip, and no
 # hallucinated commands on 6 s of pure silence or room noise).
@@ -3498,10 +3504,9 @@ def hotword_titles(limit: int = 6) -> str:
     """The user's own most-played titles, to bias the recognizer towards them.
 
     Whisper mishears unfamiliar titles when the audio is even slightly noisy
-    ("worth it" came back as "with it", and under heavier noise as "play
-    working"). Priming it with the songs this listener actually plays fixes that
-    at the source - measured on a noisy clip: base prompt "play working", with
-    the title in the prompt "play, worth it".
+    ("[SONG]" came back as "[MISHEARD SONG]", and under heavier noise as "play [MISHEARD SONG]"). Priming it with the songs this listener actually plays fixes that
+    at the source - measured on a noisy clip: base prompt "play [MISHEARD SONG]", with
+    the title in the prompt "play, [SONG]".
     """
     tracks = _collection_tracks()
     if not tracks:
@@ -3532,7 +3537,7 @@ def _prompt_echo(text: str, prompt: str = STT_PROMPT) -> bool:
     Two things must never be mistaken for an echo:
       * anything containing the wake phrase ("system command ...") - that is a
         deliberate request, and dropping it is why "system command play worth
-        it" used to vanish whenever "Worth It" was in the hotwords;
+        it" used to vanish whenever "[SONG]" was in the hotwords;
       * hotword song titles - those are content, not prompt noise, so the check
         uses STT_PROMPT's vocabulary rather than the augmented prompt.
     """
@@ -4266,32 +4271,32 @@ def _selftest() -> int:
         return Track(0, f"spotify:track:{uri_id}", uri_id, title, artist, "Album", int(minutes * 60000))
 
     def fake_search(query: str) -> Track:
-        return make("Let It Happen", "Tame Impala", 7.8, "letit")
+        return make("[SONG 5]", "[ARTIST 5]", 7.8, "letit")
 
     def run(ops: list[dict], tracks: list[Track]) -> list[Track]:
         return apply_ops(tracks, ops, fake_search, [])
 
     base = [
-        make("Bohemian Rhapsody", "Queen", 5.9, "a1"),
-        make("Under Pressure", "Queen & David Bowie", 4.0, "a2"),
-        make("Nightcall", "Kavinsky", 4.3, "a3"),
-        make("Midnight City", "M83", 4.1, "a4"),
-        make("Nightcall", "Kavinsky", 4.3, "a3"),  # duplicate
+        make("[SONG 1]", "[ARTIST 1]", 5.9, "a1"),
+        make("[SONG 2]", "[ARTIST 1] & [ARTIST 2]", 4.0, "a2"),
+        make("[SONG 3]", "[ARTIST 3]", 4.3, "a3"),
+        make("[SONG 4]", "[ARTIST 4]", 4.1, "a4"),
+        make("[SONG 3]", "[ARTIST 3]", 4.3, "a3"),  # duplicate
     ]
 
     # index removal (1-based)
-    assert [t.title for t in run([{"op": "remove", "match": "#1"}], base)][0] == "Under Pressure"
+    assert [t.title for t in run([{"op": "remove", "match": "#1"}], base)][0] == "[SONG 2]"
     # uri removal
     assert len(run([{"op": "remove", "match": "spotify:track:a2"}], base)) == 4
     # artist removal
-    out = run([{"op": "remove_artist", "artist": "queen"}], base)
-    assert all("Queen" not in t.artists for t in out) and len(out) == 3
+    out = run([{"op": "remove_artist", "artist": "[ARTIST 1]"}], base)
+    assert all("[ARTIST 1]" not in t.artists for t in out) and len(out) == 3
     # add at position, reindexed
-    out = run([{"op": "add", "search": "Let It Happen", "position": 1}], base)
-    assert out[0].title == "Let It Happen" and out[0].index == 1 and len(out) == 6
+    out = run([{"op": "add", "search": "[SONG 5]", "position": 1}], base)
+    assert out[0].title == "[SONG 5]" and out[0].index == 1 and len(out) == 6
     # add appends at the end
-    out = run([{"op": "add", "search": "Midnight City"}], base)
-    assert len(out) == 6 and out[-1].title == "Let It Happen"
+    out = run([{"op": "add", "search": "[SONG 4]"}], base)
+    assert len(out) == 6 and out[-1].title == "[SONG 5]"
     # move: last -> first
     out = run([{"op": "move", "match": "#5", "position": 1}], base)
     assert out[0].uri == "spotify:track:a3"
@@ -4303,17 +4308,17 @@ def _selftest() -> int:
     # dedupe
     assert len(run([{"op": "dedupe"}], base)) == 4
     # ops run in sequence; indexes refer to the state at that moment
-    out = run([{"op": "remove", "match": "Bohemian Rhapsody"}, {"op": "remove", "match": "#1"}], base)
-    assert [t.title for t in out[:2]] == ["Nightcall", "Midnight City"]
+    out = run([{"op": "remove", "match": "[SONG 1]"}, {"op": "remove", "match": "#1"}], base)
+    assert [t.title for t in out[:2]] == ["[SONG 3]", "[SONG 4]"]
     # ambiguity is an error, not a guess
     try:
-        run([{"op": "remove", "match": "Nightcall"}], base)
+        run([{"op": "remove", "match": "[SONG 3]"}], base)
     except PlanError as exc:
         assert "ambiguous" in str(exc)
     else:
         raise AssertionError("ambiguous match should have been rejected")
     # "all": true resolves ambiguity
-    assert len(run([{"op": "remove", "match": "Nightcall", "all": True}], base)) == 3
+    assert len(run([{"op": "remove", "match": "[SONG 3]", "all": True}], base)) == 3
     # unknown op is rejected
     try:
         run([{"op": "shuffle"}], base)

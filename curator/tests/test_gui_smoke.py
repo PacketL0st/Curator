@@ -378,21 +378,21 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertTrue(self.app.prev_btn.enabled)
 
     def test_wake_phrase_is_stripped(self):
-        self.assertIsNone(self.app.strip_wake("play sarcoma"))
-        self.assertEqual(self.app.strip_wake("system command play sarcoma"), "play sarcoma")
+        self.assertIsNone(self.app.strip_wake("play [song]"))
+        self.assertEqual(self.app.strip_wake("system command play [song]"), "play [song]")
         self.assertEqual(self.app.strip_wake("System command, skip ahead 30"), "skip ahead 30")
         self.assertEqual(self.app.strip_wake("system command"), "")
-        self.assertEqual(self.app.strip_wake("system commands play sarcoma"), "play sarcoma")
+        self.assertEqual(self.app.strip_wake("system commands play [song]"), "play [song]")
         self.assertEqual(self.app.strip_wake("System, command: next"), "next")
-        self.assertIsNone(self.app.strip_wake("ecosystem command play sarcoma"),
+        self.assertIsNone(self.app.strip_wake("ecosystem command play [song]"),
                           "must not match inside another word")
 
     def test_one_breath_system_command_play_is_queued_as_the_request(self):
         handled: list[str] = []
         self.app._handle = handled.append
-        self.app.handle("System command, play worth it.")
+        self.app.handle("System command, play [song].")
         self.root.update(); self.app.pump(); self.root.update()
-        self.assertEqual(handled, ["play worth it"])
+        self.assertEqual(handled, ["play [song]"])
         self.assertTrue(self.app._wake, "the hands-free window still opens")
 
     def test_listening_window_runs_speech_without_the_catchphrase(self):
@@ -452,7 +452,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.app._handle = stuck
         try:
             before = time.monotonic()
-            self.app.handle("system command play worth it", background=True)
+            self.app.handle("system command play [song]", background=True)
             self.root.update(); self.app.pump()
             self.assertTrue(self.app._wake)
             self.assertTrue(started.wait(2), "the command never started")
@@ -870,7 +870,7 @@ class WindowSmokeTests(unittest.TestCase):
         original = self.app.session.request
         self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
         try:
-            self.app._track_state = {"title": "Faucet Failure", "artists": "X",
+            self.app._track_state = {"title": "[song]", "artists": "X",
                                      "uri": "spotify:track:x", "progress": 1,
                                      "duration": 1000, "album_uri": "spotify:album:abc",
                                      "track_number": 3, "album_total": 9}
@@ -1406,6 +1406,104 @@ class WindowSmokeTests(unittest.TestCase):
         finally:
             gui.sc.check_for_update, gui.sc.apply_update = old_check, old_apply
         self.assertEqual(calls, [], "no download when there is no newer version")
+
+    # ----------------------------------------------------------- offline
+    def test_auto_update_offline_is_skipped_and_never_raises(self):
+        old_check = gui.sc.check_for_update
+
+        def offline(**_kw):
+            raise OSError("[Errno 11001] getaddrinfo failed")
+
+        gui.sc.check_for_update = offline
+        old_log, gui.DEBUG_LOG = gui.DEBUG_LOG, None
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                gui.DEBUG_LOG = Path(folder) / "debug.log"
+                self.app._debug_on = True
+                self.app._debug_tail.clear()
+                self.app._auto_update()          # the exact worker body
+                tail = list(self.app._debug_tail)
+        finally:
+            gui.sc.check_for_update = old_check
+            self.app._debug_on = False
+            gui.DEBUG_LOG = old_log
+        self.assertTrue(any("auto-update: skipped" in line for line in tail), tail)
+        self.assertFalse(self.app._quitted)
+
+    def test_launch_does_not_wait_for_the_update_check(self):
+        # Auto-update ON with a slow / unreachable GitHub: the window must open
+        # straight away; the check runs in a daemon thread.
+        root = tk.Tk()
+        old_cfg, old_check = gui.sc.load_config, gui.sc.check_for_update
+        old_tray = gui.CuratorApp._start_tray
+        gui.CuratorApp._start_tray = lambda app: None
+        started, release = threading.Event(), threading.Event()
+
+        def hanging(**_kw):
+            started.set()
+            release.wait(5.0)
+            return None
+
+        gui.sc.load_config = lambda: {"client_id": "test", "redirect_port": 8888,
+                                      "auto_update": True}
+        gui.sc.check_for_update = hanging
+        try:
+            begin = time.monotonic()
+            app = gui.CuratorApp(root, headless=True)
+            self.assertLess(time.monotonic() - begin, 1.5,
+                            "a hung update check must never delay launch")
+            self.assertTrue(started.wait(2.0), "the check runs in the background")
+            app.quit()
+        finally:
+            release.set()
+            gui.sc.load_config, gui.sc.check_for_update = old_cfg, old_check
+            gui.CuratorApp._start_tray = old_tray
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+    def test_offline_playback_command_explains_no_connection(self):
+        original = self.app.session.request
+
+        def down(method, path, **kw):
+            raise gui.sc.SpotifyError("Network error talking to Spotify: "
+                                      "[Errno 11001] getaddrinfo failed")
+
+        self.app.session.request = down
+        try:
+            self.app.playback("next")
+            for _ in range(60):
+                self.root.update()
+                self.app.pump()
+                time.sleep(0.02)
+                if self.app.feed and "offline" in self.app.feed[-1][0].lower():
+                    break
+        finally:
+            self.app.session.request = original
+        self.assertIn(gui.OFFLINE_NOTE, self.app.feed[-1][0])
+        self.assertFalse(self.app._quitted)
+
+    def test_offline_error_from_a_command_is_reported_as_offline(self):
+        original = self.app.session.request
+
+        def down(method, path, **kw):
+            raise gui.sc.SpotifyError("Network error talking to Spotify: "
+                                      "[Errno 11001] getaddrinfo failed")
+
+        self.app.session.request = down
+        try:
+            self.app._handle("volume 50")
+        finally:
+            self.app.session.request = original
+        self.app.pump()
+        self.assertIn(gui.OFFLINE_NOTE, self.app.feed[-1][0])
+
+    def test_offline_error_messages_are_recognised(self):
+        for text in ("Network error talking to Spotify: timed out",
+                     "Could not reach Spotify: getaddrinfo failed"):
+            self.assertEqual(self.app.friendly_error("play", gui.sc.SpotifyError(text)),
+                             gui.OFFLINE_NOTE, text)
 
     def test_headless_debug_never_opens_a_window(self):
         root = tk.Tk()
