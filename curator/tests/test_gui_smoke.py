@@ -325,6 +325,18 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(self.app.strip_wake("system command play sarcoma"), "play sarcoma")
         self.assertEqual(self.app.strip_wake("System command, skip ahead 30"), "skip ahead 30")
         self.assertEqual(self.app.strip_wake("system command"), "")
+        self.assertEqual(self.app.strip_wake("system commands play sarcoma"), "play sarcoma")
+        self.assertEqual(self.app.strip_wake("System, command: next"), "next")
+        self.assertIsNone(self.app.strip_wake("ecosystem command play sarcoma"),
+                          "must not match inside another word")
+
+    def test_one_breath_system_command_play_is_queued_as_the_request(self):
+        handled: list[str] = []
+        self.app._handle = handled.append
+        self.app.handle("System command, play worth it.")
+        self.root.update(); self.app.pump(); self.root.update()
+        self.assertEqual(handled, ["play worth it"])
+        self.assertTrue(self.app._wake, "the hands-free window still opens")
 
     def test_listening_window_runs_speech_without_the_catchphrase(self):
         handled: list[str] = []

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -35,8 +36,58 @@ class EchoGuardTests(unittest.TestCase):
                        "queue playlist late night"):
             self.assertFalse(sc._prompt_echo(phrase, self.prompt), phrase)
 
+    def test_one_breath_system_command_survives_even_with_title_hotwords(self):
+        # Regression: every word of "system command play worth it" is in the
+        # command prompt + the "Worth It" hotword, so the old echo guard threw
+        # the whole one-breath request away (transcribed -> None).
+        for prompt in (self.prompt, sc.STT_PROMPT + ", worth it"):
+            self.assertFalse(
+                sc._prompt_echo("System command play worth it.", prompt), prompt)
+            self.assertFalse(sc._prompt_echo("system commands next", prompt), prompt)
+
+    def test_prompt_noise_without_wake_is_still_rejected(self):
+        self.assertTrue(sc._prompt_echo("play, pause, next, back, play", self.prompt))
+
+
+class EndpointTests(unittest.TestCase):
+    """Hands-free end-of-speech timing: wall clock, not a slower fixed tick."""
+
+    @staticmethod
+    def drive(endpoint, levels, step=0.05, start=0.0):
+        events, now = [], start
+        for level in levels:
+            event = endpoint.update(level, now)
+            if event:
+                events.append((round(now, 3), event))
+            now += step
+        return events
+
+    def test_fires_after_real_silence_not_slower_loop_time(self):
+        endpoint = listen_py.Endpoint(threshold=900, silence_ms=650, min_speech_ms=350)
+        # 0.50 s of speech (0.00..0.45), then silence: the clip must fire 650 ms
+        # after the last loud tick (1.10 s), not the ~910 ms the old loop took.
+        events = self.drive(endpoint, [2000] * 10 + [0] * 30)
+        self.assertEqual(events[0], (0.0, "start"))
+        fired = [at for at, kind in events if kind == "fire"]
+        self.assertEqual(fired, [1.1])
+
+    def test_short_noise_is_discarded_and_does_not_linger_speaking(self):
+        endpoint = listen_py.Endpoint(threshold=900, silence_ms=450, min_speech_ms=300)
+        events = self.drive(endpoint, [2000, 2000] + [0] * 20)
+        self.assertIn("discard", [kind for _at, kind in events])
+        self.assertNotIn("fire", [kind for _at, kind in events])
+        self.assertFalse(endpoint.speaking, "short noise must not stay 'speaking'")
+        # A real request after the noise still fires normally.
+        events = self.drive(endpoint, [2000] * 10 + [0] * 20, start=10.0)
+        self.assertIn("start", [kind for _at, kind in events])
+        self.assertIn("fire", [kind for _at, kind in events])
+
 
 class MatcherAdditionsTests(unittest.TestCase):
+    def test_one_breath_system_command_matches_play(self):
+        self.assertEqual(sc._match_phrase("System command play worth it."), "play:worth it")
+        self.assertEqual(sc._match_phrase("system commands, play worth it"), "play:worth it")
+
     def test_mix_amount_first(self):
         self.assertEqual(sc._match_phrase("mix 25 sarcoma"), "mix:sarcoma|25|queue")
 
@@ -119,6 +170,14 @@ class RingBufferTests(unittest.TestCase):
         cap.head = 100
         cap.filled = len(cap.buffer)
         self.assertEqual(len(cap.snapshot()), len(cap.buffer))
+
+    def test_speech_preroll_keeps_250_ms_not_the_full_ring(self):
+        cap = self.make(seconds=8)
+        cap.buffer[:] = b"\x01" * len(cap.buffer)
+        cap.head = 0
+        cap.filled = len(cap.buffer)
+        cap.trim(listen_py.SPEECH_PREROLL_MS)
+        self.assertEqual(len(cap.snapshot()), 8000, "250 ms at 16 kHz mono 16-bit")
 
     def test_write_wav_normalises_quiet_audio(self):
         pcm = array("h", [0, 50, -50, 100, -100] * 8).tobytes()
@@ -224,9 +283,9 @@ class WhisperLoadTests(unittest.TestCase):
         made: list = []
 
         class FakeModel:
-            def __init__(self, name, device=None, compute_type=None):
+            def __init__(self, name, device=None, compute_type=None, cpu_threads=None):
                 time.sleep(0.1)             # slow load so both callers overlap
-                made.append(name)
+                made.append((name, cpu_threads))
 
         old_module = sys.modules.get("faster_whisper")
         old_whisper = dict(sc._WHISPER)
@@ -237,7 +296,9 @@ class WhisperLoadTests(unittest.TestCase):
             model = sc._load_whisper("tiny.en")    # arrives while the preload is running
             again = sc._load_whisper("tiny.en")
             self.assertIs(model, again)
-            self.assertEqual(made, ["tiny.en"], "the model must be loaded exactly once")
+            expected_threads = min(8, max(1, os.cpu_count() or 4))
+            self.assertEqual(made, [("tiny.en", expected_threads)],
+                             "the model must be loaded exactly once")
             self.assertIs(sc._WHISPER["model"], model)
         finally:
             if old_module is None:
@@ -254,6 +315,8 @@ class ListenerArmTests(unittest.TestCase):
         """No microphone: the test drives the peak level by hand."""
 
         last_peak = 0
+        trims: list = []
+        snapshots = 0
 
         def __init__(self, device, seconds=8):
             pass
@@ -265,9 +328,10 @@ class ListenerArmTests(unittest.TestCase):
             pass
 
         def trim(self, ms):
-            pass
+            type(self).trims.append(ms)
 
         def snapshot(self):
+            type(self).snapshots += 1
             return b""
 
     def test_hands_free_controls_arm_levels_quiet_and_idle(self):
@@ -276,6 +340,8 @@ class ListenerArmTests(unittest.TestCase):
             out = io.StringIO()
             fake = self.FakeCapture
             fake.last_peak = 0
+            fake.trims = []
+            fake.snapshots = 0
             original_capture = listen_py.Capture
             original_claim = listen_py.claim_single_instance
             original_argv, original_stdout = sys.argv, sys.stdout
@@ -313,6 +379,8 @@ class ListenerArmTests(unittest.TestCase):
                 while time.time() < deadline and "WAV=" not in out.getvalue():
                     time.sleep(0.02)
                 self.assertIn("WAV=", out.getvalue(), "the armed window never heard speech")
+                self.assertIn(listen_py.SPEECH_PREROLL_MS, fake.trims,
+                              "speech start must trim the ring to the 250 ms pre-roll")
                 control.write_text("quiet", encoding="utf-8")   # window closed again
                 time.sleep(0.1)
                 quiet_levels = out.getvalue().count("LEVEL=")

@@ -141,17 +141,18 @@ The ring in the top-right shows the microphone:
 
 ### Voice pipeline: where the delay actually is
 
-Measured on this machine (Ryzen 7 5700X3D, `tiny.en`, 8 s ring buffer):
+Measured on this machine (16-core CPU, `tiny.en`, 8 s ring buffer, synthesized test clip):
 
 | Stage | Cost | Notes |
 | --- | --- | --- |
-| Wait for silence after you stop | **~650 ms** | `voice_silence_ms` in `config.json`; the only knob worth touching |
-| Snapshot + normalise + write WAV | ~2 ms | was **~1.5 s**: the PowerShell sample loop was moved into compiled C# |
-| Whisper `tiny.en` transcription | ~0.3 s | `base.en` measured at ~0.6 s with **no** accuracy gain here |
+| Wait for silence after you stop | **~450–500 ms** | `voice_silence_ms` in `config.json` (450 default); counted in real elapsed time on 50 ms audio blocks |
+| Trim + normalise + write WAV | ~1–2 ms | ring trimmed to a 250 ms pre-roll; `system command play worth it` becomes a **2.2 s** clip instead of the full 8 s ring |
+| Whisper `tiny.en` transcription | ~0.4–0.5 s | 8 CPU threads (capped); `base.en` is ~2x slower |
+| Library lookup | ~40–100 ms | pre-normalized cached index; was **300–750 ms** scanning 15k tracks per request |
 | Command matching | <1 ms | `_match_phrase` |
 | Spotify API call | ~0.1–0.3 s | network |
 
-So a command now lands ~1.1 s after you stop talking, down from ~2.6 s. If you want it snappier, lower `voice_silence_ms` (500 → ~150 ms faster, but a mid-sentence pause can cut you off). `voice_threshold` (900) decides how loud speech must be to count at all — raise it in a noisy room.
+One-breath **`system command play worth it`** now lands ~1.0–1.3 s after you stop talking — down from ~1.9–2.4 s, and it no longer gets dropped. Four things caused the old delay: a 650 ms setting actually took ~910 ms (the loop counted 50 ms but slept 70 ms), every clip carried the full 8 s ring of silence to Whisper, each play request rescanned all ~15k library tracks, and the echo guard could discard the whole phrase when "Worth It" was in the title hotwords. If you want it snappier still, lower `voice_silence_ms` (below 400 ms a mid-sentence pause can cut you off). `voice_threshold` (900) decides how loud speech must be to count at all — raise it in a noisy room. The library index warms in the background at launch (~0.5 s once).
 
 **Accuracy:** the transcriber is primed with the command vocabulary (`STT_PROMPT` in `curator.py`). Without it, "queue artist killstation" came back as `Q-artist kill station` and matched nothing — 3 of 8 test phrases failed; with it, 8 of 8 resolve. Held-out checks: 6 s of silence and 6 s of room noise both transcribe to **empty**, so the prompt does not invent commands. The matcher also rewrites a leading `Q` / `Q-` / `Cue` to `queue` as a second line of defence.
 
@@ -161,8 +162,8 @@ Two guards sit around that:
 
 | Guard | Stops |
 | --- | --- |
-| **Echo filter** (`_prompt_echo`) | a 4+ token line made only of prompt words — noise read back as the prompt would otherwise become a real `play:` command |
-| **Fuzzy library fallback** (`_fuzzy_collection_lookup`) | a misheard request falling through to a random catalogue search. Only for explicit `play <song>` / `queue <song>`: the closest library title wins if it scores ≥ 0.78 **and** no different title is within 0.02 of it |
+| **Echo filter** (`_prompt_echo`) | a 4+ token line made only of the fixed command vocabulary and with no wake phrase — noise read back as the prompt would otherwise become a real `play:` command. A real `system command ...` request is never treated as an echo, even when every word is also in the prompt or hotwords |
+| **Fuzzy library fallback** (`_fuzzy_collection_lookup`) | a misheard request falling through to a random catalogue search. Only for explicit `play <song>` / `queue <song>`: the closest library title wins if it scores ≥ 0.78 **and** no different title is within 0.02 of it. A shared-bigram candidate filter keeps this ~100 ms instead of ~450 ms |
 
 Fuzzy in practice, on your library: `with it` → **Worth It (from Cyberpunk: Edgerunners 2)**, `banana phone` → nothing, `in it` → unchanged, `worth it` → exact match as before. A qualified variant counts as the same song, and copies are ranked by liked-then-most-played, so the version you actually listen to wins.
 

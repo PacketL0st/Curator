@@ -29,11 +29,13 @@ MUTEX_NAME = "Local\\bionic-curator-listener"   # one listener per machine
 ERROR_ALREADY_EXISTS = 183
 
 RATE = 16000
-CHUNK = 3200                 # 100 ms of 16 kHz mono 16-bit
-BUFFERS = 8
+CHUNK = 1600                 # 50 ms of 16 kHz mono 16-bit: finer speech start/end
+BUFFERS = 16                 # same 800 ms of cushion as 8 x 100 ms
 MM_WIM_DATA = 0x3C0
 CALLBACK_FUNCTION = 0x00030000
-PREROLL_MS = 150
+PREROLL_MS = 150             # push-to-talk pre-roll
+SPEECH_PREROLL_MS = 250      # hands-free: keep only this much audio before speech starts
+COOLDOWN_SECONDS = 0.25      # brief mute after a clip fires (was 0.6 s: clipped quick replies)
 
 
 class WAVEFORMATEX(ctypes.Structure):
@@ -163,6 +165,60 @@ class Capture:
             pass
 
 
+class Endpoint:
+    """Hands-free end-of-speech detector driven by real elapsed time.
+
+    The old loop added a fixed 50 ms per iteration but slept 70 ms, so a
+    configured 650 ms pause actually took ~910 ms. This counts wall-clock time
+    instead, and emits:
+      "start"   speech just began (caller trims the ring to a short pre-roll)
+      "fire"    speech >= min_speech followed by >= silence_ms of silence
+      "discard" a burst shorter than min_speech ended (drop it, do not linger)
+      ""        nothing yet
+    """
+
+    MAX_STEP_MS = 250.0      # a stalled loop must not count as seconds of silence
+
+    def __init__(self, threshold: int = 900, silence_ms: int = 450,
+                 min_speech_ms: int = 300):
+        self.threshold = int(threshold)
+        self.silence_limit_ms = float(silence_ms)
+        self.min_speech_ms = float(min_speech_ms)
+        self._last = None
+        self.speaking = False
+        self.speech_ms = 0.0
+        self.silence_ms = 0.0
+
+    def reset(self) -> None:
+        self._last = None
+        self.speaking = False
+        self.speech_ms = 0.0
+        self.silence_ms = 0.0
+
+    def update(self, level: int, now: float) -> str:
+        if self._last is None:
+            self._last = now
+        step = max(0.0, min(self.MAX_STEP_MS, (now - self._last) * 1000.0))
+        self._last = now
+        if level >= self.threshold:
+            if not self.speaking:
+                self.speaking = True
+                self.speech_ms = 0.0
+                self.silence_ms = 0.0
+                return "start"
+            self.speech_ms += step
+            self.silence_ms = 0.0
+            return ""
+        if not self.speaking:
+            return ""
+        self.silence_ms += step
+        if self.silence_ms >= self.silence_limit_ms:
+            fired = self.speech_ms >= self.min_speech_ms
+            self.reset()
+            return "fire" if fired else "discard"
+        return ""
+
+
 def write_wav(path: str, pcm: bytes) -> int:
     """Peak-normalise and write 16 kHz mono; returns the peak level."""
     samples = array("h")
@@ -208,8 +264,8 @@ def main() -> int:
     parser.add_argument("--auto", action="store_true",
                         help="hands-free: fire on speech followed by silence")
     parser.add_argument("--threshold", type=int, default=900)
-    parser.add_argument("--silence-ms", type=int, default=650)
-    parser.add_argument("--min-speech-ms", type=int, default=350)
+    parser.add_argument("--silence-ms", type=int, default=450)
+    parser.add_argument("--min-speech-ms", type=int, default=300)
     args = parser.parse_args()
 
     if not claim_single_instance():
@@ -234,8 +290,7 @@ def main() -> int:
     armed = False           # hands-free listening window (control "arm" / "idle")
     stream_levels = False   # LEVEL= stream on (control "levels" / "quiet")
     next_level = 0.0
-    speech = False
-    silence_ms = speech_ms = 0
+    endpoint = Endpoint(args.threshold, args.silence_ms, args.min_speech_ms)
     cooldown = 0.0          # brief mute after a fire, so one sentence cannot
     say("READY")            # fire twice on its own pauses
 
@@ -263,6 +318,7 @@ def main() -> int:
                 capture = Capture(args.device, args.seconds)
                 capture.open()
                 paused = False
+                endpoint.reset()
                 say("RESUMED")
                 continue
             if command == "hold":
@@ -272,7 +328,7 @@ def main() -> int:
                     paused = False
                 capture.trim(args.preroll_ms)        # keep a little run-up
                 holding = True
-                speech, silence_ms, speech_ms = False, 0, 0
+                endpoint.reset()
                 continue
             if command == "send":
                 holding = False
@@ -281,6 +337,7 @@ def main() -> int:
                     capture.open()
                     paused = False
                     continue
+                endpoint.reset()
                 send_now = True
             if command == "arm":
                 # hands-free standby ("system command" / the Mic button): fire on
@@ -292,7 +349,7 @@ def main() -> int:
                     paused = False
                 armed = True
                 stream_levels = False
-                speech, silence_ms, speech_ms = False, 0, 0
+                endpoint.reset()
                 continue
             if command == "levels":
                 # hands-free input window open: the ring is on screen, so stream
@@ -303,7 +360,7 @@ def main() -> int:
                     paused = False
                 armed = True
                 stream_levels = True
-                speech, silence_ms, speech_ms = False, 0, 0
+                endpoint.reset()
                 continue
             if command == "quiet":
                 stream_levels = False           # window closed: stop LEVEL= updates
@@ -311,7 +368,7 @@ def main() -> int:
             if command == "idle":
                 armed = False
                 stream_levels = False
-                speech, silence_ms, speech_ms = False, 0, 0
+                endpoint.reset()
                 continue
 
         if paused:
@@ -324,23 +381,25 @@ def main() -> int:
                 next_level = now + 0.06
             time.sleep(0.01)
             continue
-        if (args.auto or armed) and time.monotonic() >= cooldown:
-            # same voice-activity rule as the PowerShell listener: fire once
-            # speech is followed by a real pause, never mid-word
-            time.sleep(0.05)
+        if args.auto or armed:
+            now = time.monotonic()
             level = capture.last_peak
-            if armed and stream_levels and time.monotonic() >= next_level:
+            if armed and stream_levels and now >= next_level:
                 say(f"LEVEL={level}")           # fills the ring while the window is open
-                next_level = time.monotonic() + 0.06
-            if level >= args.threshold:
-                speech, silence_ms = True, 0
-                speech_ms += 50
-            elif speech:
-                silence_ms += 50
-                if silence_ms >= args.silence_ms and speech_ms >= args.min_speech_ms:
+                next_level = now + 0.06
+            if now >= cooldown:
+                event = endpoint.update(level, now)
+                if event == "start":
+                    # Drop the silence that came before the phrase. The ring
+                    # holds up to `seconds` of audio, and without this every
+                    # clip was the full 8 s - 6 s of silence made Whisper ~0.5 s
+                    # slower and invited noise hallucinations.
+                    capture.trim(SPEECH_PREROLL_MS)
+                elif event == "discard":
+                    capture.snapshot()           # short noise: drop it, stay ready
+                elif event == "fire":
                     send_now = True
-                    speech, silence_ms, speech_ms = False, 0, 0
-                    cooldown = time.monotonic() + 0.6
+                    cooldown = now + COOLDOWN_SECONDS
 
         if send_now:
             send_now = False

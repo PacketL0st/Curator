@@ -131,7 +131,8 @@ system command          <- heard hands-free: log says "listening - say your comm
 play sarcoma            <- the request, heard hands-free and run as-is
 ```
 
-or in one breath: `system command play sarcoma`.
+or in one breath: `system command play sarcoma` (a comma and the plural
+`system commands` are accepted too).
 
 - Hearing `system command` opens the **hands-free input window** for **15 seconds**
   (`LISTEN_SECONDS` in `curator_gui.py`). Inside the window whatever you say is the
@@ -249,8 +250,8 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (49),
-`test_matcher.py` (8), `test_gui_smoke.py` (92), plus `py -3 curator\curator.py selftest`.
+**Tests:** `py -3 curator\tests\test_voice.py` (55),
+`test_matcher.py` (8), `test_gui_smoke.py` (93), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly
@@ -265,7 +266,8 @@ puts the windows back on your desktop when deliberately working on visuals).
 | --- | --- | --- |
 | `mic_device` | 0 | capture device index (0 = default) |
 | `voice_threshold` | 900 | how loud speech must be for hands-free mode |
-| `voice_silence_ms` | 650 | pause that ends an utterance (hands-free only) |
+| `voice_silence_ms` | 450 | pause (ms) that ends an utterance (hands-free only); below 400 can cut you off |
+| `voice_min_speech_ms` | 300 | shortest sound treated as speech; shorter bursts are discarded |
 | `voice_buffer_seconds` | 8 | how much audio the ring keeps |
 | `confirm_destructive` | true | ask before `close` / `skip queued` |
 | `local_stt.model` | tiny.en | `base.en` is ~2x slower with no measured gain |

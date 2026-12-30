@@ -13,6 +13,7 @@ import json
 import math
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -46,6 +47,9 @@ from tkinter import font as tkfont  # noqa: E402
 from tkinter import messagebox  # noqa: E402
 
 import curator as sc  # noqa: E402
+
+#: The hands-free catchphrase; plural and a comma between the words are heard often.
+WAKE_RE = re.compile(r"\bsystem[\s,]*commands?\b", re.IGNORECASE)
 
 # ------------------------------------------------------------------ themes
 #: Six built-in palettes (the approved overhaul mockups). Each carries the
@@ -1957,6 +1961,9 @@ class CuratorApp:
         self._cmd_queue: "queue.Queue[str]" = queue.Queue()
         threading.Thread(target=self._command_worker, daemon=True).start()
         threading.Thread(target=self.poll_player, daemon=True).start()
+        # 15k library titles normalized once in the background: the first
+        # "play worth it" then searches in ~30 ms instead of ~300-750 ms.
+        threading.Thread(target=sc.warm_collection_index, daemon=True).start()
         root.after(100, self.pump)
         root.after(500, self._tick_progress)
         root.after(900, self._tick_mic)
@@ -3202,15 +3209,15 @@ class CuratorApp:
         line, _name = row(
             "Pause (ms)",
             "How long you must stop talking before the listening mic sends the clip "
-            "(650 ms = 0.65 s is the default).\n"
+            "(450 ms = 0.45 s is the default).\n"
             "After speech, the listener waits for this much silence and then sends "
             "what it heard. Lower = snappier but can cut you off mid-sentence; "
             "higher = waits longer. Push-to-talk sends on release instead.")
         silence_var, silence_widget = field(line,
-                                            config.get("voice_silence_ms", 650))
+                                            config.get("voice_silence_ms", 450))
         Tooltip(silence_widget,
                 "How long you have to stop talking before the listening mic sends the "
-                "clip. 650 ms is the default; lower is snappier but can cut you off mid-sentence.")
+                "clip. 450 ms is the default; lower is snappier but can cut you off mid-sentence.")
 
         debug_var = tk.BooleanVar(value=bool(config.get("debug_on_startup")))
         line, _name = row(
@@ -3286,7 +3293,7 @@ class CuratorApp:
                 "hold_key": by_label.get(key_var.get(), "numpad_enter"),
                 "hold_key_global": bool(global_var.get()),
                 "voice_threshold": int(threshold_var.get() or 900),
-                "voice_silence_ms": int(silence_var.get() or 650),
+                "voice_silence_ms": int(silence_var.get() or 450),
                 "debug_on_startup": bool(debug_var.get()),
                 "auto_update": bool(auto_var.get()),
                 "headless": bool(headless_var.get()),
@@ -3502,15 +3509,14 @@ class CuratorApp:
         """Text after the catchphrase, or None when it was not spoken.
 
         "system command play worth it" -> "play worth it"; the phrase alone -> "".
+        Accepts "system commands" and "system, command" because recognition
+        writes both; punctuation around the phrase is trimmed off the request.
         """
         text = " ".join(str(phrase).lower().split())
-        wake = self.wake_phrase()
-        if text.startswith(wake):
-            return text[len(wake):].strip(" ,.-")
-        found = text.find(wake)
-        if found >= 0:
-            return text[found + len(wake):].strip(" ,.-")
-        return None
+        match = WAKE_RE.search(text)
+        if not match:
+            return None
+        return text[match.end():].strip(" ,.-!?:")
 
     def set_voice(self, on: bool) -> None:
         """Voice activation on/off (the Mic button): listen hands-free for "system command".
@@ -3886,7 +3892,8 @@ class CuratorApp:
                 auto=False,               # hands-free via the "arm" control while listening
                 control=self.control,
                 threshold=self._voice_threshold,
-                silence_ms=int(cfg.get("voice_silence_ms", 300)),
+                silence_ms=int(cfg.get("voice_silence_ms", 450)),
+                min_speech_ms=int(cfg.get("voice_min_speech_ms", 300)),
                 buffer_seconds=int(cfg.get("voice_buffer_seconds", 8)),
                 emit_wav=local or cloud,
             )
@@ -3949,7 +3956,11 @@ class CuratorApp:
             if line.startswith("WAV="):
                 clip = Path(line[4:].strip())
                 hotwords = self._hotwords()     # bias towards what this user plays
-                self.debug(f"clip {clip.name}: transcribing "
+                try:
+                    clip_seconds = max(0.0, (clip.stat().st_size - 44) / 32000)
+                except OSError:
+                    clip_seconds = 0.0
+                self.debug(f"clip {clip.name} ({clip_seconds:.2f} s): transcribing "
                            f"(hotwords {len(hotwords)} chars)")
                 started_clip = time.monotonic()
                 spoken = (sc._local_transcribe(clip, self.session.config, hotwords)
@@ -3995,7 +4006,7 @@ class CuratorApp:
                    f"from_hold={from_hold} wake={self._wake} voice_on={self._voice_on})")
         if from_hold:
             # typed or push-to-talk: a direct request; a leading catchphrase is stripped
-            if " ".join(str(phrase).lower().split()).startswith(self.wake_phrase()):
+            if WAKE_RE.match(" ".join(str(phrase).lower().split())):
                 stripped = self.strip_wake(phrase)
                 if not stripped:
                     self.debug("activation phrase: opening the hands-free window")

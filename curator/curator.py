@@ -2181,7 +2181,52 @@ def _match_phrase(text: str) -> Optional[str]:
     return None
 
 
-_COLLECTION = {"data": None, "liked": {}, "rank": {}, "mtime": 0.0}
+_COLLECTION = {"data": None, "liked": {}, "rank": {}, "mtime": 0.0,
+               "index": None, "bigrams": None}
+_COLLECTION_LOCK = threading.Lock()
+
+
+class _CollectionEntry:
+    """One library track with its normalized search forms precomputed once."""
+
+    __slots__ = ("uri", "label", "title_norm", "variants", "label_tokens", "bigrams")
+
+    def __init__(self, uri: str, label: str, title_norm: str, variants: tuple,
+                 label_tokens: frozenset, bigrams: frozenset):
+        self.uri = uri
+        self.label = label
+        self.title_norm = title_norm
+        self.variants = variants
+        self.label_tokens = label_tokens
+        self.bigrams = bigrams
+
+
+def _build_collection_index(tracks: dict) -> list:
+    """Normalize every track once; scanning 15k songs per request cost 300-750 ms."""
+    entries: list = []
+    for uri, rec in tracks.items():
+        if not uri.startswith("spotify:track:"):
+            continue
+        title = str(rec.get("title") or "")
+        artists = ", ".join(str(a) for a in (rec.get("artists") or []))
+        label = f"{title} \u2014 {artists}" if artists else title
+        title_n = _norm(title)
+        artists_n = _norm(artists)
+        album_n = _norm(rec.get("album") or "")
+        label_n = _norm(label)
+        variants = tuple({v for v in (
+            label_n,
+            f"{artists_n} {title_n}".strip(),
+            f"{title_n} {artists_n}".strip(),
+            title_n,
+            album_n,
+        ) if v})
+        entries.append(_CollectionEntry(
+            uri=uri, label=label, title_norm=title_n, variants=variants,
+            label_tokens=frozenset(label_n.split()),
+            bigrams=frozenset(title_n[i:i + 2] for i in range(len(title_n) - 1)),
+        ))
+    return entries
 
 
 def _collection_tracks() -> dict:
@@ -2190,26 +2235,49 @@ def _collection_tracks() -> dict:
     try:
         stamp = path.stat().st_mtime
     except OSError:
+        with _COLLECTION_LOCK:
+            _COLLECTION.update({"data": None, "liked": {}, "rank": {}, "mtime": 0.0,
+                                "index": None, "bigrams": None})
         return {}
-    if _COLLECTION["data"] is None or _COLLECTION["mtime"] != stamp:
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+    with _COLLECTION_LOCK:
+        if _COLLECTION["data"] is None or _COLLECTION["mtime"] != stamp:
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return _COLLECTION["data"] or {}
             _COLLECTION["data"] = payload.get("tracks") or {}
             _COLLECTION["liked"] = payload.get("liked") or {}
             _COLLECTION["rank"] = {
                 u: i for i, u in enumerate(payload.get("top_tracks") or [], 1)
             }
             _COLLECTION["mtime"] = stamp
-        except (OSError, json.JSONDecodeError):
-            return {}
-    return _COLLECTION["data"] or {}
+            _COLLECTION["index"] = None
+            _COLLECTION["bigrams"] = None
+        return _COLLECTION["data"] or {}
+
+
+def _collection_index() -> list:
+    """The cached normalized library index; rebuilt only when the snapshot changes."""
+    _collection_tracks()
+    with _COLLECTION_LOCK:
+        index = _COLLECTION["index"]
+        if index is None:
+            index = _build_collection_index(_COLLECTION["data"] or {})
+            _COLLECTION["index"] = index
+            _COLLECTION["bigrams"] = None
+        return index
+
+
+def warm_collection_index() -> int:
+    """Build the library search cache off the UI thread so the first play is fast."""
+    return len(_collection_index())
 
 
 FUZZY_MIN = 0.78      # a title this close (0-1) can be a misheard request
 FUZZY_MARGIN = 0.02   # ...but only if no *other* title is nearly as close
 
 
-def _fuzzy_collection_lookup(query: str, tracks: dict) -> Optional[tuple[str, str]]:
+def _fuzzy_collection_lookup(query: str, entries: list) -> Optional[tuple[str, str]]:
     """Closest title in the library when no word of the request matches at all.
 
     Recognition writes "worth it" as "with it"; not one token of that appears in
@@ -2217,40 +2285,73 @@ def _fuzzy_collection_lookup(query: str, tracks: dict) -> Optional[tuple[str, st
     single letter. Only a clear winner is accepted: if a *different* title lands
     within FUZZY_MARGIN of the best, the request is treated as ambiguous rather
     than quietly playing the wrong song.
+
+    A shared-bigram index narrows the 15k-title scan to a few hundred candidates
+    before SequenceMatcher runs, so the fallback is ~15 ms instead of ~450 ms.
     """
     q = _norm(query)
-    if len(q) < 4:
+    if len(q) < 4 or not entries:
         return None
-    scored: list[tuple[float, str, dict]] = []
-    for uri, rec in tracks.items():
-        if not uri.startswith("spotify:track:"):
+    with _COLLECTION_LOCK:
+        bigrams = _COLLECTION["bigrams"]
+        if bigrams is None:
+            bigrams = {}
+            for position, entry in enumerate(entries):
+                for bigram in entry.bigrams:
+                    bigrams.setdefault(bigram, []).append(position)
+            _COLLECTION["bigrams"] = bigrams
+    candidate_ids: set = set()
+    for position in range(len(q) - 1):
+        candidate_ids.update(bigrams.get(q[position:position + 2], ()))
+    if not candidate_ids:
+        return None
+    max_diff = max(3, len(q) // 2)
+    scored: list[tuple[float, _CollectionEntry]] = []
+    for position in candidate_ids:
+        entry = entries[position]
+        if not entry.title_norm or abs(len(entry.title_norm) - len(q)) > max_diff:
             continue
-        title = _norm(rec.get("title") or "")
-        if not title:
-            continue
-        scored.append((difflib.SequenceMatcher(None, q, title).ratio(), uri, rec))
+        scored.append((difflib.SequenceMatcher(None, q, entry.title_norm).ratio(), entry))
     if not scored:
         return None
     scored.sort(key=lambda item: item[0], reverse=True)
     best_ratio = scored[0][0]
     if best_ratio < FUZZY_MIN:
         return None
-    winner = _norm(scored[0][2].get("title") or "")
+    winner = scored[0][1].title_norm
 
-    def same_song(rec: dict) -> bool:
+    def same_song(entry: _CollectionEntry) -> bool:
         """Same title, allowing a qualified variant ("worth it (from …)")."""
-        title = _norm(rec.get("title") or "")
+        title = entry.title_norm
         return title == winner or title.startswith(winner)
 
-    if any(ratio >= best_ratio - FUZZY_MARGIN and not same_song(rec)
-           for ratio, _uri, rec in scored):
+    if any(ratio >= best_ratio - FUZZY_MARGIN and not same_song(entry)
+           for ratio, entry in scored):
         return None                    # a different song is just as close
-    tied = [(uri, rec) for _ratio, uri, rec in scored if same_song(rec)]
+    # A qualified variant ("worth it (from …)") is longer than the fuzzy query,
+    # so it may be outside the length-prefiltered candidates yet still the same
+    # song; collect every copy of the winning title before taste picks one.
+    tied = [(entry.uri, entry.label) for entry in entries if same_song(entry)]
     # same song, several copies: prefer one they liked, then the most played
     liked, rank = _COLLECTION["liked"], _COLLECTION["rank"]
     tied.sort(key=lambda item: (item[0] not in liked, rank.get(item[0], 10 ** 6)))
-    uri, rec = tied[0]
-    return uri, f"{rec.get('title')} - {', '.join(rec.get('artists') or [])}"
+    return tied[0]
+
+
+def _score_entry(query_norm: str, entry: _CollectionEntry) -> int:
+    """score_match() against a pre-normalized library entry (same 3/2/1 scale)."""
+    if not query_norm:
+        return 0
+    if query_norm in entry.variants:
+        return 3
+    if any(variant.startswith(query_norm) for variant in entry.variants):
+        return 2
+    if any(query_norm in variant for variant in entry.variants):
+        return 2
+    tokens = set(query_norm.split())
+    if tokens and tokens <= entry.label_tokens:
+        return 1
+    return 0
 
 
 def _collection_lookup(text: str, fuzzy: bool = False) -> Optional[tuple[str, str]]:
@@ -2266,36 +2367,26 @@ def _collection_lookup(text: str, fuzzy: bool = False) -> Optional[tuple[str, st
     query = str(text).strip()
     if len(query) < 4 or query.lower() in {"the", "and", "this", "that", "play", "what", "with"}:
         return None
-    tracks = _collection_tracks()
-    if not tracks:
+    entries = _collection_index()
+    if not entries:
         return None
+    query_norm = _norm(query)
     best_score = 0
     best: Optional[tuple[str, str]] = None
     rivals: list[tuple[str, str, int]] = []
-    for uri, rec in tracks.items():
-        if not uri.startswith("spotify:track:"):
-            continue
-        candidate = Track(
-            0,
-            uri,
-            rec.get("id"),
-            rec.get("title") or "",
-            ", ".join(rec.get("artists") or []),
-            rec.get("album") or "",
-            int(rec.get("duration_ms") or 0),
-        )
-        score = score_match(query, candidate)
+    for entry in entries:
+        score = _score_entry(query_norm, entry)
         if score > best_score:
-            best_score, best = score, (uri, candidate.label)
+            best_score, best = score, (entry.uri, entry.label)
         if score >= 1:      # keep weak matches: taste-based tie-breaks can lift them
-            rivals.append((uri, candidate.label, score))
+            rivals.append((entry.uri, entry.label, score))
     if best_score < 1 or not best:
-        return _fuzzy_collection_lookup(query, tracks) if fuzzy else None
+        return _fuzzy_collection_lookup(query, entries) if fuzzy else None
     if fuzzy and best_score < 3:
         # An explicit song request that only matched loosely. A substring hit
         # ("with it" inside "Roll With It") is worse evidence than the library's
         # own nearest title ("Worth It"), so the fuzzy guess wins when it has one.
-        guessed = _fuzzy_collection_lookup(query, tracks)
+        guessed = _fuzzy_collection_lookup(query, entries)
         if guessed:
             return guessed
 
@@ -2641,8 +2732,8 @@ def _start_listener(
     auto: bool = True,
     control: Optional[Path] = None,
     threshold: int = 900,
-    silence_ms: int = 650,
-    min_speech_ms: int = 350,
+    silence_ms: int = 450,
+    min_speech_ms: int = 300,
     buffer_seconds: int = 8,
     emit_wav: bool = False,
 ) -> subprocess.Popen:
@@ -3360,7 +3451,11 @@ def _load_whisper(name: str):
             from faster_whisper import WhisperModel  # noqa: PLC0415
 
             print(f"  {muted(f'loading whisper-{name}…')}")
-            _WHISPER["model"] = WhisperModel(name, device="cpu", compute_type="int8")
+            # 8 threads was the sweet spot on a 16-core CPU (374 ms vs 455 ms
+            # with the default); more threads than that made a short clip slower.
+            threads = min(8, max(1, os.cpu_count() or 4))
+            _WHISPER["model"] = WhisperModel(name, device="cpu", compute_type="int8",
+                                             cpu_threads=threads)
             _WHISPER["name"] = name
         return _WHISPER["model"]
 
@@ -3405,18 +3500,30 @@ def hotword_titles(limit: int = 6) -> str:
     return ", ".join(titles)
 
 
-def _prompt_echo(text: str, prompt: str) -> bool:
+_WAKE_RE = re.compile(r"\bsystem[\s,]*commands?\b", re.IGNORECASE)
+
+
+def _prompt_echo(text: str, prompt: str = STT_PROMPT) -> bool:
     """True when a transcript is really the prompt being read back.
 
     Whisper echoes its `initial_prompt` when the clip is mostly noise - at heavy
     noise the plain command prompt produced "play, resume, play, resume,", which
-    the matcher would happily act on. Real commands are one or two words, so only
-    a four-token-plus line made entirely of prompt words counts as an echo.
+    the matcher would happily act on. Only a four-token-plus line made entirely
+    of the fixed command vocabulary counts as an echo.
+
+    Two things must never be mistaken for an echo:
+      * anything containing the wake phrase ("system command ...") - that is a
+        deliberate request, and dropping it is why "system command play worth
+        it" used to vanish whenever "Worth It" was in the hotwords;
+      * hotword song titles - those are content, not prompt noise, so the check
+        uses STT_PROMPT's vocabulary rather than the augmented prompt.
     """
+    if _WAKE_RE.search(str(text)):
+        return False
     words = _norm(text).split()
     if len(words) < 4:
         return False
-    allowed = set(_norm(prompt).split())
+    allowed = set(_norm(STT_PROMPT).split())
     return all(word in allowed for word in words)
 
 
@@ -4450,8 +4557,8 @@ def cmd_voice_manual(args: argparse.Namespace, session: Session) -> int:
             auto=True,
             control=control,
             threshold=int(session.config.get("voice_threshold", 900)),
-            silence_ms=int(session.config.get("voice_silence_ms", 650)),
-            min_speech_ms=int(session.config.get("voice_min_speech_ms", 350)),
+            silence_ms=int(session.config.get("voice_silence_ms", 450)),
+            min_speech_ms=int(session.config.get("voice_min_speech_ms", 300)),
             buffer_seconds=int(session.config.get("voice_buffer_seconds", 8)),
             emit_wav=cloud or local,
         )
