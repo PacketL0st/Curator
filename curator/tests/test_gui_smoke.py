@@ -263,7 +263,8 @@ class WindowSmokeTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(win.winfo_ismapped(), "settings panel never mapped")
         wanted = ("Input Device", "Hold Key", "Works From", "Whisper Model",
-                  "Wake Level", "Pause (ms)", "Debug on Startup", "Auto-Update", "Headless")
+                  "Activation Phrases", "Wake Level", "Pause (ms)",
+                  "Debug on Startup", "Auto-Update", "Headless")
         found = {}
         stack = [win]
         while stack:
@@ -1517,6 +1518,84 @@ class WindowSmokeTests(unittest.TestCase):
             self.assertTrue(saved.get("headless"))
         finally:
             gui.sc.load_config, gui.sc.save_config = old_load, old_save
+
+    def test_activation_phrases_setting_saves_and_wakes(self):
+        saved: dict = {}
+        old_load, old_save = gui.sc.load_config, gui.sc.save_config
+        gui.sc.set_wake_phrases(None)            # start from the built-in pair
+        gui.sc.load_config = lambda: {"client_id": "test"}
+        gui.sc.save_config = lambda data: saved.update(data)
+        self.app._start_numpad_watch = lambda: None
+        self.app.restart_listener = lambda: None
+        handled: list[str] = []
+        self.app._handle = handled.append
+        try:
+            self.app.open_settings()
+            win = self.app.settings_win
+            deadline = time.time() + 1.0
+            while time.time() < deadline and not win.winfo_ismapped():
+                self.root.update()
+                time.sleep(0.01)
+            entries, apply_btn = [], None
+            for widget in self._widgets(win):
+                if isinstance(widget, tk.Entry):
+                    entries.append(widget)
+                if isinstance(widget, tk.Button) and widget.cget("text") == "Apply":
+                    apply_btn = widget
+            self.assertIsNotNone(apply_btn)
+            # the phrase boxes are the only entries holding text, not numbers
+            phrase_entries = [e for e in entries if not str(e.get() or "").strip(
+                ".").isdigit()]
+            self.assertEqual(len(phrase_entries), gui.sc.MAX_WAKE_PHRASES,
+                             "Settings must show 3 Activation Phrases boxes")
+            # prefilled with the phrases in force: slot 1, slot 2, then an empty box
+            phrase_entries = [next(e for e in phrase_entries if e.get() == "system command"),
+                              next(e for e in phrase_entries if e.get() == "hey spotify"),
+                              next(e for e in phrase_entries if not e.get())]
+            for entry in phrase_entries:
+                self.assertIsNotNone(getattr(entry, "_tooltip", None),
+                                     "a phrase box has no hover tooltip")
+            phrase_entries[0].delete(0, "end")
+            phrase_entries[0].insert(0, "  Hey Jarvis ")
+            phrase_entries[1].delete(0, "end")
+            phrase_entries[2].delete(0, "end")
+            phrase_entries[2].insert(0, "OK, Curator!")
+            self.root.update()
+            apply_btn.invoke()
+            self.root.update()
+            self.assertEqual(saved.get("wake_phrases"), ["hey jarvis", "ok curator"])
+            self.assertEqual(gui.sc.wake_phrases(), ["hey jarvis", "ok curator"])
+            self.assertEqual(self.app.session.config.get("wake_phrases"),
+                             ["hey jarvis", "ok curator"],
+                             "Apply must update the live session config")
+            self.assertEqual([e.get() for e in phrase_entries],
+                             ["hey jarvis", "ok curator", ""],
+                             "the boxes show what was actually stored")
+            # the new phrase really wakes the mic, in standby, with no key held
+            self.assertFalse(self.app._wake)
+            self.app.handle("Hey Jarvis next")
+            self.root.update(); self.app.pump(); self.root.update()
+            self.assertEqual(handled, ["next"])
+            self.assertTrue(self.app._wake, "'hey jarvis' must open the input window")
+            self.assertIsNone(self.app.strip_wake("hey spotify next"),
+                              "a phrase removed in Settings must stop waking")
+            # the Commands card lists the phrases in force, not the built-in pair
+            self.app.open_commands()
+            self.root.update()
+            labels = []
+            for widget in self._widgets(self.app.commands_win):
+                try:
+                    labels.append(str(widget.cget("text")))
+                except tk.TclError:
+                    pass
+            card = " ".join(labels)
+            self.assertIn("hey jarvis <request>", card)
+            self.assertIn("ok curator <request>", card)
+            self.assertNotIn("hey spotify", card)
+            self.app.commands_win.destroy()
+        finally:
+            gui.sc.load_config, gui.sc.save_config = old_load, old_save
+            gui.sc.set_wake_phrases(None)
 
     def test_headless_mode_never_shows_a_window_and_starts_the_tray(self):
         root = tk.Tk()

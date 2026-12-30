@@ -14,6 +14,7 @@
   "headless": false,
   "hold_key": "numpad_enter",
   "hold_key_global": false,
+  "wake_phrases": ["system command", "hey spotify"],
   "local_stt": {
     "enabled": true,
     "model": "tiny.en"

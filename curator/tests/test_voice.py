@@ -208,6 +208,112 @@ class SplitWakeTests(unittest.TestCase):
         self.assertEqual(sc.split_wake("play hey spotify"), ("play", ""))
 
 
+class WakePhraseConfigTests(unittest.TestCase):
+    """Settings -> Activation Phrases: up to three phrases, saved in config.json."""
+
+    def setUp(self):
+        self._saved = sc.wake_phrases()
+
+    def tearDown(self):
+        sc.set_wake_phrases(self._saved)          # the module state is global
+
+    def test_defaults_are_system_command_and_hey_spotify(self):
+        self.assertEqual(sc.DEFAULT_WAKE_PHRASES, ("system command", "hey spotify"))
+        self.assertEqual(sc.MAX_WAKE_PHRASES, 3)
+        sc.set_wake_phrases(None)
+        self.assertEqual(sc.wake_phrases(), ["system command", "hey spotify"])
+        self.assertTrue(sc.WAKE_RE.search("hey spotify"))
+        self.assertTrue(sc.WAKE_RE.search("System command"))
+
+    def test_cleaned_deduped_and_capped_at_three(self):
+        stored = sc.set_wake_phrases(["  Hey  Jarvis ", "hey jarvis", "a", "??",
+                                      "OK, Curator!", "wake up", "fourth one"])
+        self.assertEqual(stored, ["hey jarvis", "ok curator", "wake up"])
+        self.assertEqual(sc.wake_phrases(), stored)
+        self.assertEqual(sc.normalize_wake_phrase("  Hey,  Jarvis! "), "hey jarvis")
+        self.assertEqual(sc.normalize_wake_phrase("a"), "")
+
+    def test_nothing_usable_brings_the_defaults_back(self):
+        for value in ([], [""], [" "], ["a"], None):
+            self.assertEqual(sc.set_wake_phrases(value), ["system command", "hey spotify"],
+                             value)
+
+    def test_custom_phrase_wakes_and_splits_the_request(self):
+        sc.set_wake_phrases(["hey jarvis"])
+        self.assertEqual(sc.split_wake("hey jarvis"), ("", ""))
+        self.assertEqual(sc.split_wake("Hey, Jarvis! play [song]"), ("", "play [song]"))
+        self.assertEqual(sc.split_wake("heyjarvis next"), ("", "next"))   # run together
+        self.assertEqual(sc.split_wake("hey jarvis! next"), ("", "next"))
+        self.assertTrue(sc.WAKE_RE.search("hey jarvis"))
+        self.assertIsNone(sc.split_wake("hey there, sports fans"))
+        self.assertIsNone(sc.split_wake("jarvis"))          # never a bare part
+
+    def test_a_dropped_builtin_phrase_no_longer_wakes(self):
+        sc.set_wake_phrases(["hey jarvis"])
+        self.assertIsNone(sc.split_wake("hey spotify play [song]"))
+        self.assertIsNone(sc.split_wake("hey spotifi"))
+        self.assertIsNone(sc.split_wake("systems command next"))
+        self.assertIsNone(sc.split_wake("system command"))
+        self.assertFalse(sc.WAKE_RE.search("system command"))
+
+    def test_builtin_sound_alikes_only_while_that_phrase_is_configured(self):
+        sc.set_wake_phrases(["hey jarvis", "system command"])
+        self.assertEqual(sc.split_wake("systems command next"), ("", "next"))
+        self.assertEqual(sc.split_wake("system comand play [song]"), ("", "play [song]"))
+        self.assertIsNone(sc.split_wake("hey spotifi"))
+        sc.set_wake_phrases(["hey jarvis", "hey spotify"])
+        self.assertEqual(sc.split_wake("hey spotifi next"), ("", "next"))
+        self.assertIsNone(sc.split_wake("systems command next"))
+
+    def test_custom_phrases_join_the_recognition_prompt(self):
+        sc.set_wake_phrases(["hey jarvis", "ok curator"])
+        prompt = sc.stt_prompt()
+        self.assertTrue(prompt.startswith(sc.STT_PROMPT))
+        self.assertIn("hey jarvis", prompt)
+        self.assertIn("ok curator", prompt)
+        sc.set_wake_phrases([])
+        self.assertEqual(sc.stt_prompt(), sc.STT_PROMPT,
+                         "the defaults are already in the base prompt")
+
+    def test_voice_help_lists_the_active_phrases(self):
+        sc.set_wake_phrases(["hey jarvis", "ok curator"])
+        mic = dict(sc.voice_help())["mic"]
+        self.assertIn("hey jarvis / ok curator", mic)
+        self.assertIn("hey jarvis <request>", mic)
+        self.assertIn("ok curator <request>", mic)
+        self.assertEqual([group for group, _ in sc.voice_help()],
+                         [group for group, _ in sc.VOICE_HELP])
+        sc.set_wake_phrases([])
+        self.assertEqual(dict(sc.voice_help())["mic"], dict(sc.VOICE_HELP)["mic"])
+
+    def test_prompt_echo_guard_follows_custom_phrases(self):
+        sc.set_wake_phrases(["hey jarvis"])
+        # "hey jarvis play [song]" is a request, never a read-back of the prompt
+        self.assertFalse(sc._prompt_echo("hey jarvis play [song]"))
+        self.assertEqual(sc._match_phrase("hey jarvis play [song]"), "play:[song]")
+
+    def test_load_config_installs_and_saves_clean_phrases(self):
+        old_path = sc.CONFIG_PATH
+        with tempfile.TemporaryDirectory() as folder:
+            sc.CONFIG_PATH = Path(folder) / "config.json"
+            try:
+                sc.CONFIG_PATH.write_text(json.dumps(
+                    {"client_id": "test-id", "wake_phrases": ["  Hey Jarvis ", ""]}),
+                    encoding="utf-8")
+                config = sc.load_config()
+                self.assertEqual(config["wake_phrases"], ["hey jarvis"])
+                self.assertEqual(sc.wake_phrases(), ["hey jarvis"])
+                self.assertEqual(sc.split_wake("hey jarvis next"), ("", "next"))
+                self.assertIsNone(sc.split_wake("hey spotify next"))
+                # no key at all -> defaults
+                sc.CONFIG_PATH.write_text(json.dumps({"client_id": "test-id"}),
+                                          encoding="utf-8")
+                config = sc.load_config()
+                self.assertEqual(config["wake_phrases"], ["system command", "hey spotify"])
+            finally:
+                sc.CONFIG_PATH = old_path
+
+
 class RingBufferTests(unittest.TestCase):
     """Capture without hardware: the ring logic is what the pre-roll depends on."""
 

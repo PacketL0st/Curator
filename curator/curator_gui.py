@@ -48,9 +48,22 @@ from tkinter import messagebox  # noqa: E402
 import curator as sc  # noqa: E402
 import setup_wizard  # noqa: E402
 
-#: The hands-free catchphrases: "system command" and "hey spotify" are
-#: interchangeable. One pattern in the engine (sc.WAKE_RE), shared here.
-WAKE_RE = sc.WAKE_RE
+
+
+def wake_say(sep: str = " or ") -> str:
+    """The configured activation phrases as a quoted list for messages.
+
+    Reads sc.wake_phrases() on every call, so Settings -> Activation Phrases is
+    reflected at once: defaults give "'system command' or 'hey spotify'".
+    """
+    return sep.join(f"'{phrase}'" for phrase in sc.wake_phrases())
+
+
+def wake_tooltip() -> str:
+    """The Mic button's hover text, naming the phrases in force right now."""
+    return ("Voice activation on/off - lit means hands-free listening "
+            f"for {wake_say()}; amber is push-to-talk only")
+
 
 # ------------------------------------------------------------------ themes
 #: Six built-in palettes (the approved overhaul mockups). Each carries the
@@ -2317,13 +2330,12 @@ class CuratorApp:
         self.next_btn = IconButton(transport, "next", lambda: self.playback("next"))
         self.next_btn.pack(side="left")
         if EXTENDED_TOOLTIPS:
-            Tooltip(self.mic_btn, "Voice activation on/off - lit means hands-free listening "
-                                   "for 'system command' or 'hey spotify'; amber is "
-                                   "push-to-talk only")
+            Tooltip(self.mic_btn, wake_tooltip())
             Tooltip(cmds_btn, "Every command Curator understands (also: say or type 'commands')")
             Tooltip(self.theme_btn, "Appearance: Theme, Background, Player, General and "
                                     "Accessibility settings")
-            Tooltip(setup_btn, "Setup: microphone, hold key, speech model and startup options")
+            Tooltip(setup_btn, "Setup: microphone, hold key, activation phrases, speech "
+                                "model and startup options")
             Tooltip(self.debug_btn, "Show the live debug log - what Curator is doing right "
                                     "now, line by line. Click again to hide it and stop recording")
             Tooltip(self.log_btn, "Expand the log to up to 99 entries - click again to collapse")
@@ -3435,7 +3447,7 @@ class CuratorApp:
             "Run Curator without a window: voice commands only, with a tray icon.\n"
             "On: every launch starts tray-only. The Curator window never appears - "
             "just its icon in the system tray (same logo). Voice still works "
-            "hands-free ('system command' or 'hey spotify'), the hold key works from "
+            f"hands-free ({wake_say()}), the hold key works from "
             "any app, and "
             "right-click the tray icon -> Exit closes it. Off: launches with the "
             "normal window. Apply saves it; used from the next launch.")
@@ -3449,6 +3461,37 @@ class CuratorApp:
                 "On: launch with just the tray icon (same logo) and voice commands - "
                 "no window. Right-click the tray icon -> Exit to close it.\nOff: the "
                 "normal window. Apply saves it; used from the next launch.")
+
+        phrases = list(sc.wake_phrases()) + [""] * sc.MAX_WAKE_PHRASES
+        line, _name = row(
+            "Activation Phrases",
+            "The hands-free phrases that wake Curator to listen - up to three.\n"
+            "Say one on its own to open the listening loop, or the phrase followed "
+            "by a request to run it in one breath (\"hey spotify play worth it\").\n"
+            "Matching ignores case, punctuation and spacing, and the last word may "
+            "be plural. The built-in two also survive the mix-ups speech recognition "
+            "writes (\"hey spotifi\", \"systems command\"); a custom phrase is "
+            "matched as heard and is added to the recognition prompt for you, so "
+            "pick words Whisper gets right. Empty rows are ignored; if all three are "
+            "empty the defaults come back, so the mic can never be left with no way "
+            "to wake it. Apply restarts the listener so the change takes effect now.")
+        wake_box = tk.Frame(line, bg=BG)
+        wake_box.pack(side="left")
+        wake_vars = []
+        for slot in range(sc.MAX_WAKE_PHRASES):
+            var = tk.StringVar(value=phrases[slot])
+            entry = tk.Entry(wake_box, textvariable=var, width=22, bg=PANEL2, fg=FG,
+                             bd=0, insertbackground=FG, font=("Segoe UI", 8))
+            entry.pack(side="top", pady=1)
+            Tooltip(entry, f"Activation phrase {slot + 1} of {sc.MAX_WAKE_PHRASES}.\n"
+                           "Say it alone to open the listening loop, or followed by a "
+                           "request: \"<phrase> play worth it\". Leave it empty to use "
+                           "fewer than three. Type it the way you would say it.")
+            wake_vars.append(var)
+        tk.Label(body, bg=BG, fg=blend(MUTED, BG, 0.75), justify="left", wraplength=300,
+                 font=("Segoe UI", 7),
+                 text="Empty rows are skipped  \u00b7  all empty = defaults  "
+                      "\u00b7  custom phrases are recognised as said").pack(anchor="w")
 
         def apply() -> None:
             try:
@@ -3468,11 +3511,19 @@ class CuratorApp:
             stt = dict(config.get("local_stt") or {})
             stt.update({"enabled": True, "model": model_var.get()})
             config["local_stt"] = stt
+            stored = sc.set_wake_phrases([var.get() for var in wake_vars])
+            config["wake_phrases"] = stored
+            for var, phrase in zip(wake_vars, stored + [""] * sc.MAX_WAKE_PHRASES):
+                var.set(phrase)            # show what was actually stored (trimmed, deduped)
             sc.save_config(config)
             self.session.config.update(config)   # the listener reads session.config, not disk
             self._start_numpad_watch()      # new key takes effect immediately
             self.restart_listener()         # new device / model / threshold take effect too
-            self.write("settings saved - key, device and model applied", "info")
+            tip = getattr(self.mic_btn, "_tooltip", None)
+            if tip is not None:
+                tip.text = wake_tooltip()
+            self.write("settings saved - key, device, model and activation phrases applied",
+                       "info")
 
         bar = tk.Frame(win, bg=BG)
         bar.pack(pady=(2, 6))
@@ -3518,7 +3569,7 @@ class CuratorApp:
         rows = [("keys", ["hold NUM ENTER to talk", "release to send",
                           "Mic = microphone on/off",
                           "Debug = live debug log on/off",
-                          "Log = expand the log to 99 rows"])] + list(sc.VOICE_HELP)
+                          "Log = expand the log to 99 rows"])] + sc.voice_help()
         for index, (group, examples) in enumerate(rows):
             card = tk.Frame(body, bg=PANEL if index % 2 == 0 else PANEL2)
             card.pack(fill="x", pady=2)
@@ -3706,11 +3757,12 @@ class CuratorApp:
         """Text after a wake phrase, or None when one was not spoken.
 
         "system command play [SONG]" -> "play [SONG]"; the phrase alone -> "".
-        "hey spotify" works the same way (both are interchangeable). All the
-        matching - the exact phrases, "system commands", a comma between the
-        words and the sound-alikes recognition actually writes ("hey spotifi",
-        "hey spot if I", "a spotify", a clipped "spotify ...") - lives in
-        `sc.split_wake`; punctuation around the phrase is trimmed off.
+        Any configured activation phrase works the same way (Settings ->
+        Activation Phrases; defaults "system command" and "hey spotify"). All the
+        matching - the configured phrases, "system commands", a comma between the
+        words and, for the built-in pair, the sound-alikes recognition actually
+        writes ("hey spotifi", "hey spot if I", "a spotify", a clipped "spotify
+        ...") - lives in `sc.split_wake`; punctuation around the phrase is trimmed.
         """
         parts = sc.split_wake(phrase)
         return None if parts is None else parts[1]
@@ -3730,8 +3782,8 @@ class CuratorApp:
             self.set_wake(False, "")             # silent: the mic-off line says it all
         self._write_control("arm" if on else "idle")
         self._sync_mic_btn()
-        self.write("mic on - say 'system command' or 'hey spotify' then your "
-                   "command" if on else "mic off - push-to-talk only", "info")
+        self.write(f"mic on - say {wake_say()} then your command" if on
+                   else "mic off - push-to-talk only", "info")
 
     def set_wake(self, on: bool, note: "str | None" = None) -> None:
         """Open or close the hands-free input window.
@@ -5434,8 +5486,9 @@ class CuratorApp:
             ("Up / Down", "Walk back through this session's commands (and scroll the log)."),
             ("Mouse wheel", "Scroll the activity log, or the Debug window when open."),
             ("Esc", "Close the Appearance editor or the Shortcuts panel."),
-            ("Say 'system command' or 'hey spotify'",
-             "Hands-free: opens the mic for your next request (Mic button armed)."),
+            ("Say " + wake_say(" / "),
+             "Hands-free: opens the mic for your next request (Mic button armed). "
+             "Settings \u203a Activation Phrases changes the phrases."),
             ("Log button", "Expand the log to up to 99 entries; click again to fold back."),
             ("Debug button", "Live debug log on/off - what Curator is doing right now."),
             ("Cmds button", "Every command Curator understands, with examples."),

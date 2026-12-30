@@ -56,7 +56,7 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | **`Mic`** | voice activation on/off: lit = listening hands-free for `system command` or `hey spotify`, quiet amber = push-to-talk only |
 | **`Cmds`** | full command reference card (also by saying/typing `commands`, `show commands` or `help`) |
 | **`Theme`** | live appearance editor (Appearance) with five tabs: **Theme**, **Background**, **Player**, **General**, **Access** - see Appearance below |
-| **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
+| **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, activation phrases (up to 3), wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
 | **`Debug`** | live debug log on/off - sits right **before `Log`**. Opens a borderless Debug window beside the curator that tails what Curator is actively doing, timestamped: listener start-up and mic control (`arm`/`hold`/`send`), `READY`, each recorded clip and how long speech recognition took plus the text it produced, every spoken or typed command with the branch it took and the action it matched, the hands-free window countdown (once a second) and a heartbeat every 5 s when idle, every Spotify poll and its result, queue reads, track changes, feed lines and errors. Lights up while recording; click again (or the window's ✕ / Esc) to stop recording and close it. The same lines are saved to `snapshots/debug.log` (fresh file each time it is turned on; kept after it is off). **Setup ▸ Debug on Startup** turns it on at every launch |
 | **`Log`** | expands the log from its compact rows (5 by default; 5 / 10 / 99 under **Theme ▸ Access ▸ log rows**) to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back in the spot the window grew from. Stays expanded through a Theme Apply |
 | **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row (drawn as `<<  ||  >>` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next and back are Spotify's own skips only** (`next` / `previous`): Curator never starts a playlist, album or radio context and never picks what plays next, so the queue, autoplay and Spotify's recommendations stay exactly as Spotify has them. If Spotify has nothing next (end of queue / context) it says `nothing next - Spotify's queue ends here` and changes nothing. **`▶`** while paused resumes Spotify's own context untouched; with nothing at all to resume it starts Liked Songs so the button is never a dead press (see *How playback and the queue behave* in §4) |
@@ -142,6 +142,19 @@ with the same row - and `hey spotify play [SONG]` runs the request in one breath
 Either phrase works in one breath: `system command play [SONG]` / `hey spotify play
 [SONG]` (a comma between the words and the plural `system commands` are accepted too).
 
+**Changing the phrases** - **Setup ▸ Activation Phrases** holds up to three phrases
+(saved as `wake_phrases` in `config.json`; the default pair is `system command` and
+`hey spotify`). Say one alone to open the listening loop, or followed by a request
+to run it in one breath (`hey jarvis play worth it`). Matching ignores case,
+commas and spacing and accepts a plural last word (`hey jarvis` also matches
+`Hey, Jarvis!` and `heyjarvis`). Only the two built-in phrases get the sound-alike
+tolerance below, and only while they are still configured - remove `hey spotify`
+and `hey spotifi` no longer wakes; a custom phrase is matched as heard (it is
+added to the recognition prompt so Whisper learns it). Empty boxes are skipped; if
+all three are empty the defaults come back, so the mic can never be left with no
+way to wake it. Apply restarts the listener so the change takes effect at once,
+and the Commands card, the Mic tooltip and `voice --help` show the phrases in force.
+
 - Hearing `system command` or `hey spotify` opens the **hands-free input window** for **15 seconds**
   (`LISTEN_SECONDS` in `curator_gui.py`). Inside the window whatever you say is the
   request - no catchphrase needed. Each request heard, and speech above the wake
@@ -165,7 +178,7 @@ Either phrase works in one breath: `system command play [SONG]` / `hey spotify p
 - Cost: while voice activation is on, the mic listens hands-free and transcribes
   what it hears (locally, via `tiny.en`) to look for the phrase; turn **Mic** off
   for push-to-talk only.
-- **What recognition actually writes still counts as the phrase**: `hey spotifi`,
+- **What recognition actually writes still counts as the built-in phrases**: `hey spotifi`,
   `hey spot if I`, `hey spotiphy`, `a spotify`, `spodify`, `heyspotify`, a clipped
   ending (`hey spot`) and a clipped start (`spotify play [SONG]` - the first
   syllable can be trimmed before speech is detected), plus `systems command` /
@@ -307,8 +320,8 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (68),
-`test_matcher.py` (28), `test_gui_smoke.py` (135), plus `py -3 curator\curator.py selftest`.
+**Tests:** `py -3 curator\tests\test_voice.py` (78),
+`test_matcher.py` (28), `test_gui_smoke.py` (136), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly
@@ -330,6 +343,7 @@ puts the windows back on your desktop when deliberately working on visuals).
 | `confirm_destructive` | true | ask before `close` / `skip queued` |
 | `local_stt.model` | tiny.en | `base.en` is ~2x slower with no measured gain |
 | `debug_on_startup` | false | true = open the live debug log (and its Debug window) automatically on every launch; same as the **Debug on Startup** checkbox in Setup |
+| `wake_phrases` | `["system command", "hey spotify"]` | hands-free activation phrases, up to 3, set in **Setup ▸ Activation Phrases**. Cleaned on load: lower-case, trimmed, de-duplicated, fewer than 2 letters/digits ignored; nothing usable = the defaults come back. The built-in pair keeps its sound-alike matching while configured; custom phrases match as heard (case, punctuation, spacing, plural last word) |
 | `auto_update` | false | true = at every launch check GitHub for a newer version and install it in the background (it runs next launch). Never touches `config.json`, the login token, `appearance.json`, `snapshots/` or `backups/`. If there is no connection at launch the check is skipped quietly and Curator starts normally - it can never block launch; same as the **auto-update** checkbox in Setup |
 | `github_token` | (empty) | optional GitHub token (read-only access to the repo) for auto-update **only while the repo is private**; a public repo needs no token |
 | `headless` | false | true = launch with no window at all - just the tray icon (same logo) and voice commands; tray icon ▸ Exit closes it. Same as the **headless** checkbox in Setup, or `curator_gui.py --headless` |

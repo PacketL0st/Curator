@@ -85,6 +85,10 @@ LEGACY_TOKEN_PATH = HERE / ".spotify_token.json"
 BACKUP_DIR = HERE / "backups"
 
 DEFAULT_PORT = 8888
+# Hands-free activation phrases (Settings -> Activation Phrases; config.json
+# "wake_phrases"). Up to three; an install with no setting uses the built-in pair.
+DEFAULT_WAKE_PHRASES = ("system command", "hey spotify")
+MAX_WAKE_PHRASES = 3
 MAX_ITEMS_PER_WRITE = 100  # Spotify caps playlist writes at 100 URIs per request
 SEARCH_LIMIT = 10  # Spotify reduced the /search limit maximum from 50 to 10
 
@@ -255,6 +259,8 @@ def load_config() -> dict:
     config.setdefault("description_prefix", "Another banger...")
     # Kept so older configs that only set a title prefix do not start tagging names.
     config.setdefault("name_prefix", "")
+    # Hands-free activation phrases (up to three); validated and installed now.
+    config["wake_phrases"] = set_wake_phrases(config.get("wake_phrases"))
     return config
 
 
@@ -1987,8 +1993,9 @@ VOICE_PHRASES_FILE = HERE / "snapshots" / "voice-phrases.txt"
 
 VOICE_HELP = [
     ("playback", ["play", "pause", "next", "back", "replay", "skip", "play last"]),
-    ("mic", ["system command / hey spotify", "system command <request>",
-             "hey spotify <request>", "stop", "stop listening"]),
+    ("mic", [" / ".join(DEFAULT_WAKE_PHRASES)]
+            + [f"{phrase} <request>" for phrase in DEFAULT_WAKE_PHRASES]
+            + ["stop", "stop listening"]),
     ("music", ["play <playlist>", "play liked songs", "play song <title>",
                "play album <name>", "play artist <name>"]),
     ("mix", ["mix <n> <song>", "mix <song> playlist"]),
@@ -2004,6 +2011,23 @@ VOICE_HELP = [
     ("info", ["what is playing"]),
     ("app", ["commands", "close"]),
 ]
+
+
+def voice_help() -> list:
+    """VOICE_HELP with the mic row built from the activation phrases in force now.
+
+    Settings -> Activation Phrases edits those, so the Commands card and
+    `voice --help` must list the user's own phrases, not the built-in pair.
+    """
+    phrases = wake_phrases()
+    rows = []
+    for group, examples in VOICE_HELP:
+        if group == "mic":
+            examples = ([" / ".join(phrases)]
+                        + [f"{phrase} <request>" for phrase in phrases]
+                        + ["stop", "stop listening"])
+        rows.append((group, examples))
+    return rows
 
 VOICE_MAP = {
     "play": "play",
@@ -3865,10 +3889,6 @@ def hotword_titles(limit: int = 6) -> str:
     return ", ".join(titles)
 
 
-#: The hands-free catchphrases - interchangeable. Plural and a comma between the
-#: words are heard often, so both are accepted. Shared with the GUI.
-WAKE_RE = re.compile(r"\b(?:system[\s,]*commands?|hey[\s,]*spotify)\b", re.IGNORECASE)
-
 #: Words that may come before "spotify" and still be the catchphrase.
 _WAKE_FILLERS = ("hey", "hay", "hi", "he", "a", "ay", "uh", "oh", "ok", "okay",
                  "yeah", "yo", "um", "so", "and")
@@ -3879,8 +3899,9 @@ def _sound_key(text: str) -> str:
 
     Lowercase letters only; "ph" reads as "f", d and t are the same sound (the
     American flap in "spodify"), doubled letters collapse and every vowel except
-    a leading one is dropped. Used only to recognise the fixed wake words ("hey
-    spotify" / "system command"), never for song titles.
+    a leading one is dropped. Used only to recognise the built-in wake words
+    ("hey spotify" / "system command") while they are configured, never for
+    song titles or custom phrases.
     """
     letters = re.sub(r"[^a-z]", "", str(text).lower()).replace("ph", "f").replace("d", "t")
     letters = re.sub(r"(.)\1+", r"\1", letters)
@@ -3889,6 +3910,93 @@ def _sound_key(text: str) -> str:
 
 #: Sound keys of the filler words (see _sound_key), derived so they cannot drift.
 _FILLER_KEYS = {_sound_key(word) for word in _WAKE_FILLERS}
+
+#: Sound keys of the two built-in phrases. The fuzzy scans in split_wake only run
+#: while the matching built-in phrase is still one of the configured phrases.
+_SYSTEM_SOUND = _sound_key("system command")
+_SPOTIFY_SOUND = _sound_key("hey spotify")
+
+
+def normalize_wake_phrase(text) -> str:
+    """One activation phrase, cleaned: lower-case, single spaces, trimmed.
+
+    Empty when it cannot wake anything (fewer than two letters or digits: "",
+    " ", "a", "??").
+    """
+    phrase = " ".join(str(text or "").lower().replace(",", " ").split())
+    phrase = phrase.strip(" .-!?:;'\"")
+    if sum(char.isalnum() for char in phrase) < 2:
+        return ""
+    return phrase[:40]
+
+
+def _wake_phrase_regex(phrases) -> "re.Pattern":
+    """One pattern matching any of `phrases` the way a transcript writes them.
+
+    Case-blind; a comma or space between the words ("Hey, Spotify!"), a plural
+    last word ("system commands") and run-together words ("heyspotify") all
+    match. Longest phrase first, so "hey spotify" wins over a shorter "hey".
+    """
+    alternatives = []
+    for phrase in sorted(phrases, key=lambda item: len(str(item)), reverse=True):
+        words = [re.escape(word) for word in re.findall(r"[^\W_]+", str(phrase).lower())]
+        if not words:
+            continue
+        words[-1] += "s?"                 # escaped first, so the ? stays a quantifier
+        alternatives.append(r"[\s,]*".join(words))
+    if not alternatives:
+        return re.compile(r"(?!x)x")          # matches nothing
+    return re.compile(r"\b(?:" + "|".join(alternatives) + r")\b", re.IGNORECASE)
+
+
+#: Activation phrases in force; (re)set by set_wake_phrases (load_config and
+#: Settings -> Activation Phrases). The built-in pair applies until one does.
+_WAKE_PHRASES: tuple = tuple(DEFAULT_WAKE_PHRASES)
+#: Shared with the GUI: any configured activation phrase, as a transcript writes it.
+WAKE_RE = _wake_phrase_regex(_WAKE_PHRASES)
+#: Fuzzy sound-alike scans for the built-ins, on while that phrase is configured.
+_FUZZY_SYSTEM = True
+_FUZZY_SPOTIFY = True
+
+
+def wake_phrases() -> list:
+    """The activation phrases in force right now, in the order they were saved."""
+    return list(_WAKE_PHRASES)
+
+
+def set_wake_phrases(phrases) -> list:
+    """Install the activation phrases (up to MAX_WAKE_PHRASES) and return them.
+
+    Each is cleaned by normalize_wake_phrase, de-duplicated case-blind, and
+    anything past the third is dropped. A list with nothing usable brings the
+    defaults back, so the mic can never be left with no way to wake it.
+    """
+    global WAKE_RE, _WAKE_PHRASES, _FUZZY_SYSTEM, _FUZZY_SPOTIFY
+    if isinstance(phrases, str):
+        phrases = [phrases]
+    cleaned: list = []
+    for item in phrases or ():
+        phrase = normalize_wake_phrase(item)
+        if phrase and phrase not in cleaned:
+            cleaned.append(phrase)
+    cleaned = cleaned[:MAX_WAKE_PHRASES] or list(DEFAULT_WAKE_PHRASES)
+    _WAKE_PHRASES = tuple(cleaned)
+    WAKE_RE = _wake_phrase_regex(_WAKE_PHRASES)
+    keys = [_sound_key(phrase) for phrase in _WAKE_PHRASES]
+    _FUZZY_SYSTEM = any(key.startswith(_SYSTEM_SOUND) for key in keys)
+    _FUZZY_SPOTIFY = any(key.endswith("sptf") for key in keys)
+    return cleaned
+
+
+def stt_prompt() -> str:
+    """STT_PROMPT plus any custom activation phrases, for Whisper's initial prompt.
+
+    The built-in pair is already in STT_PROMPT. Priming Whisper with a user's own
+    phrase is what lets it recognise "hey jarvis" at all.
+    """
+    base = _norm(STT_PROMPT)
+    extra = [phrase for phrase in _WAKE_PHRASES if _norm(phrase) not in base]
+    return STT_PROMPT + (", " + ", ".join(extra) if extra else "")
 
 
 def _wake_is_spotify(joined: str) -> bool:
@@ -3907,11 +4015,14 @@ def split_wake(text: str) -> Optional[tuple]:
 
     "hey spotify play [SONG]" -> ("", "play [SONG]"); "system command" ->
     ("", ""); "play spotify wrapped" -> None (a bare "spotify" only counts at
-    the start of what was said). The exact phrases go through WAKE_RE; a
-    sound-alike scan then catches what speech recognition actually writes down
-    for them: "hey spotifi", "hey spot if I", "a spotify", "spodify",
-    "heyspotify", "hey spot" and a clipped first syllable ("spotify ...",
-    "spotify play [SONG]"), plus "systems command" / "system comand".
+    the start of what was said). The configured activation phrases (default
+    "system command", "hey spotify"; Settings -> Activation Phrases) go through
+    WAKE_RE. For the built-in two, while still configured, a sound-alike scan
+    then catches what speech recognition actually writes down for them: "hey
+    spotifi", "hey spot if I", "a spotify", "spodify", "heyspotify", "hey
+    spot" and a clipped first syllable ("spotify ...", "spotify play [SONG]"),
+    plus "systems command" / "system comand". Custom phrases match as heard
+    (case, punctuation, spacing and a plural last word aside).
     """
     low = " ".join(str(text).lower().split())
     match = WAKE_RE.search(low)
@@ -3928,19 +4039,23 @@ def split_wake(text: str) -> Optional[tuple]:
         after = low[tokens[last].end():].strip(" ,.-!?:")
         return before, after
 
-    # "system command(s)": tolerance for systems / sistem / comand / one word
-    for index, token in enumerate(tokens):
-        key = _sound_key(token.group(0))
-        if key.startswith("sstmcmnt"):
-            return split_at(index, index)
-        if key in ("sstm", "sstms") and index + 1 < len(tokens):
-            nxt = _sound_key(tokens[index + 1].group(0))
-            if nxt in ("cmnt", "cmnts"):
-                return split_at(index, index + 1)
+    # "system command(s)": tolerance for systems / sistem / comand / one word.
+    # Only while "system command" is still a configured phrase - a custom set
+    # that dropped it must not wake on it.
+    if _FUZZY_SYSTEM:
+        for index, token in enumerate(tokens):
+            key = _sound_key(token.group(0))
+            if key.startswith("sstmcmnt"):
+                return split_at(index, index)
+            if key in ("sstm", "sstms") and index + 1 < len(tokens):
+                nxt = _sound_key(tokens[index + 1].group(0))
+                if nxt in ("cmnt", "cmnts"):
+                    return split_at(index, index + 1)
 
     # "hey spotify" and its sound-alikes: only at the start of the utterance,
-    # so ordinary speech that merely mentions Spotify never activates the mic.
-    for start in range(len(tokens)):
+    # so ordinary speech that merely mentions Spotify never activates the mic;
+    # only while "hey spotify" is still a configured phrase.
+    for start in range(len(tokens) if _FUZZY_SPOTIFY else 0):
         if start and _sound_key(tokens[start].group(0)) not in _FILLER_KEYS:
             break
         joined = ""
@@ -4027,7 +4142,7 @@ def _local_transcribe(wav: Path, config: dict,
     except Exception as exc:  # noqa: BLE001 - download or load failure
         print(f"  {warn('local stt')}  {muted(str(exc)[:120])}")
         return None
-    prompt = STT_PROMPT + (", " + extra_prompt.strip()[:160] if extra_prompt else "")
+    prompt = stt_prompt() + (", " + extra_prompt.strip()[:160] if extra_prompt else "")
     samples = _clip_samples(Path(wav))       # skip the PyAV decode for our own clips
     try:
         segments, _info = model.transcribe(
@@ -4056,7 +4171,7 @@ def _cloud_transcribe(wav: Path, config: dict,
     if not key:
         return None
     model = str(cfg.get("model") or "whisper-1")
-    prompt = STT_PROMPT + (", " + extra_prompt.strip()[:160] if extra_prompt else "")
+    prompt = stt_prompt() + (", " + extra_prompt.strip()[:160] if extra_prompt else "")
     try:
         audio = wav.read_bytes()
     except OSError:
@@ -4979,7 +5094,7 @@ def cmd_voice_manual(args: argparse.Namespace, session: Session) -> int:
         if action == "help":
             print(f"  {muted('voice commands')}")
             print(f"  {rule()}")
-            for group, phrases in VOICE_HELP:
+            for group, phrases in voice_help():
                 print(f"  {value(group.ljust(12))} {muted(' · '.join(phrases))}")
             return None
         try:

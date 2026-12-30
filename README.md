@@ -207,6 +207,10 @@ length, **Debug on Startup**, **Auto-Update**, **Headless**. **Apply** writes
   recognised and run. Can be made to work from any app.
 - **Hands-free activation**: `system command` or `hey spotify` opens a 15 s
   request window; one-breath requests (`hey spotify next`) run straight away.
+  **Setup ▸ Activation Phrases** replaces or extends them (up to 3 phrases,
+  saved as `wake_phrases`; empty boxes are skipped, all empty = the defaults).
+  The built-in pair keeps its sound-alike tolerance while configured; a custom
+  phrase is matched as heard and is added to the recognition prompt.
 - **Mic** button: voice activation off/on (amber = push-to-talk only).
 
 ### Headless (tray only)
@@ -233,7 +237,9 @@ Everything the Setup panel writes lives in `curator/config.json` (start from
 `description_prefix`, `statsfm_user`, `mic_device`, `voice_threshold`,
 `voice_silence_ms`, `voice_min_speech_ms`, `voice_buffer_seconds`, `idle_seconds`,
 `confirm_destructive`, `auto_update`, `headless`, `hold_key`, `hold_key_global`,
-`local_stt` (`enabled`, `model`), `cloud_stt` (`api_key`, `model`), `github_token`.
+`wake_phrases` (up to 3 activation phrases, default `["system command",
+"hey spotify"]`), `local_stt` (`enabled`, `model`), `cloud_stt` (`api_key`,
+`model`), `github_token`.
 Full reference with defaults: [GUIDE.md §6](GUIDE.md#6-maintenance).
 
 ---
@@ -279,8 +285,8 @@ window) and **typed** in the input box. `[SONG]` = song title, `[ARTIST]` = arti
 | **Repeat** | `repeat on` · `repeat off` · `repeat song` | Repeat the context / off / the one song |
 | **Shuffle** | `shuffle on` · `shuffle off` | Toggle shuffle |
 | **Info** | `what is playing` · `what did i play` · `history` | Current song · your last 8 logged plays |
-| **Mic** | `system command` · `hey spotify` | Activation voice command: opens the hands-free window for 15 s |
-| | `system command <request>` · `hey spotify <request>` | Activates and runs the request in one breath |
+| **Mic** | `system command` · `hey spotify` (defaults; Setup ▸ Activation Phrases, up to 3) | Activation voice command: opens the hands-free window for 15 s |
+| | `system command <request>` · `hey spotify <request>` (or your own phrase) | Activates and runs the request in one breath |
 | | `stop` · `stop listening` | Turn the mic off (voice activation off; never pauses the music) |
 | **App** | `commands` · `help` | Open the Commands window |
 | | `close` · `shut down` · `exit` | Close Curator (asks `confirm` first) |
@@ -369,9 +375,10 @@ py -3 curator\tests\test_gui_smoke.py
 ```
 
 - `selftest`: offline engine checks. `test_matcher` (28): command matching, queue,
-  playback, undo. `test_voice` (68): echo filter, endpoint, wake-phrase matching,
-  ring buffer, quota lock, whisper loading. `test_gui_smoke` (135): the real Tk
-  window, panels, editor, wizard, log rows.
+  playback, undo. `test_voice` (78): echo filter, endpoint, wake-phrase matching
+  and the configurable activation phrases, ring buffer, quota lock, whisper
+  loading. `test_gui_smoke` (136): the real Tk window, panels, editor, wizard,
+  log rows.
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
   every window off-screen before it is first shown, so a test run never opens a
   visible window, adds a taskbar button or changes focus.
