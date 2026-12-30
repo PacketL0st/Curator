@@ -2109,6 +2109,107 @@ def _current(session: Session) -> tuple[dict, dict]:
     return state, (state.get("item") or {})
 
 
+# --------------------------------------------------------------------------- #
+# Client bridge: working with any Spotify client (e.g. Spotifast)
+# --------------------------------------------------------------------------- #
+# Curator drives playback through the Spotify Web API only. Third-party clients
+# built on librespot - Spotifast, for one - accept pause and queue writes but
+# answer 403 "Restriction violated" to play / next / previous / seek / volume.
+# When a player write is refused like that and Spotifast is the client playing
+# here, the same action is handed to Spotifast's own local CLI
+# (`spotifast.exe next`), which talks to the running instance directly. The
+# caller's read-back still decides the ✓ or ✗. Nothing in here runs for the
+# official Spotify client, or when the Web API write simply works.
+SPOTIFAST_EXE = (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Spotifast"
+                 / "spotifast.exe")
+#: Spotify desktop clients `launch` / `window` know about.
+CLIENT_EXES = ("spotify.exe", "spotifast.exe")
+
+
+def _client_to_start() -> tuple:
+    """(exe name, path or None) of the client `launch` should start.
+
+    A client that is already running is never started twice. Otherwise Spotifast
+    is used when its exe is installed, and the official client is opened through
+    its own `spotify:` link handler.
+    """
+    if SPOTIFAST_EXE.exists():
+        return "spotifast.exe", str(SPOTIFAST_EXE)
+    return "spotify.exe", None
+
+
+def _spotifast_verb(method: str, path: str, params: Optional[dict],
+                    body: Optional[dict]) -> Optional[tuple]:
+    """The Spotifast CLI call equal to a Web API player write, or None."""
+    params = params or {}
+    body = body or {}
+    if method == "PUT" and path == "/me/player/play":
+        uri = str(body.get("context_uri") or "")
+        offset = body.get("offset") or {}
+        if offset.get("uri"):
+            uri = str(offset["uri"])          # a track inside its album context
+        if not uri:
+            uris = body.get("uris") or []
+            uri = str(uris[0]) if len(uris) == 1 else ""
+        return ("play-uri", uri) if uri else ("play",)
+    if method == "PUT" and path == "/me/player/pause":
+        return ("pause",)
+    if method == "POST" and path == "/me/player/next":
+        return ("next",)
+    if method == "POST" and path == "/me/player/previous":
+        return ("previous",)
+    if method == "PUT" and path == "/me/player/seek" and "position_ms" in params:
+        return ("seek-to", max(0, int(params["position_ms"]) // 1000))
+    if method == "PUT" and path == "/me/player/volume" and "volume_percent" in params:
+        return ("volume", int(params["volume_percent"]))
+    if method == "PUT" and path == "/me/player/shuffle" and "state" in params:
+        return ("shuffle", "on" if str(params["state"]).lower() == "true" else "off")
+    if method == "PUT" and path == "/me/player/repeat" and "state" in params:
+        return ("repeat", str(params["state"]))
+    return None
+
+
+def _spotifast_active(session: Session) -> bool:
+    """True when Spotifast is running here and plays on the active device."""
+    if not SPOTIFAST_EXE.exists() or "spotifast.exe" not in _running({"spotifast.exe"}):
+        return False
+    try:
+        state = _player_state(session)
+    except SpotifyError:
+        return False
+    return "spotifast" in str((state.get("device") or {}).get("name") or "").casefold()
+
+
+def _spotifast_run(verb: tuple) -> bool:
+    """Run one Spotifast CLI verb; True when the CLI accepted it."""
+    try:
+        done = subprocess.run(
+            [str(SPOTIFAST_EXE), *[str(part) for part in verb]],
+            capture_output=True, timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def _player_write(session: Session, method: str, path: str,
+                  params: Optional[dict] = None, body: Optional[dict] = None) -> dict:
+    """A Web API player write, with the Spotifast CLI as the fallback on a 403.
+
+    Anything the API accepts - or refuses for another reason (404 no device, 429
+    quota, network) - behaves exactly as `session.request` always has.
+    """
+    try:
+        return session.request(method, path, params=params, body=body)
+    except SpotifyError as exc:
+        if exc.status != 403:
+            raise
+        verb = _spotifast_verb(method, path, params, body)
+        if verb and _spotifast_active(session) and _spotifast_run(verb):
+            return {}
+        raise
+
+
 def _start_playback(session: Session, body: dict) -> None:
     """Start playback, waking a device if none is active.
 
@@ -2116,7 +2217,7 @@ def _start_playback(session: Session, body: dict) -> None:
     device is currently selected; naming one explicitly starts it.
     """
     try:
-        session.request("PUT", "/me/player/play", body=body)
+        _player_write(session, "PUT", "/me/player/play", body=body)
         return
     except SpotifyError as exc:
         if exc.status != 404:
@@ -2124,7 +2225,7 @@ def _start_playback(session: Session, body: dict) -> None:
     device = _first_device(session)
     if not device:
         raise PlanError("no Spotify device is available - open Spotify on a device first")
-    session.request("PUT", "/me/player/play", params={"device_id": device}, body=body)
+    _player_write(session, "PUT", "/me/player/play", params={"device_id": device}, body=body)
 
 
 def _first_device(session: Session) -> Optional[str]:
@@ -2142,6 +2243,100 @@ def _require_track(session: Session) -> str:
     if not uri:
         raise PlanError("Nothing is playing — Spotify needs an active device with a track on it.")
     return uri
+
+
+# --------------------------------------------------------------------------- #
+# Liked Songs: like / unlike the playing track
+# --------------------------------------------------------------------------- #
+#: Result lines for a like / unlike that had nothing left to change. `undo`
+#: reads these to know no write happened (so there is nothing to reverse).
+LIKED_ALREADY = "already liked"
+LIKED_ABSENT = "wasn't in liked songs"
+
+
+def _saved_flags(session: Session, uris: list) -> list:
+    """Per URI: is it in Liked Songs? One GET /me/library/contains for all."""
+    if not uris:
+        return []
+    found = session.request("GET", "/me/library/contains", params={"uris": ",".join(uris)})
+    return [bool(value) for value in (found or [])][: len(uris)]
+
+
+def _liked_copies(item: dict, exclude: str = "") -> list:
+    """URIs of Liked Songs entries for the same recording as `item`.
+
+    Spotify's catalog often carries one song twice (a re-release, or a "feat."
+    credit written differently) and the copy that is playing is not always the
+    copy that was saved - the saved twin then stays in Liked Songs while the
+    played copy reports "not liked". A twin only counts when the normalized
+    title and the primary artist are identical and the lengths are within 2 s.
+    Uses the cached library snapshot: no API calls.
+    """
+    uri = item.get("uri") or ""
+    title = _norm(item.get("name") or "")
+    artists = item.get("artists") or []
+    artist = _norm((artists[0] or {}).get("name") or "") if artists else ""
+    duration = int(item.get("duration_ms") or 0)
+    if not title or not artist:
+        return []
+    tracks = _collection_tracks()
+    liked = _COLLECTION["liked"]
+    copies = []
+    for other, rec in tracks.items():
+        if other in (uri, exclude) or other not in liked:
+            continue
+        names = rec.get("artists") or []
+        if not names or _norm(names[0]) != artist or _norm(rec.get("title") or "") != title:
+            continue
+        other_ms = int(rec.get("duration_ms") or 0)
+        if duration and other_ms and abs(other_ms - duration) > 2000:
+            continue
+        copies.append(other)
+    return copies
+
+
+def _write_liked(session: Session, uris: list, want: bool) -> bool:
+    """Save (`want=True`) or remove `uris` from Liked Songs; read the change back."""
+    session.request("PUT" if want else "DELETE", "/me/library",
+                    params={"uris": ",".join(uris)})
+    return _settles(lambda: all(saved == want for saved in _saved_flags(session, uris)))
+
+
+def _set_liked(session: Session, item: dict, want: bool) -> str:
+    """like / unlike the playing track, and say only what actually happened.
+
+    The old version wrote blind and read the result back: a song that was not
+    saved to begin with came back "removed from liked ✓" without a single thing
+    changed, and a saved *twin* of the playing copy stayed in Liked Songs. Now:
+      * the current state is read first - already liked / wasn't in liked songs
+        are reported as such (marked ✓, because Spotify confirmed the state);
+      * `unlike` also removes saved copies of the same recording (see
+        `_liked_copies`), and `like` treats a saved twin as already liked;
+      * only a real write gets "liked it" / "removed from liked", marked ✓ or ✗
+        by the read-back.
+    """
+    uri = item.get("uri") or ""
+    if not uri:
+        raise PlanError("Nothing is playing — Spotify needs an active device with a track on it.")
+    targets = [uri] + _liked_copies(item)
+    try:
+        flags = _saved_flags(session, targets)
+    except SpotifyError:
+        flags = [not want] * len(targets)      # unreadable: let the write decide
+    if want:
+        if any(flags):
+            return _mark(LIKED_ALREADY, True)  # this copy, or its saved twin
+        pending = [uri]
+    else:
+        pending = [target for target, saved in zip(targets, flags) if saved]
+        if not pending:
+            return _mark(LIKED_ABSENT, True)
+    ok = _write_liked(session, pending, want)
+    if want:
+        return _mark("liked it", ok)
+    label = "removed from liked" if len(pending) == 1 \
+        else f"removed from liked ({len(pending)} copies of the song)"
+    return _mark(label, ok)
 
 
 # --------------------------------------------------------------------------- #
@@ -2363,7 +2558,7 @@ def _resume_playback(session: Session) -> str:
         except SpotifyError:
             pass                        # fall through to the plain resume
     try:
-        session.request("PUT", "/me/player/play")
+        _player_write(session, "PUT", "/me/player/play")
     except SpotifyError as exc:
         if exc.status != 404:
             raise
@@ -2392,7 +2587,7 @@ def _resume_playback(session: Session) -> str:
 
 def _set_volume(session: Session, target: int) -> str:
     target = max(0, min(100, int(target)))
-    session.request("PUT", "/me/player/volume", params={"volume_percent": target})
+    _player_write(session, "PUT", "/me/player/volume", params={"volume_percent": target})
     return _mark(f"volume {target}%",
                  _settles(lambda: _device_volume(session) == target))
 
@@ -2403,17 +2598,17 @@ def _do(action: str, session: Session, amount: int = 10) -> str:
         # (the play button must never be a dead press - see _resume_playback).
         return _resume_playback(session)
     if action == "pause":
-        session.request("PUT", "/me/player/pause")
+        _player_write(session, "PUT", "/me/player/pause")
         return _mark("pause", _settles(lambda: not _is_playing(session)))
     if action in ("next", "prev"):
         before = _player_state(session)
         before_uri = (before.get("item") or {}).get("uri") or ""
         before_ms = int(before.get("progress_ms") or 0)
         if action == "next":
-            session.request("POST", "/me/player/next")
+            _player_write(session, "POST", "/me/player/next")
         else:
             try:
-                session.request("POST", "/me/player/previous")
+                _player_write(session, "POST", "/me/player/previous")
             except SpotifyError as exc:
                 if getattr(exc, "status", 0) == 403:
                     raise PlanError("Spotify won't go back from here - this is the start "
@@ -2433,20 +2628,13 @@ def _do(action: str, session: Session, amount: int = 10) -> str:
     if action == "replay":
         # Restart the track that is playing. The GUI first tries the previous song it
         # remembers; the CLI has no session memory, so there replay = from the top.
-        session.request("PUT", "/me/player/seek", params={"position_ms": 0})
+        _player_write(session, "PUT", "/me/player/seek", params={"position_ms": 0})
         return _mark("replaying this track from the start",
                      _settles(lambda: int(_player_state(session).get("progress_ms") or 0)
                               < 1500))
     if action in ("like", "unlike"):
-        uri = _require_track(session)
-        want = action == "like"
-        session.request("PUT" if want else "DELETE", "/me/library", params={"uris": uri})
-
-        def saved() -> bool:
-            found = session.request("GET", "/me/library/contains", params={"uris": uri})
-            return bool(found and found[0]) == want
-
-        return _mark("liked it" if want else "removed from liked", _settles(saved))
+        _, item = _current(session)
+        return _set_liked(session, item, action == "like")
     if action in ("volup", "voldown"):
         state, _ = _current(session)
         current = int((state.get("device") or {}).get("volume_percent") or 50)
@@ -2455,7 +2643,8 @@ def _do(action: str, session: Session, amount: int = 10) -> str:
         return _skip_queued(session)
     if action in ("shuffleon", "shuffleoff"):
         on = action == "shuffleon"
-        session.request("PUT", "/me/player/shuffle", params={"state": "true" if on else "false"})
+        _player_write(session, "PUT", "/me/player/shuffle",
+                      params={"state": "true" if on else "false"})
         return _mark("shuffle " + ("on" if on else "off"),
                      _settles(lambda: bool(_player_state(session).get("shuffle_state")) == on))
     raise PlanError(f"unknown action {action!r}")
@@ -3158,7 +3347,7 @@ def _skip_queued(session: Session) -> str:
             f"{label} is still queued - Spotify has no API to remove it; "
             "delete it in the queue panel"
         )
-    session.request("POST", "/me/player/next")
+    _player_write(session, "POST", "/me/player/next")
     return _mark(f"skipped {label}",
                  _settles(lambda: ((_player_state(session).get("item") or {})
                                    .get("uri") or "") != uri))
@@ -3170,7 +3359,7 @@ def _seek(session: Session, delta_ms: int) -> str:
     # 0 means "restart" (the matcher sends seek:0 for restart / start over); an
     # offset of 0 would otherwise leave the track exactly where it was.
     target = 0 if delta_ms == 0 else max(0, position + delta_ms)
-    session.request("PUT", "/me/player/seek", params={"position_ms": target})
+    _player_write(session, "PUT", "/me/player/seek", params={"position_ms": target})
 
     def landed() -> bool:
         # playback keeps running, so allow 2 s of drift (and a clamp at the end)
@@ -3180,7 +3369,7 @@ def _seek(session: Session, delta_ms: int) -> str:
 
 
 def _repeat(session: Session, mode: str) -> str:
-    session.request("PUT", "/me/player/repeat", params={"state": mode})
+    _player_write(session, "PUT", "/me/player/repeat", params={"state": mode})
     return _mark(f"repeat {mode}",
                  _settles(lambda: str(_player_state(session).get("repeat_state") or "") == mode))
 
@@ -3557,7 +3746,7 @@ def unqueue_tracks(session: Session, uris: list) -> tuple:
     skipped: list = []
     pending: list = []
     if current in wanted:
-        session.request("POST", "/me/player/next")
+        _player_write(session, "POST", "/me/player/next")
         skipped.append(current)
     for uri in wanted:
         if uri != current and uri in upcoming:
@@ -3579,7 +3768,7 @@ def clear_queue(session: Session, limit: int = 25) -> str:
     skipped = 0
     for _ in range(min(len(items), limit)):
         try:
-            session.request("POST", "/me/player/next")
+            _player_write(session, "POST", "/me/player/next")
         except SpotifyError:
             break
         skipped += 1
@@ -4479,13 +4668,10 @@ def cmd_window(args: argparse.Namespace, session: Optional[Session] = None) -> i
     def _win(hwnd, data):
         if not user32.IsWindowVisible(hwnd):
             return 1
-        cls = ctypes.create_unicode_buffer(256)
-        user32.GetClassNameW(hwnd, cls, 256)
-        if cls.value != "Chrome_WidgetWin_1":
-            return 1
-
         # Match by owning process, not title: other Chromium apps (Bionic, Discord)
-        # also use this window class, and their titles can contain "spotify".
+        # also use the same window class, and their titles can contain "spotify".
+        # Official Spotify is Chromium (Chrome_WidgetWin_1); Spotifast is not, so
+        # its process alone decides which window is the player.
         pid = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -4497,8 +4683,14 @@ def cmd_window(args: argparse.Namespace, session: Optional[Session] = None) -> i
             size = ctypes.c_ulong(1024)
             if not k32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
                 return 1
-            if not path.value.lower().endswith("spotify.exe"):
-                return 1
+            exe = path.value.lower()
+            if exe.endswith("spotify.exe"):
+                cls = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, cls, 256)
+                if cls.value != "Chrome_WidgetWin_1":
+                    return 1
+            elif not exe.endswith("spotifast.exe"):
+                return 1          # not a Spotify client window
         finally:
             k32.CloseHandle(handle)
         r = RECT()
@@ -4707,16 +4899,21 @@ def _launch(args: argparse.Namespace, session: Optional[Session] = None) -> int:
     print(f"  {err('Recording: Audio')}")
     print()
 
-    names = {"spotify.exe", "toastify.exe"}
+    names = {"toastify.exe", *CLIENT_EXES}
 
-    # 1. Spotify
-    if "spotify.exe" not in _running(names):
-        print(f"  {accent('→')} starting Spotify")
+    # 1. Spotify - whichever client this PC has: a client that is already running,
+    #    else Spotifast when it is installed, else the official client's link.
+    running = _running(names)
+    client = next((exe for exe in CLIENT_EXES if exe in running), "")
+    if not client:
+        client, client_path = _client_to_start()
+        client_name = "Spotifast" if client == "spotifast.exe" else "Spotify"
+        print(f"  {accent('→')} starting {client_name}")
         try:
-            os.startfile("spotify:")
+            os.startfile(client_path or "spotify:")
         except OSError as exc:
-            print(f"  {warn('!')} could not launch Spotify: {exc}")
-    spotify_up = _wait_for("spotify.exe", names)
+            print(f"  {warn('!')} could not launch {client_name}: {exc}")
+    spotify_up = _wait_for(client, names)
     print(f"  {muted('[1]')} Spotify   {ok('running') if spotify_up else warn('not detected')}")
 
     # 2. maximise on the second display

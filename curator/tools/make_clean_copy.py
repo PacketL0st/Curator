@@ -263,23 +263,38 @@ def _placeholder_screenshot() -> bytes:
     d.rectangle([nx - 1, y - 8, nx + 1, y + 4], fill="#000000")
     d.text((nx, y - 10), "1:07", fill=text_c, font=font(8), anchor="mb")
     d.text((w - 66, y + 2), "3:54", fill=text_c, font=font(9), anchor="lm")
-    # toolbar: Mic, Cmds, Theme, Setup, Debug, Log + transport right
+    # toolbar: Cmds, Theme, cog (Settings), Debug, Log + transport right, Mic last
+    import math
+
     bx = 34
-    for label, col in (("Mic", accent2), ("Cmds", accent2), ("Theme", accent),
-                       ("Setup", muted), ("Debug", accent2), ("Log", accent2)):
+    for label, col in (("Cmds", accent2), ("Theme", accent), ("", text_c),
+                       ("Debug", accent2), ("Log", accent2)):
         bw = 38 + (8 if len(label) > 3 else 0)
         d.rounded_rectangle([bx, 149, bx + bw, 169], radius=3, fill=panel2, outline=line_c)
-        d.text((bx + bw // 2, 159), label, fill=col, font=font(8), anchor="mm")
+        if label:
+            d.text((bx + bw // 2, 159), label, fill=col, font=font(8), anchor="mm")
+        else:                                # the settings cog: ring + eight teeth
+            cx0, cy0 = bx + bw // 2, 159
+            d.ellipse([cx0 - 3, cy0 - 3, cx0 + 3, cy0 + 3], outline=text_c, width=2)
+            for step in range(0, 360, 45):
+                ang = math.radians(step)
+                d.line([cx0 + math.cos(ang) * 3, cy0 + math.sin(ang) * 3,
+                        cx0 + math.cos(ang) * 5, cy0 + math.sin(ang) * 5],
+                       fill=text_c, width=2)
         bx += bw + 6
-    ty = 159
-    d.rectangle([w - 150, ty - 5, w - 148, ty + 5], fill=text_c)
-    for tx in (w - 146, w - 138):
+    ty, rx = 159, w - 200
+    d.rectangle([rx, ty - 5, rx + 2, ty + 5], fill=text_c)
+    for tx in (rx + 4, rx + 12):
         d.polygon([(tx, ty), (tx + 7, ty - 5), (tx + 7, ty + 5)], fill=text_c)
-    for tx in (w - 104, w - 96):
+    for tx in (rx + 34, rx + 42):
         d.rectangle([tx, ty - 5, tx + 3, ty + 5], fill=text_c)
-    for tx in (w - 86, w - 78):
+    for tx in (rx + 52, rx + 60):
         d.polygon([(tx, ty - 5), (tx, ty + 5), (tx + 7, ty)], fill=text_c)
-    d.rectangle([w - 68, ty - 5, w - 66, ty + 5], fill=text_c)
+    d.rectangle([rx + 70, ty - 5, rx + 72, ty + 5], fill=text_c)
+    mw = 34
+    mx = w - 14 - mw
+    d.rounded_rectangle([mx, 149, mx + mw, 169], radius=3, fill=panel2, outline=line_c)
+    d.text((mx + mw // 2, 159), "Mic", fill=accent2, font=font(8), anchor="mm")
 
     # merged log + command shell: one panel, no divider, bottom rows fade gently
     d.rounded_rectangle([14, 190, w - 14, 356], radius=14, fill=log_bg, outline=accent2)

@@ -36,8 +36,8 @@ API keys for the voice part.
 - **UI**: borderless dark window with a rendered glass backdrop and rounded panels,
   a top-left clock + date callout, a live now-playing card (cover, title, up-next
   with queue position, progress bar with a moving time ticker), a **Theme** editor,
-  a **Setup** panel, **Cmds** (every command), a live **Debug** log and a **Log**
-  button that expands the log from 5 rows to up to 99 entries.
+  a Settings panel (the **cog** button), **Cmds** (every command), a live **Debug**
+  log and a **Log** button that expands the log from 5 rows to up to 99 entries.
 - **Headless (tray only)** and **auto-update** are one tick each in Setup.
 
 ---
@@ -49,6 +49,7 @@ API keys for the voice part.
 | **Windows 10 or 11, 64-bit** | Only Windows is supported (audio capture, global hotkey and window code are Win32 only). Windows 8.1 and older exit with a clear message |
 | **A microphone** | Any Windows input device. Pick it in **Setup** (hover a setting for its tooltip) or leave the default |
 | **A Spotify account** | **Premium** is required by Spotify for playback control. Reading and searching the library works without it |
+| **A Spotify client** | The official Spotify desktop app, or a third-party client such as [Spotifast](https://spotifast.rocks). Curator drives whichever one is playing: `launch` starts the client that is installed (Spotifast when its exe is present, otherwise Spotify via its `spotify:` link) and `window` places whichever is running. If a client refuses a Web API control (Spotifast answers 403 to play / next / previous), Curator relays the same action to Spotifast's own local CLI, so the buttons and voice commands still work |
 | **Your own Spotify app (Client ID)** | Free, takes ~1 minute - see [Setup](#setup). No client secret needed |
 | **Python 3.10+** | Only for the manual route and `install.bat` (developed and tested on 3.11). The installer bundles its own Python |
 | **An internet connection** | Needed to talk to Spotify. Downloaded songs still play offline; Curator says so instead of failing silently |
@@ -75,7 +76,7 @@ else has a working default. Pick one of the three paths below.
    One page asks which **voice recognition model** to use, with the size of each
    download and the recommendation (`tiny.en`). The models are not bundled, so
    the installer is the same size whichever you pick (see the table under
-   [Setup panel](#setup-panel-setup-button)); a non-default choice is saved for
+   [Setup panel](#setup-panel-cog-button)); a non-default choice is saved for
    the first launch. Silent installs skip the page and use `tiny.en`.
 3. The **first-run wizard** opens by itself (below).
 
@@ -98,7 +99,7 @@ One window, five numbered steps, about 3 minutes - you only do this once:
 | **2. Paste your Client ID** | Copy the app's **Client ID** from the dashboard, paste, **Save** | The Spotify app's page (32 letters and numbers; no secret needed) |
 | **3. Sign in with Spotify** | Click **Sign in with Spotify**, approve in the browser | Your Spotify account (Premium for playback control) |
 | **4. Index your library** (recommended, optional) | Click **Index Library** (~30 seconds; can be skipped and run later with `py -3 curator.py collect`) | Read automatically from your Spotify library |
-| **5. Voice recognition model** | Pick one (or keep the recommended `tiny.en`) - see the table under [Setup panel](#setup-panel-setup-button) | Downloaded once on first use; the installer is the same size whichever you pick |
+| **5. Voice recognition model** | Pick one (or keep the recommended `tiny.en`) - see the table under [Setup panel](#setup-panel-cog-button) | Downloaded once on first use; the installer is the same size whichever you pick |
 
 ### Manual setup (if you prefer doing it yourself)
 
@@ -194,7 +195,7 @@ put the saved theme back. Saved to `curator/appearance.json`.
 ![Theme editor - Background tab](docs/theme-background.png)
 ![Theme editor - Access tab](docs/theme-access.png)
 
-### Setup panel (`Setup` button)
+### Setup panel (cog button)
 
 Input device (enumerated from Windows), hold key (Numpad Enter / Right Ctrl / F9 /
 Insert / Scroll Lock), "works from any app", whisper model, wake level, pause
@@ -296,7 +297,7 @@ window) and **typed** in the input box. `[SONG]` = song title, `[ARTIST]` = arti
 | | `mute` · `unmute` | Mute / restore |
 | **Position** | `skip ahead <n>` · `go back <n>` | Seek by n seconds |
 | | `restart` · `start over` | Back to the start of the song |
-| **Likes** | `like this` · `save this` · `unlike this` | Like / unlike the playing song |
+| **Likes** | `like this` · `save this` · `unlike this` | Like / unlike the playing song. `unlike` also removes a saved duplicate copy of the same recording, and says `already liked` / `wasn't in liked songs` when there was nothing to change |
 | **Repeat** | `repeat on` · `repeat off` · `repeat song` | Repeat the context / off / the one song |
 | **Shuffle** | `shuffle on` · `shuffle off` | Toggle shuffle |
 | **Info** | `what is playing` · `what did i play` · `history` | Current song · your last 8 logged plays |
@@ -314,13 +315,13 @@ window) and **typed** in the input box. `[SONG]` = song title, `[ARTIST]` = arti
 | **Enter** in the input box | Type and run a command |
 | **↑ / ↓** | Recall earlier commands and scroll the log |
 | Mouse wheel | Scroll the log back through the session |
-| **Mic** | Voice activation off/on |
 | **Cmds** | The command list (this chart) |
 | **Theme** | Appearance editor |
-| **Setup** | Settings panel |
+| **Cog** (gear icon) | Settings panel (takes the old Setup button's place) |
 | **Debug** | Live debug log on/off |
 | **Log** | Expand the log to up to 99 entries |
 | **◀◀  ⏸/▶  ▶▶** | Back, play/pause, next |
+| **Mic** | Voice activation off/on - at the far right, after ▶▶ |
 
 ### CLI (`py -3 curator.py <command>`)
 
@@ -389,10 +390,11 @@ py -3 curator\tests\test_voice.py
 py -3 curator\tests\test_gui_smoke.py
 ```
 
-- `selftest`: offline engine checks. `test_matcher` (39): command matching, queue,
-  playback, undo, confirmed writes. `test_voice` (80): echo filter, endpoint,
+- `selftest`: offline engine checks. `test_matcher` (49): command matching, queue,
+  playback, undo, confirmed writes, like/unlike copies, the Spotifast client bridge.
+  `test_voice` (80): echo filter, endpoint,
   wake-phrase matching and the configurable activation phrases, ring buffer,
-  quota lock, whisper loading. `test_gui_smoke` (144): the real Tk window, panels,
+  quota lock, whisper loading. `test_gui_smoke` (145): the real Tk window, panels,
   editor, wizard (incl. the voice-model step), log rows, the fade-in launch.
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
   every window off-screen before it is first shown, so a test run never opens a

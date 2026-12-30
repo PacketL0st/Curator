@@ -37,7 +37,7 @@ resize at startup.
   | +----+  Track title               Up Next... [1/2]         |  cover | now playing | up next
   | |art |  Artist                     Next song  [cd]         |
   | +----+  =====[#]===== 1:07                    3:54         |  bar | playhead time | total
-  | [Mic] [Cmds] [Theme] [Setup] [Debug] [Log]    <<   ||   >> |  tools | back/pause/next
+  | [Cmds] [Theme] [*] [Debug] [Log]        <<   ||   >> [Mic] |  tools | cog + back/pause/next/mic
   +------------------------------------------------------------+
   |  > last 5 commands and results                             |  last 5 results, wheel scrolls
   |  > ...                                                     |
@@ -59,19 +59,20 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | **progress bar** | white fill up to a small black playhead. The current time sits above the playhead; the full track length is printed in white at the far right. The bar stops just short of the total |
 | **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off. Sits left of the window controls, 24 px across |
 | **`-` / `x`** | header window controls: bare glyphs that blend into the header (no boxes) and brighten on hover. `-` minimises, `x` closes Curator |
-| **`Mic`** | voice activation on/off: lit = listening hands-free for `system command` or `hey spotify`, quiet amber = push-to-talk only |
 | **`Cmds`** | full command reference card (also by saying/typing `commands`, `show commands` or `help`) |
 | **`Theme`** | live appearance editor (Appearance) with five tabs: **Theme**, **Background**, **Player**, **General**, **Access** - see Appearance below |
-| **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, activation phrases (up to 3), wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
+| **cog** | the gear icon between `Theme` and `Debug` (drawn like the transport icons): the Settings panel - input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, activation phrases (up to 3), wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
 | **`Debug`** | live debug log on/off - sits right **before `Log`**. Opens a borderless Debug window beside the curator that tails what Curator is actively doing, timestamped: listener start-up and mic control (`arm`/`hold`/`send`), `READY`, each recorded clip and how long speech recognition took plus the text it produced, every spoken or typed command with the branch it took and the action it matched, the hands-free window countdown (once a second) and a heartbeat every 5 s when idle, every Spotify poll and its result, queue reads, track changes, feed lines and errors. Lights up while recording; click again (or the window's ✕ / Esc) to stop recording and close it. The same lines are saved to `snapshots/debug.log` (fresh file each time it is turned on; kept after it is off). **Setup ▸ Debug on Startup** turns it on at every launch |
 | **`Log`** | expands the log from its compact rows (5 by default; 5 / 10 / 99 under **Theme ▸ Access ▸ log rows**) to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back in the spot the window grew from. Stays expanded through a Theme Apply |
-| **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row (drawn as `<<  ||  >>` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next and back are Spotify's own skips only** (`next` / `previous`): Curator never starts a playlist, album or radio context and never picks what plays next, so the queue, autoplay and Spotify's recommendations stay exactly as Spotify has them. If Spotify has nothing next (end of queue / context) it says `nothing next - Spotify's queue ends here` and changes nothing. **`▶`** while paused resumes Spotify's own context untouched; with nothing at all to resume it starts Liked Songs so the button is never a dead press (see *How playback and the queue behave* in §4) |
+| **`Mic`** | voice activation on/off: lit = listening hands-free for `system command` or `hey spotify`, quiet amber = push-to-talk only. Sits at the far right of the row, right after `▶▶` |
+| **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row, with `Mic` after them (drawn as `<<  ||  >> [Mic]` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next and back are Spotify's own skips only** (`next` / `previous`): Curator never starts a playlist, album or radio context and never picks what plays next, so the queue, autoplay and Spotify's recommendations stay exactly as Spotify has them. If Spotify has nothing next (end of queue / context) it says `nothing next - Spotify's queue ends here` and changes nothing. **`▶`** while paused resumes Spotify's own context untouched; with nothing at all to resume it starts Liked Songs so the button is never a dead press (see *How playback and the queue behave* in §4) |
 | **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued, with a small faded cover (`[cd]` in the map). Plain `Up Next...` when nothing is queued. If the now-playing or up-next title approaches the edge of its column, it shortens with `...` and fades into the card instead of clipping |
 | **log** | last commands + results. 5 rows at a time, or up to 99 with **Log**. Wheel scrolls back, `↑`/`↓` recall + scroll. Shares one continuous panel with the input box (no divider line); the panel background fades from the log colour to the input colour across the gap between the two boxes, so they blend instead of meeting at a band, while the input area stays a touch lighter than the log so the two zones still read as separate; the lowest rows fade gently toward the panel (max 50%) as they approach the command line - no row is ever hidden. A spoken or typed command shows as **one** row (`› command`): the raw heard line is replaced by it, whatever the capitalisation. Every action that writes to Spotify is read back: the result ends in **✓** when Spotify confirms it (`Liked it ✓`) or **✗** shown in amber when it does not (`Liked it ✗`); a line with no mark could not be checked |
 | **input** | type a command and press Enter. `↑`/`↓` walk this session |
 
-The six button boxes and the three transport boxes on the toolbar all share one
-height (20 px) with even 5 px gaps, so the row lines up top and bottom. The rounded
+The four text buttons (`Cmds`, `Theme`, `Debug`, `Log`), the cog, the three
+transport boxes and the `Mic` button on the toolbar all share one height (20 px)
+with even 5 px gaps, so the row lines up top and bottom. The rounded
 panel corners and their 1 px rim are drawn 3x supersampled and scaled down, so the
 curves are smooth instead of pixel-stepped. A 5 px gap separates the player card
 panel from the log shell below it, so the two panels never touch. Inside the
@@ -330,7 +331,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (80),
-`test_matcher.py` (39), `test_gui_smoke.py` (144), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (49), `test_gui_smoke.py` (145), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly

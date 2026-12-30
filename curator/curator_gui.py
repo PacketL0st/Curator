@@ -804,6 +804,15 @@ class IconButton(tk.Canvas):
         elif self.icon == "play":
             self.create_polygon(cx - 3, cy - 5 + dy, cx + 5, cy + dy, cx - 3, cy + 5 + dy,
                                 fill=colour, outline="")
+        elif self.icon == "cog":
+            # Settings: a toothed ring, same weight and round caps as the transport
+            # icons, so it sits in the same family as play / pause / next.
+            self.create_oval(cx - 2, cy - 2 + dy, cx + 2, cy + 2 + dy, outline=colour, width=2)
+            for step in range(8):
+                angle = math.radians(step * 45)
+                self.create_line(cx + math.cos(angle) * 3, cy + math.sin(angle) * 3 + dy,
+                                 cx + math.cos(angle) * 5, cy + math.sin(angle) * 5 + dy,
+                                 fill=colour, width=2, capstyle="round")
         else:                               # pause
             self.create_line(cx - 2, cy - 5 + dy, cx - 2, cy + 5 + dy, fill=colour, width=2)
             self.create_line(cx + 2, cy - 5 + dy, cx + 2, cy + 5 + dy, fill=colour, width=2)
@@ -2307,26 +2316,27 @@ class CuratorApp:
         holder.configure(width=self._art_px, height=self._art_px)
         self._draw_vinyl(self._art_px)
 
-        # Toolbar: Mic, Cmds, Theme, Setup, Debug, Log on the left; transport right.
+        # Toolbar: Cmds, Theme, cog (Settings), Debug, Log on the left;
+        # back / play-pause / next / Mic on the right.
         # Top padding (8 px) clears the bar's song-length text; the bottom keeps
         # 3 px so the moved-down row does not grow the 120 px card.
         tools = tk.Frame(card, bg=PANEL)
         tools.pack(fill="x", padx=10, pady=(8, 3))
         self.tools = tools
         # Every button in the row shares one outer box height, and the gaps are
-        # the same 5 px everywhere. The transport canvases are 26x18 inside a
+        # the same 5 px everywhere. The IconButton canvases are 26x18 inside a
         # 1 px highlight ring -> 20 px, so the text buttons are pinned to 20 px
         # too: tops and bottoms line up right across the row.
         tool_h = (22 if LARGER_BUTTONS else IconButton.HEIGHT) + 2
         gap = 5
-        self.mic_btn = flat_button(tools, "Mic", command=self.toggle_mic, width=4,
-                                   fg=ACCENT2 if self._voice_on else WARN, box=tool_h)
         cmds_btn = flat_button(tools, "Cmds", command=self.open_commands, fg=ACCENT2,
-                               padx=(gap, 0), box=tool_h)
+                               padx=(0, 0), box=tool_h)
         self.theme_btn = flat_button(tools, "Theme", command=self.open_editor, fg=ACCENT,
                                      padx=(gap, 0), box=tool_h)
-        setup_btn = flat_button(tools, "Setup", command=self.open_settings, fg=MUTED,
-                                padx=(gap, 0), box=tool_h)
+        # Settings: the cog takes the Setup button's place, drawn like the
+        # transport icons (IconButton) instead of a text face.
+        self.cog_btn = IconButton(tools, "cog", self.open_settings)
+        self.cog_btn.pack(side="left", padx=(gap, 0))
         # Debug: the live debug log, right before Log. Click again to hide it and
         # stop recording; Settings > Debug on Startup opens it on every launch.
         self.debug_btn = flat_button(tools, "Debug", command=self.toggle_debug, fg=ACCENT2,
@@ -2336,7 +2346,7 @@ class CuratorApp:
         self.log_btn = flat_button(tools, "Log", command=self.toggle_log, fg=ACCENT2,
                                    width=4, padx=(gap, 0), box=tool_h)
         self._sync_log_btn()
-        # Transport at the far right of the same row: back, play/pause, next.
+        # Right cluster: back, play/pause, next, then Mic at the far right.
         transport = tk.Frame(tools, bg=PANEL)
         transport.pack(side="right")
         self.prev_btn = IconButton(transport, "prev", lambda: self.playback("prev"))
@@ -2345,13 +2355,15 @@ class CuratorApp:
         self.play_btn.pack(side="left", padx=(0, gap))
         self.next_btn = IconButton(transport, "next", lambda: self.playback("next"))
         self.next_btn.pack(side="left")
+        self.mic_btn = flat_button(transport, "Mic", command=self.toggle_mic, width=4,
+                                   fg=ACCENT2 if self._voice_on else WARN, padx=(gap, 0),
+                                   box=tool_h)
         if EXTENDED_TOOLTIPS:
-            Tooltip(self.mic_btn, wake_tooltip())
             Tooltip(cmds_btn, "Every command Curator understands (also: say or type 'commands')")
             Tooltip(self.theme_btn, "Appearance: Theme, Background, Player, General and "
                                     "Accessibility settings")
-            Tooltip(setup_btn, "Setup: microphone, hold key, activation phrases, speech "
-                                "model and startup options")
+            Tooltip(self.cog_btn, "Setup: microphone, hold key, activation phrases, speech "
+                                   "model and startup options")
             Tooltip(self.debug_btn, "Show the live debug log - what Curator is doing right "
                                     "now, line by line. Click again to hide it and stop recording")
             Tooltip(self.log_btn, "Expand the log to up to 99 entries - click again to collapse")
@@ -2360,6 +2372,7 @@ class CuratorApp:
             Tooltip(self.play_btn, "Play / pause - acts on the opposite of the icon shown")
             Tooltip(self.next_btn, "Next - skips queued songs first, otherwise continues "
                                    "Spotify's own order")
+            Tooltip(self.mic_btn, wake_tooltip())
         self._sync_play_btn()
         self._sync_transport()
         self._sync_mic_btn()
@@ -3698,9 +3711,9 @@ class CuratorApp:
                 else:
                     before_uri = ((sc._player_state(self.session).get("item") or {})
                                   .get("uri") or "")
-                    self.session.request("POST", "/me/player/previous")
-                    self.session.request("PUT", "/me/player/seek",
-                                         params={"position_ms": 0})
+                    sc._player_write(self.session, "POST", "/me/player/previous")
+                    sc._player_write(self.session, "PUT", "/me/player/seek",
+                                     params={"position_ms": 0})
 
                     def went_back() -> bool:
                         state = sc._player_state(self.session)
@@ -3725,7 +3738,7 @@ class CuratorApp:
                 moved["ok"] = True
                 return
         result = sc._do(action, self.session)
-        self._record_do_undo(action, snap)   # only once Spotify accepted it
+        self._record_do_undo(action, snap, result)   # only once Spotify accepted it
         self.events.put(("ok", result))
         moved["ok"] = True
 
@@ -3914,8 +3927,15 @@ class CuratorApp:
             self._undo.append({"kind": kind, **data})
             del self._undo[:-UNDO_STEPS]
 
-    def _record_do_undo(self, action: str, snap: dict) -> None:
-        """Turn a plain `_do` action into its undo entry."""
+    def _record_do_undo(self, action: str, snap: dict, result: str = "") -> None:
+        """Turn a plain `_do` action into its undo entry.
+
+        A like / unlike that changed nothing ("already liked", "wasn't in liked
+        songs") is not remembered: undoing it would reverse a state the user
+        had before the command, not something the command did.
+        """
+        if result.startswith((sc.LIKED_ALREADY, sc.LIKED_ABSENT)):
+            return
         if action in ("play", "pause"):
             self._push_undo(action)
         elif action in ("like", "unlike"):
@@ -3951,7 +3971,7 @@ class CuratorApp:
         kind = entry.get("kind", "")
         session = self.session
         if kind == "play":
-            session.request("PUT", "/me/player/pause")
+            sc._player_write(session, "PUT", "/me/player/pause")
             return "undone - paused"
         if kind == "pause":
             sc._do("play", session)
@@ -3959,19 +3979,19 @@ class CuratorApp:
         if kind in ("like", "unlike"):
             uri = entry.get("uri") or sc._require_track(session)
             if kind == "like":
-                session.request("DELETE", "/me/library", params={"uris": uri})
-                return "undone - removed from liked"
-            session.request("PUT", "/me/library", params={"uris": uri})
-            return "undone - liked again"
+                ok = sc._write_liked(session, [uri], False)
+                return sc._mark("undone - removed from liked", ok)
+            ok = sc._write_liked(session, [uri], True)
+            return sc._mark("undone - liked again", ok)
         if kind == "track":
             uri = entry.get("uri") or ""
             if not uri:
-                session.request("PUT", "/me/player/pause")
+                sc._player_write(session, "PUT", "/me/player/pause")
                 return "undone - paused (nothing was playing before)"
             try:
                 # Spotify's own previous keeps the queue and context intact;
                 # only a refusal (start of a context) replays the URI instead.
-                session.request("POST", "/me/player/previous")
+                sc._player_write(session, "POST", "/me/player/previous")
                 return "undone - back to the earlier song"
             except sc.SpotifyError as exc:
                 if getattr(exc, "status", 0) != 403:
@@ -3989,7 +4009,7 @@ class CuratorApp:
             return f"undone - re-queued {label}"
         if kind == "seek":
             target = max(0, int(entry.get("pos") or 0))
-            session.request("PUT", "/me/player/seek", params={"position_ms": target})
+            sc._player_write(session, "PUT", "/me/player/seek", params={"position_ms": target})
             return f"undone - back to {sc._mmss(target)}"
         if kind == "volume":
             return "undone - " + sc._set_volume(session, int(entry.get("volume") or 50))
@@ -3997,8 +4017,8 @@ class CuratorApp:
             return "undone - " + sc._repeat(session, entry.get("repeat") or "off")
         if kind == "shuffle":
             on = bool(entry.get("shuffle"))
-            session.request("PUT", "/me/player/shuffle",
-                            params={"state": "true" if on else "false"})
+            sc._player_write(session, "PUT", "/me/player/shuffle",
+                             params={"state": "true" if on else "false"})
             return "undone - shuffle " + ("on" if on else "off")
         raise sc.PlanError("nothing to undo")
 
@@ -4026,7 +4046,7 @@ class CuratorApp:
     def _undo_skip(self, uri: str) -> None:
         """Skip a track an `undo` removed from the queue, the moment it starts."""
         try:
-            self.session.request("POST", "/me/player/next")
+            sc._player_write(self.session, "POST", "/me/player/next")
             self.debug(f"undo skip: skipped {uri}")
         except sc.SpotifyError as exc:
             self.debug(f"undo skip failed: {exc}")
@@ -4656,8 +4676,9 @@ class CuratorApp:
             elif action == "help":
                 self.events.put(("help", None))
             else:
-                self.events.put(("ok", sc._do(action, self.session)))
-                self._record_do_undo(action, snap)
+                result = sc._do(action, self.session)
+                self._record_do_undo(action, snap, result)
+                self.events.put(("ok", result))
         except (sc.SpotifyError, sc.PlanError) as exc:
             offline = isinstance(exc, sc.SpotifyError) and self.is_offline_error(exc)
             self.events.put(("err", OFFLINE_NOTE if offline else str(exc)))

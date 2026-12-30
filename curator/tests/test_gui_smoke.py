@@ -1028,11 +1028,13 @@ class WindowSmokeTests(unittest.TestCase):
             self.app.undo_last_action()
         finally:
             self.app.session.request = original
-        puts = [call for call in calls if call[0] == "PUT"]   # the read-backs are GETs
-        self.assertEqual(puts[0], ("PUT", "/me/player/seek", {"params": {"position_ms": 65000}}))
-        self.assertEqual(puts[1], ("PUT", "/me/player/repeat", {"params": {"state": "off"}}))
-        self.assertEqual(puts[2], ("PUT", "/me/player/volume",
-                                   {"params": {"volume_percent": 40}}))
+        puts = [(method, path, kw["params"]) for method, path, kw in calls
+                if method == "PUT"]            # the read-backs are GETs
+        self.assertEqual(puts, [
+            ("PUT", "/me/player/seek", {"position_ms": 65000}),
+            ("PUT", "/me/player/repeat", {"state": "off"}),
+            ("PUT", "/me/player/volume", {"volume_percent": 40}),
+        ])
 
     def test_undo_of_a_queued_song_skips_it_the_moment_it_starts(self):
         calls: list[tuple] = []
@@ -2467,22 +2469,53 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(self.app.dot.winfo_height(), gui.RING)
 
     def test_toolbar_boxes_share_one_height_and_even_gaps(self):
-        """Mic..Log and the transport buttons sit on one aligned row."""
+        """Cmds..Log + the cog and the right-hand cluster sit on one aligned row."""
         self.root.update()
-        boxes = [w for w in self.app.tools.winfo_children() if w.winfo_class() == "Frame"]
-        self.assertEqual(len(boxes), 7, "six text buttons + the transport frame")
-        for box in boxes:
+        items = [w for w in self.app.tools.winfo_children()
+                 if w.winfo_class() in ("Frame", "Canvas")]
+        self.assertEqual(len(items), 6,
+                         "Cmds, Theme, the cog and Debug, Log + the transport frame")
+        for box in items:
             self.assertEqual(box.winfo_height(), 20)
             self.assertEqual(box.winfo_y(), 0)
-        gaps = [boxes[i + 1].winfo_x() - (boxes[i].winfo_x() + boxes[i].winfo_width())
-                for i in range(5)]
-        self.assertEqual(gaps, [5, 5, 5, 5, 5])
-        for canvas in self.app.prev_btn.master.winfo_children():
-            self.assertEqual(canvas.winfo_height(), 20)
-            self.assertEqual(canvas.winfo_y(), 0)
-        for left, right in ((self.app.prev_btn, self.app.play_btn),
-                            (self.app.play_btn, self.app.next_btn)):
+        gaps = [items[i + 1].winfo_x() - (items[i].winfo_x() + items[i].winfo_width())
+                for i in range(4)]
+        self.assertEqual(gaps, [5, 5, 5, 5])
+        # the right cluster: back, play/pause, next, then the Mic button
+        transport = self.app.prev_btn.master
+        kids = list(transport.winfo_children())
+        self.assertEqual(kids, [self.app.prev_btn, self.app.play_btn, self.app.next_btn,
+                                self.app.mic_btn._edge_frame])
+        for kid in kids:
+            self.assertEqual(kid.winfo_height(), 20)
+            self.assertEqual(kid.winfo_y(), 0)
+        for left, right in zip(kids, kids[1:]):
             self.assertEqual(right.winfo_x() - (left.winfo_x() + left.winfo_width()), 5)
+        self.assertAlmostEqual(transport.winfo_x() + transport.winfo_width(),
+                               self.app.tools.winfo_width(), delta=1,
+                               msg="Mic is the last button on the right")
+
+    def test_cog_takes_the_setup_button_s_place_and_opens_settings(self):
+        """No 'Setup' text button any more: a transport-style cog opens Settings."""
+        self.root.update()
+        texts = [w.cget("text") for w in self.app.tools.winfo_children()
+                 if w.winfo_class() == "Frame"
+                 for w in w.winfo_children() if w.winfo_class() == "Button"]
+        self.assertNotIn("Setup", texts)
+        self.assertNotIn("Mic", texts)        # Mic moved to the right-hand cluster
+        cog = self.app.cog_btn
+        self.assertIsInstance(cog, gui.IconButton)
+        self.assertEqual(cog.icon, "cog")
+        self.assertIs(cog.master, self.app.tools, "the cog lives in the left group")
+        box = cog.bbox("all")
+        self.assertIsNotNone(box)
+        left, top, right, bottom = box
+        self.assertAlmostEqual((left + right) / 2, cog.WIDTH / 2, delta=1.5)
+        self.assertAlmostEqual((top + bottom) / 2, cog.HEIGHT / 2, delta=1.5)
+        self.assertIsNotNone(getattr(cog, "_tooltip", None), "the cog has a tooltip")
+        self.assertIn("Setup", cog._tooltip.text)
+        self.assertEqual(cog.command.__name__, "open_settings")
+        self.assertIs(cog.command.__self__, self.app, "the cog opens this app's Settings")
 
     def test_toolbar_row_clears_the_song_length_under_the_bar(self):
         """The button row sits clear of the bar's song-length text."""
