@@ -536,6 +536,12 @@ FEED_HISTORY = 500     # rows kept, so the log can be scrolled back through
 PUMP_MS = 40           # ms between UI event-pump ticks (was 100: ring + rows lagged)
 NEXT_ART = 26          # cover size of the "up next" preview on the right of the card
 BAR_H = 20             # bar row: the playhead's time sits above the track inside it
+# The toolbar row (Cmds .. Mic) is its own bar below the player card. Both
+# panels reach 8 px past their widgets, so 24 px of pack padding leaves an even
+# 8 px of backdrop between the player panel and the toolbar panel (they never
+# touch) and another 8 px between the toolbar panel and the log shell.
+TOOLBAR_GAP_TOP = 24
+TOOLBAR_GAP_BOTTOM = 24
 WHITE = "#ffffff"
 NO_TRACK = "nothing playing"            # the idle sentinel the player poll reports
 NO_TRACK_TITLE = "Nothing Playing"      # what the card shows while nothing plays
@@ -2223,9 +2229,9 @@ class CuratorApp:
         card = tk.Frame(self.root, bg=PANEL)
         # 18 px above the card: the card panel reaches 8 px above the card, so its
         # top edge sits a clear 10 px below the header instead of touching it.
-        # The 12 px comes out of the log's spare height - the window, the header
-        # and the player card keep their size.
-        card.pack(fill="x", padx=22, pady=(18, 4))
+        # The card holds ONLY the player: it ends where the progress bar ends
+        # (plus the panel's own 8 px), and the toolbar is a separate bar below.
+        card.pack(fill="x", padx=22, pady=(18, 0))
         self.card = card
         body = tk.Frame(card, bg=PANEL)
         body.pack(fill="x", padx=10, pady=(8, 0))
@@ -2316,38 +2322,42 @@ class CuratorApp:
         holder.configure(width=self._art_px, height=self._art_px)
         self._draw_vinyl(self._art_px)
 
-        # Toolbar: Cmds, Theme, cog (Settings), Debug, Log on the left;
+        # Toolbar: its own bar BELOW the player card (never inside it, never
+        # touching it): Cmds, Theme, cog (Settings), Debug, Log on the left;
         # back / play-pause / next / Mic on the right.
-        # Top padding (8 px) clears the bar's song-length text; the bottom keeps
-        # 3 px so the moved-down row does not grow the 120 px card.
-        tools = tk.Frame(card, bg=PANEL)
-        tools.pack(fill="x", padx=10, pady=(8, 3))
+        # The outer frame spans the card/log column so its panel lines up with
+        # theirs; the inner row keeps the 10 px inset the card's body has.
+        tools = tk.Frame(self.root, bg=PANEL)
+        tools.pack(fill="x", padx=22, pady=(TOOLBAR_GAP_TOP, 0))
         self.tools = tools
+        tools_row = tk.Frame(tools, bg=PANEL)
+        tools_row.pack(fill="x", padx=10)
+        self.tools_row = tools_row
         # Every button in the row shares one outer box height, and the gaps are
         # the same 5 px everywhere. The IconButton canvases are 26x18 inside a
         # 1 px highlight ring -> 20 px, so the text buttons are pinned to 20 px
         # too: tops and bottoms line up right across the row.
         tool_h = (22 if LARGER_BUTTONS else IconButton.HEIGHT) + 2
         gap = 5
-        cmds_btn = flat_button(tools, "Cmds", command=self.open_commands, fg=ACCENT2,
+        cmds_btn = flat_button(tools_row, "Cmds", command=self.open_commands, fg=ACCENT2,
                                padx=(0, 0), box=tool_h)
-        self.theme_btn = flat_button(tools, "Theme", command=self.open_editor, fg=ACCENT,
+        self.theme_btn = flat_button(tools_row, "Theme", command=self.open_editor, fg=ACCENT,
                                      padx=(gap, 0), box=tool_h)
         # Settings: the cog takes the Setup button's place, drawn like the
         # transport icons (IconButton) instead of a text face.
-        self.cog_btn = IconButton(tools, "cog", self.open_settings)
+        self.cog_btn = IconButton(tools_row, "cog", self.open_settings)
         self.cog_btn.pack(side="left", padx=(gap, 0))
         # Debug: the live debug log, right before Log. Click again to hide it and
         # stop recording; Settings > Debug on Startup opens it on every launch.
-        self.debug_btn = flat_button(tools, "Debug", command=self.toggle_debug, fg=ACCENT2,
-                                     padx=(gap, 0), box=tool_h)
+        self.debug_btn = flat_button(tools_row, "Debug", command=self.toggle_debug,
+                                     fg=ACCENT2, padx=(gap, 0), box=tool_h)
         self._sync_debug_btn()
         # Log: expands the merged list to up to FEED_EXPANDED rows (99).
-        self.log_btn = flat_button(tools, "Log", command=self.toggle_log, fg=ACCENT2,
+        self.log_btn = flat_button(tools_row, "Log", command=self.toggle_log, fg=ACCENT2,
                                    width=4, padx=(gap, 0), box=tool_h)
         self._sync_log_btn()
         # Right cluster: back, play/pause, next, then Mic at the far right.
-        transport = tk.Frame(tools, bg=PANEL)
+        transport = tk.Frame(tools_row, bg=PANEL)
         transport.pack(side="right")
         self.prev_btn = IconButton(transport, "prev", lambda: self.playback("prev"))
         self.prev_btn.pack(side="left", padx=(0, gap))
@@ -2406,12 +2416,11 @@ class CuratorApp:
         # One merged activity box: commands and their feedback share a single
         # list inside the rounded log panel.
         log_wrap = tk.Frame(self.root, bg=LOG_BG)
-        # 17 px above the log: the card panel reaches 8 px below the card and the
-        # merged shell 8 px above the log, so card bottom pad 4 + 17 leaves a
-        # clear 5 px gap between the two panels (they used to overlap by 10 px).
-        # The space comes out of the log's spare height - the window and the
-        # player card keep their size.
-        log_wrap.pack(fill="both", expand=True, padx=22, pady=(17, 4))
+        # TOOLBAR_GAP_BOTTOM px below the toolbar row: its panel reaches 8 px
+        # below the row and the merged shell 8 px above the log, leaving an even
+        # 8 px gap between the toolbar panel and the log shell. The space comes
+        # out of the log's spare height - the window keeps its size.
+        log_wrap.pack(fill="both", expand=True, padx=22, pady=(TOOLBAR_GAP_BOTTOM, 4))
         self.log_wrap = log_wrap
         self.log = tk.Text(log_wrap, height=LOG_ROWS, width=1, bg=LOG_BG, fg=FG, relief="flat",
                            font=("Consolas", max(7, int(round((FONT_SIZE - 1) * TEXT_SCALE / 100.0)))),
@@ -2469,11 +2478,16 @@ class CuratorApp:
         solid = str(self.theme.get("preset")) == "mono" or str(self.theme.get("bg_style")) == "mono"
         border = "#FFFFFF" if solid else blend(ACCENT, "#ffffff", 0.35)
         focus_alpha = 165 if STRONG_FOCUS else 70
-        card = getattr(self, "card", None)
-        if card is not None and card.winfo_exists():
-            w, h = card.winfo_width(), card.winfo_height()
+        # Three panels: the player card, the toolbar bar under it (its own panel,
+        # so the card can end at the progress bar and the two never touch) and
+        # ONE merged shell behind the log and the command box.
+        for name in ("card", "tools"):
+            box = getattr(self, name, None)
+            if box is None or not box.winfo_exists():
+                continue
+            w, h = box.winfo_width(), box.winfo_height()
             if w >= 4 and h >= 4:
-                specs.append({"rect": (card.winfo_x() - 8, card.winfo_y() - 8,
+                specs.append({"rect": (box.winfo_x() - 8, box.winfo_y() - 8,
                                         w + 16, h + 16), "radius": 16,
                               "fill": PANEL, "border": border, "border_alpha": 64})
         log_wrap = getattr(self, "log_wrap", None)

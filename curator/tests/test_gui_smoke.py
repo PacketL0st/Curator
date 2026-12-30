@@ -2348,7 +2348,8 @@ class WindowSmokeTests(unittest.TestCase):
     def test_log_and_command_box_share_one_panel_without_a_divider(self):
         self.root.update()
         specs = self.app._panel_specs()
-        self.assertEqual(len(specs), 2, "player card + one merged log/command shell")
+        self.assertEqual(len(specs), 3,
+                         "player card + toolbar bar + one merged log/command shell")
         shell = next(s for s in specs if isinstance(s["fill"], tuple))
         self.assertEqual(shell["fill"], (gui.LOG_BG, gui.ENTRY_BG))
         x, y, w, h = shell["rect"]
@@ -2471,7 +2472,7 @@ class WindowSmokeTests(unittest.TestCase):
     def test_toolbar_boxes_share_one_height_and_even_gaps(self):
         """Cmds..Log + the cog and the right-hand cluster sit on one aligned row."""
         self.root.update()
-        items = [w for w in self.app.tools.winfo_children()
+        items = [w for w in self.app.tools_row.winfo_children()
                  if w.winfo_class() in ("Frame", "Canvas")]
         self.assertEqual(len(items), 6,
                          "Cmds, Theme, the cog and Debug, Log + the transport frame")
@@ -2492,13 +2493,13 @@ class WindowSmokeTests(unittest.TestCase):
         for left, right in zip(kids, kids[1:]):
             self.assertEqual(right.winfo_x() - (left.winfo_x() + left.winfo_width()), 5)
         self.assertAlmostEqual(transport.winfo_x() + transport.winfo_width(),
-                               self.app.tools.winfo_width(), delta=1,
+                               self.app.tools_row.winfo_width(), delta=1,
                                msg="Mic is the last button on the right")
 
     def test_cog_takes_the_setup_button_s_place_and_opens_settings(self):
         """No 'Setup' text button any more: a transport-style cog opens Settings."""
         self.root.update()
-        texts = [w.cget("text") for w in self.app.tools.winfo_children()
+        texts = [w.cget("text") for w in self.app.tools_row.winfo_children()
                  if w.winfo_class() == "Frame"
                  for w in w.winfo_children() if w.winfo_class() == "Button"]
         self.assertNotIn("Setup", texts)
@@ -2506,7 +2507,7 @@ class WindowSmokeTests(unittest.TestCase):
         cog = self.app.cog_btn
         self.assertIsInstance(cog, gui.IconButton)
         self.assertEqual(cog.icon, "cog")
-        self.assertIs(cog.master, self.app.tools, "the cog lives in the left group")
+        self.assertIs(cog.master, self.app.tools_row, "the cog lives in the left group")
         box = cog.bbox("all")
         self.assertIsNotNone(box)
         left, top, right, bottom = box
@@ -2517,16 +2518,36 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(cog.command.__name__, "open_settings")
         self.assertIs(cog.command.__self__, self.app, "the cog opens this app's Settings")
 
-    def test_toolbar_row_clears_the_song_length_under_the_bar(self):
-        """The button row sits clear of the bar's song-length text."""
+    def test_player_ends_under_the_bar_and_the_toolbar_sits_below_untouched(self):
+        """The card holds only the player; the button bar is its own panel below."""
         self.root.update()
+        origin = self.root.winfo_rooty()        # panel rects are window-relative
         bar = self.app.progress
-        bar_bottom = bar.winfo_rooty() + bar.winfo_height()
-        tools_top = self.app.tools.winfo_rooty()
-        self.assertGreaterEqual(tools_top - bar_bottom, 8,
-                                "the toolbar must not crowd the song length")
-        # moving the row down did not grow the compact card
-        self.assertEqual(self.app.card.winfo_height(), 120)
+        bar_bottom = bar.winfo_rooty() - origin + bar.winfo_height()
+        card = self.app.card
+        card_bottom = card.winfo_rooty() - origin + card.winfo_height()
+        self.assertLessEqual(card_bottom - bar_bottom, 2,
+                             "the player card ends just below the progress bar")
+        self.assertNotIn(self.app.tools, list(card.winfo_children()),
+                         "the toolbar must not live inside the player card")
+        self.assertEqual(card.winfo_height(), 89,
+                         "8 px top pad + the 81 px player - no toolbar inside the card")
+        specs = self.app._panel_specs()
+        self.assertEqual(len(specs), 3, "player card + toolbar bar + log shell")
+        card_panel, tools_panel, shell = specs
+        card_l, card_t, card_w, card_h = card_panel["rect"]
+        tools_l, tools_t, tools_w, tools_h = tools_panel["rect"]
+        self.assertEqual(tools_panel["fill"], card_panel["fill"])
+        self.assertEqual((tools_l, tools_w), (card_l, card_w),
+                         "the toolbar panel lines up with the card panel")
+        self.assertGreaterEqual(tools_t - (card_t + card_h), 4,
+                                "the player panel and the toolbar panel must not touch")
+        self.assertGreaterEqual(shell["rect"][1] - (tools_t + tools_h), 4,
+                                "the toolbar panel and the log shell must not touch")
+        self.assertGreaterEqual(card_t + card_h - bar_bottom, 4,
+                                "the card panel still pads the bar - it never clips it")
+        self.assertLessEqual(card_t + card_h - bar_bottom, 12,
+                             "the player panel ends just below the progress bar")
 
     def test_panel_corners_are_antialiased(self):
         from PIL import Image
@@ -2557,7 +2578,7 @@ class WindowSmokeTests(unittest.TestCase):
         # the gap came out of the log's spare height: window, header and card keep size
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (600, 360))
         self.assertEqual(self.app.head.winfo_height(), 40)
-        self.assertEqual(self.app.card.winfo_height(), 120)
+        self.assertEqual(self.app.card.winfo_height(), 89)
         for index in range(8):
             self.app._feed_add(f"row {index}", "ok")
         self.root.update()
@@ -2567,15 +2588,15 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertGreaterEqual(len(visible), gui.FEED_LINES)
 
     def test_player_card_and_log_shell_do_not_touch(self):
-        """A clear gap between the player card panel and the merged shell."""
+        """A clear gap between the toolbar panel and the merged log shell."""
         self.root.update()
-        card, shell = self.app._panel_specs()
-        card_bottom = card["rect"][1] + card["rect"][3]
-        self.assertGreaterEqual(shell["rect"][1] - card_bottom, 4,
-                                "the card panel and the log shell must not touch")
+        _card, tools_panel, shell = self.app._panel_specs()
+        tools_bottom = tools_panel["rect"][1] + tools_panel["rect"][3]
+        self.assertGreaterEqual(shell["rect"][1] - tools_bottom, 4,
+                                "the toolbar panel and the log shell must not touch")
         # the gap came out of the log's spare height: window and card keep size
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (600, 360))
-        self.assertEqual(self.app.card.winfo_height(), 120)
+        self.assertEqual(self.app.card.winfo_height(), 89)
         for index in range(8):
             self.app._feed_add(f"row {index}", "ok")
         self.root.update()

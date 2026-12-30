@@ -35,7 +35,9 @@ API keys for the voice part.
   "wrapped" top-N of your library.
 - **UI**: borderless dark window with a rendered glass backdrop and rounded panels,
   a top-left clock + date callout, a live now-playing card (cover, title, up-next
-  with queue position, progress bar with a moving time ticker), a **Theme** editor,
+  with queue position, progress bar with a moving time ticker) that ends just
+  below the bar, its own **toolbar bar** underneath (never touching the card or
+  the log), a **Theme** editor,
   a Settings panel (the **cog** button), **Cmds** (every command), a live **Debug**
   log and a **Log** button that expands the log from 5 rows to up to 99 entries.
 - **Headless (tray only)** and **auto-update** are one tick each in Setup.

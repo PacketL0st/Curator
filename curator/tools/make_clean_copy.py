@@ -244,7 +244,8 @@ def _placeholder_screenshot() -> bytes:
 
     # player card: its glass panel starts a clear 10 px below the 40 px header
     # (the card itself sits at y=58; the panel reaches 8 px above it)
-    d.rounded_rectangle([14, 50, w - 14, 186], radius=14, fill=panel, outline=line_c)
+    # player card only: it ends just below the progress bar (toolbar is its own bar)
+    d.rounded_rectangle([14, 50, w - 14, 155], radius=14, fill=panel, outline=line_c)
     d.rounded_rectangle([34, 60, 115, 141], radius=10, fill=panel2, outline=line_c)
     d.ellipse([66, 90, 78, 100], fill=muted)           # music note drawn from shapes
     d.rectangle([76, 72, 79, 94], fill=muted)
@@ -263,18 +264,19 @@ def _placeholder_screenshot() -> bytes:
     d.rectangle([nx - 1, y - 8, nx + 1, y + 4], fill="#000000")
     d.text((nx, y - 10), "1:07", fill=text_c, font=font(8), anchor="mb")
     d.text((w - 66, y + 2), "3:54", fill=text_c, font=font(9), anchor="lm")
-    # toolbar: Cmds, Theme, cog (Settings), Debug, Log + transport right, Mic last
+    # toolbar: its own bar below the player card - 8 px gap above and below
     import math
 
+    d.rounded_rectangle([14, 163, w - 14, 199], radius=14, fill=panel, outline=line_c)
     bx = 34
     for label, col in (("Cmds", accent2), ("Theme", accent), ("", text_c),
                        ("Debug", accent2), ("Log", accent2)):
         bw = 38 + (8 if len(label) > 3 else 0)
-        d.rounded_rectangle([bx, 149, bx + bw, 169], radius=3, fill=panel2, outline=line_c)
+        d.rounded_rectangle([bx, 171, bx + bw, 191], radius=3, fill=panel2, outline=line_c)
         if label:
-            d.text((bx + bw // 2, 159), label, fill=col, font=font(8), anchor="mm")
+            d.text((bx + bw // 2, 181), label, fill=col, font=font(8), anchor="mm")
         else:                                # the settings cog: ring + eight teeth
-            cx0, cy0 = bx + bw // 2, 159
+            cx0, cy0 = bx + bw // 2, 181
             d.ellipse([cx0 - 3, cy0 - 3, cx0 + 3, cy0 + 3], outline=text_c, width=2)
             for step in range(0, 360, 45):
                 ang = math.radians(step)
@@ -282,7 +284,7 @@ def _placeholder_screenshot() -> bytes:
                         cx0 + math.cos(ang) * 5, cy0 + math.sin(ang) * 5],
                        fill=text_c, width=2)
         bx += bw + 6
-    ty, rx = 159, w - 200
+    ty, rx = 181, w - 200
     d.rectangle([rx, ty - 5, rx + 2, ty + 5], fill=text_c)
     for tx in (rx + 4, rx + 12):
         d.polygon([(tx, ty), (tx + 7, ty - 5), (tx + 7, ty + 5)], fill=text_c)
@@ -293,11 +295,11 @@ def _placeholder_screenshot() -> bytes:
     d.rectangle([rx + 70, ty - 5, rx + 72, ty + 5], fill=text_c)
     mw = 34
     mx = w - 14 - mw
-    d.rounded_rectangle([mx, 149, mx + mw, 169], radius=3, fill=panel2, outline=line_c)
-    d.text((mx + mw // 2, 159), "Mic", fill=accent2, font=font(8), anchor="mm")
+    d.rounded_rectangle([mx, 171, mx + mw, 191], radius=3, fill=panel2, outline=line_c)
+    d.text((mx + mw // 2, 181), "Mic", fill=accent2, font=font(8), anchor="mm")
 
     # merged log + command shell: one panel, no divider, bottom rows fade gently
-    d.rounded_rectangle([14, 190, w - 14, 356], radius=14, fill=log_bg, outline=accent2)
+    d.rounded_rectangle([14, 207, w - 14, 356], radius=14, fill=log_bg, outline=accent2)
 
     def toward_bg(colour: str, factor: float) -> str:
         r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
@@ -312,7 +314,7 @@ def _placeholder_screenshot() -> bytes:
             ("\u203a queue another song", accent), ("  queued", ok)]
     for i, (row, col) in enumerate(rows):
         fade = (0.0, 0.0, 0.10, 0.45)[i]
-        d.text((36, 202 + i * 17), row, fill=toward_bg(col, 1.0 - fade), font=font(10))
+        d.text((36, 219 + i * 17), row, fill=toward_bg(col, 1.0 - fade), font=font(10))
     d.text((34, 336), "\u203a", fill=accent, font=font(12), anchor="lm")
     d.text((50, 336), "type a command", fill=muted, font=font(10), anchor="lm")
     buf = io.BytesIO()
