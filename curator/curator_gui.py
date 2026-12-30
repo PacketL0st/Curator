@@ -1364,24 +1364,6 @@ def pick_family(preferred: str, fallback: str = "Segoe UI") -> str:
         return fallback
 
 
-def clip_text(text: str, font: "tkfont.Font", avail: int) -> str:
-    """Shorten text with a trailing '...' until it measures `avail` pixels.
-
-    Character counts are not a safe way to fit text here: the track title is
-    11 pt bold and the up-next line is 8 pt, so the same number of characters
-    is a very different number of pixels.
-    """
-    if not text or avail <= 0:
-        return ""
-    if font.measure(text) <= avail:
-        return text
-    for cut in range(len(text) - 1, 0, -1):
-        candidate = text[:cut].rstrip() + "..."
-        if font.measure(candidate) <= avail:
-            return candidate
-    return ""
-
-
 def clip_text_faded(text: str, font: "tkfont.Font", avail: int) -> "tuple[str, bool]":
     """Fit text, forcing a trailing '...' once it reaches the edge of its box.
 
@@ -3714,10 +3696,6 @@ class CuratorApp:
 
         threading.Thread(target=check, daemon=True).start()
 
-    def wake_phrase(self) -> str:
-        """The primary catchphrase that starts a hands-free request."""
-        return "system command"
-
     def strip_wake(self, phrase: str) -> "str | None":
         """Text after a wake phrase, or None when one was not spoken.
 
@@ -5348,11 +5326,6 @@ class CuratorApp:
             self.theme = load_appearance()
             self.rebuild()
 
-
-    def reset_theme(self) -> None:
-        """Reset every Appearance option to its default and apply it now."""
-        self._editor_flash = True
-        self.apply_theme(copy.deepcopy(DEFAULTS))
 
     def apply_theme(self, data: dict) -> None:
         save_appearance(copy.deepcopy(data))

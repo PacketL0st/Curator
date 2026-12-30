@@ -322,6 +322,61 @@ class WhisperLoadTests(unittest.TestCase):
             sc._WHISPER.update(old_whisper)
 
 
+class ClipSamplesTests(unittest.TestCase):
+    """Our own 16 kHz mono clips skip faster-whisper's PyAV decode (~34 ms)."""
+
+    @staticmethod
+    def _wav(path, rate=16000, channels=1, width=2):
+        import wave
+        with wave.open(str(path), "wb") as handle:
+            handle.setnchannels(channels)
+            handle.setsampwidth(width)
+            handle.setframerate(rate)
+            handle.writeframes(b"\x00\x40" * (channels * 4))   # 16384 = 0.5 full scale
+        return path
+
+    def test_listener_format_becomes_normalised_float_samples(self):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as folder:
+            path = self._wav(Path(folder) / "clip.wav")
+            samples = sc._clip_samples(path)
+        self.assertIsInstance(samples, np.ndarray)
+        self.assertEqual(samples.dtype, np.float32)
+        self.assertEqual(len(samples), 4)
+        self.assertTrue(np.allclose(samples, 0.5))
+
+    def test_other_formats_fall_back_to_the_path_decode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            self.assertIsNone(sc._clip_samples(self._wav(folder / "stereo.wav", channels=2)))
+            self.assertIsNone(sc._clip_samples(self._wav(folder / "rate.wav", rate=44100)))
+            self.assertIsNone(sc._clip_samples(self._wav(folder / "byte.wav", width=1)))
+            self.assertIsNone(sc._clip_samples(folder / "missing.wav"))
+            self.assertIsNone(sc._clip_samples(folder))          # a directory, not a wav
+
+    def test_local_transcribe_hands_the_model_samples_not_a_path(self):
+        seen: list = []
+
+        class FakeModel:
+            def transcribe(self, audio, **kw):
+                seen.append(audio)
+                return [], None
+
+        old_load, old_whisper = sc._load_whisper, dict(sc._WHISPER)
+        sc._load_whisper = lambda name: FakeModel()
+        cfg = {"local_stt": {"enabled": True, "model": "tiny.en"}}
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                folder = Path(folder)
+                sc._local_transcribe(self._wav(folder / "clip.wav"), cfg)
+                sc._local_transcribe(self._wav(folder / "hi.wav", rate=44100), cfg)
+        finally:
+            sc._load_whisper = old_load
+            sc._WHISPER.update(old_whisper)
+        self.assertFalse(isinstance(seen[0], str), "our clip is passed as samples")
+        self.assertEqual(seen[1], str(seen[1]), "other formats still go through the path decode")
+
+
 class ListenerArmTests(unittest.TestCase):
     """`arm` / `idle` control commands: the hands-free window the GUI opens."""
 

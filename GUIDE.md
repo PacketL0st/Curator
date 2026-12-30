@@ -259,7 +259,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (56),
+**Tests:** `py -3 curator\tests\test_voice.py` (59),
 `test_matcher.py` (17), `test_gui_smoke.py` (126), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
@@ -267,7 +267,8 @@ a visible window, adds a taskbar button or changes focus. CI runs directly
 because the runner is already non-interactive (`CURATOR_SHOW_TEST_WINDOWS=1`
 puts the windows back on your desktop when deliberately working on visuals).
 
-**Installing elsewhere:** `py -3 -m pip install -r requirements.txt`.
+**Installing elsewhere:** `py -3 -m pip install --no-deps faster-whisper==1.2.1`, then
+`py -3 -m pip install -r requirements.txt` (skips faster-whisper's unused onnxruntime dep).
 
 ### Settings you can edit by hand (`config.json`)
 

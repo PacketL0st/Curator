@@ -48,8 +48,12 @@ your machine: **[SETUP.md](SETUP.md)**.
 1. **Install the dependencies**
 
    ```
+   py -3 -m pip install --no-deps faster-whisper==1.2.1
    py -3 -m pip install -r requirements.txt
    ```
+
+   (The first line skips faster-whisper's onnxruntime dependency - ~52 MB that is
+   only used for its optional voice-activity filter, which Curator never turns on.)
 
 2. **Create a Spotify app** at <https://developer.spotify.com/dashboard> ->
    *Create app*. Add the redirect URI `http://127.0.0.1:8888/callback` (exact string -

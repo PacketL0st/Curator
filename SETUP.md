@@ -60,7 +60,9 @@ repo by the owner's decision — used by the window, the shortcut and the docs.
 
 ## What a fresh user has to do (short version)
 
-1. `py -3 -m pip install -r requirements.txt`
+1. `py -3 -m pip install --no-deps faster-whisper==1.2.1` then `py -3 -m pip install -r requirements.txt`
+   (skips faster-whisper's onnxruntime dependency - ~52 MB only used for its
+   optional voice-activity filter, which Curator never turns on)
 2. Create the Spotify app, copy `config.example.json` to `config.json`, paste the Client ID
 3. `py -3 curator.py login`
 4. `py -3 curator.py collect` (recommended)

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """curator.py - feedback-driven Spotify playlist editing.
 
-Single file, standard library only (Python 3.9+). No pip installs, no Node.
+Single file. The edit engine is standard library only; voice needs the few
+packages in requirements.txt (local speech recognition), Windows 10+.
 
 What it does
     Reads your playlists, and applies an "edit plan" (JSON) that you and the
@@ -3363,7 +3364,8 @@ def cmd_doctor(args: argparse.Namespace, session: Optional[Session] = None) -> i
     check(f"windows {version.major}.{version.minor} build {version.build}",
           version.major >= 10, "Windows 10 or newer is required")
     check(f"python {sys.version.split()[0]}", sys.version_info >= (3, 10), "need 3.10+")
-    for module, fix in (("faster_whisper", "pip install faster-whisper"), ("PIL", "pip install pillow")):
+    for module, fix in (("faster_whisper", "py -3 -m pip install --no-deps faster-whisper==1.2.1"),
+                        ("PIL", "py -3 -m pip install pillow")):
         try:
             __import__(module)
             good = True
@@ -3553,6 +3555,29 @@ def _prompt_echo(text: str, prompt: str = STT_PROMPT) -> bool:
     return all(word in allowed for word in words)
 
 
+def _clip_samples(wav: Path):
+    """16 kHz mono 16-bit PCM WAV -> float32 samples, or None for any other format.
+
+    faster-whisper decodes a file path through PyAV, which costs ~34 ms for a
+    2.8 s clip. The listener already writes exactly 16 kHz mono 16-bit PCM, so
+    reading those bytes directly hands the model the identical samples
+    (measured: diff 0.0 vs decode_audio) and skips the decode.
+    """
+    try:
+        import wave  # noqa: PLC0415
+        import numpy as np  # noqa: PLC0415
+        with wave.open(str(wav), "rb") as handle:
+            if (handle.getnchannels(), handle.getsampwidth(), handle.getframerate(),
+                    handle.getcomptype()) != (1, 2, 16000, "NONE"):
+                return None
+            raw = handle.readframes(handle.getnframes())
+    except Exception:  # noqa: BLE001 - anything unusual goes through the path decode
+        return None
+    if not raw:
+        return None
+    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+
+
 def _local_transcribe(wav: Path, config: dict,
                       extra_prompt: str = "") -> Optional[str]:
     """Offline transcription with faster-whisper. Free, no account, no upload."""
@@ -3569,9 +3594,10 @@ def _local_transcribe(wav: Path, config: dict,
         print(f"  {warn('local stt')}  {muted(str(exc)[:120])}")
         return None
     prompt = STT_PROMPT + (", " + extra_prompt.strip()[:160] if extra_prompt else "")
+    samples = _clip_samples(Path(wav))       # skip the PyAV decode for our own clips
     try:
         segments, _info = model.transcribe(
-            str(wav),
+            samples if samples is not None else str(wav),
             language="en",
             beam_size=1,
             vad_filter=False,
