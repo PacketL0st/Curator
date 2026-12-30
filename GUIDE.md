@@ -195,9 +195,17 @@ typed command -> matcher -> Spotify Web API (kept-alive HTTPS connection)
   paused or empty. The queue is only read when the card can show it (60 s
   playing, 180 s paused), never while hidden or nothing plays. Restoring the
   minimised window refreshes at once, and any command wakes the poller, so the
-  card updates in under a second; 5 s after an error. Confirmations read Spotify
-  back at most twice (`VERIFY_TRIES = 2`), `what is playing` polls once, and the
-  playlist-name cache is refreshed once in the background at launch.
+  card updates in under a second; 5 s after an error. Queue reads get a 3 s
+  settle window so a just-queued song appears immediately, and the window stops
+  re-reading the moment a read shows the song that was queued (v1.3.1).
+  Confirmations read Spotify back at most twice (`VERIFY_TRIES = 2`) - except
+  queue adds, which Spotify's own accepted write (`204 Command received`)
+  confirms without a read-back, and `queue <song>`, which checks your library
+  (no API call) before a catalog search. Result: `queue <song>` ~2-3 calls
+  instead of ~8-10, `mix 20` ~21-22 instead of ~26-28 - the 20 queue writes are
+  the floor, because Spotify's queue endpoint takes one song per request (there
+  is no batch form). `what is playing` polls once, and the playlist-name cache
+  is refreshed once in the background at launch.
 - **Windows media session (SMTC) - the event-driven source** (v1.3.0): when
   Spotify (or a supported player) publishes a media session, now-playing state
   comes from Windows instead of the API (`curator/smtc.py`,
@@ -207,7 +215,9 @@ typed command -> matcher -> Spotify Web API (kept-alive HTTPS connection)
   carry - track URI (link-back, undo), cover URL, volume, shuffle/repeat and
   skip flags (`_api_enrich`) - once per track change while visible, on a slow
   refresh (60 s playing / 180 s paused), after a command or a window restore,
-  plus the queue at its usual cadence. Minimised or tray-only: **no API calls
+  plus the queue at its usual cadence. A pure queue command (`queue`, `mix`,
+  `queue playlist/artist`) does not force that refresh - it cannot change what
+  is playing. Minimised or tray-only: **no API calls
   at all**. No session (winrt missing, player closed, or `"smtc": false` in
   `config.json`) = the API poller below runs exactly as before. Visible and
   idle: about 120-180 calls/hour instead of ~660.

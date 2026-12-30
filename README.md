@@ -17,6 +17,7 @@ first, no telemetry.
 - **Playback control**: play, pause, next, back, replay, volume, seek, like, shuffle, repeat. A single song plays inside its **album context**, so Spotify carries on (and autoplays) after it; `play` with nothing to resume starts Liked Songs instead of doing nothing.
 - **Queue**: queue a song, a playlist or an artist; `skip queued` drops the last queued song; `clear queue` empties it. If nothing is playing, the first track is started so the rest has something to play after.
 - **Mixes**: `mix 12 [SONG]` queues 12 songs from the neighbourhood of a song in your own library (same artists, then artists you share playlists with). **Every song appears once**: copies of the same song collapse to the best-ranked one, and the seed song is never added back through another copy.
+- **Lean queue commands** (v1.3.1): `queue` / `mix` / `queue playlist|artist` confirm on Spotify's accepted write instead of re-reading the queue, `queue <song>` checks your own library before a catalog search, a pure queue add skips the API refresh (nothing about the current song changed), and the up-next list is re-read only until it shows the song you just queued. Spotify's queue endpoint takes one song per request, so a 20-song mix is always 20 writes - the calls around them drop by two thirds.
 - **Undo**: reverses the last action - remembers the last 3 (play/pause, like, volume, repeat, shuffle, seek, track changes, queued songs).
 - **Live card without polling (Windows media session)**: when Spotify is open, Windows' own media session (SMTC) supplies the title, artist, play state and position as *events* - the card updates the moment the player changes and Curator stops asking Spotify's API for that state (no API calls while nothing changes, none at all while minimised). The API is read only for the track link, cover art, volume, shuffle/repeat and the queue. No session or no `winrt` package (`"smtc": false` turns it off): the API poller takes over automatically.
 - **Playlist tools (CLI)**: edit plans to reorder / add / remove tracks with a preview and automatic backup first, plus recipe-based playlist creation and a one-command restore.
@@ -340,10 +341,10 @@ py -3 curator\tests\test_engine.py
 py -3 curator\tests\test_gui_smoke.py
 ```
 
-- `selftest`: offline engine checks. `test_matcher` (46): command matching, playback
+- `selftest`: offline engine checks. `test_matcher` (48): command matching, playback
   parsing, queue, mix dedupe, undo, confirmed writes, like/unlike copies.
   `test_engine` (37): library cache, backup pruning, update/token handling, privacy
-  and the command reference. `test_gui_smoke` (128): the real Tk window, panels,
+  and the command reference. `test_gui_smoke` (131): the real Tk window, panels,
   editor, wizard, log rows, the fade-in launch, the tray and the Windows media
   session (SMTC) source + poller path (fake session, no player needed).
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks

@@ -1219,7 +1219,7 @@ class WindowSmokeTests(unittest.TestCase):
     def test_only_queue_commands_reread_the_up_next_list(self):
         old_refresh = self.app.refresh_now
         calls: list = []
-        self.app.refresh_now = lambda queue=True: calls.append(queue)
+        self.app.refresh_now = lambda queue=True, api=True: calls.append(queue)
         try:
             self.app.run_command("volume 50")
             self.app.run_command("pause")
@@ -1233,7 +1233,7 @@ class WindowSmokeTests(unittest.TestCase):
         old_refresh = self.app.refresh_now
         polls, refreshes = [], []
         self.app.poll_player = lambda once=False: polls.append(once)
-        self.app.refresh_now = lambda queue=True: refreshes.append(queue)
+        self.app.refresh_now = lambda queue=True, api=True: refreshes.append(queue)
         try:
             self.app.run_command("what is playing")
         finally:
@@ -1241,6 +1241,69 @@ class WindowSmokeTests(unittest.TestCase):
             self.app.refresh_now = old_refresh
         self.assertEqual(polls, [True], "one synchronous poll")
         self.assertEqual(refreshes, [], "and no second poll from refresh_now")
+
+    def test_a_pure_queue_command_skips_the_api_enrich_and_arms_the_settle(self):
+        # T2: a queue add cannot change now-playing, so it does not force the
+        # SMTC path's API enrich - and it hands the settle window the URIs to wait for
+        added: list = []
+        original = gui.sc._queue_song
+        gui.sc._queue_song = lambda session, query: (added.append(query), "queued X")[1]
+        self.addCleanup(setattr, gui.sc, "_queue_song", original)
+        old_batch = gui.sc._LAST_QUEUED.get("batch")
+        gui.sc._LAST_QUEUED["batch"] = ["spotify:track:queued"]
+        self.addCleanup(lambda: gui.sc._LAST_QUEUED.__setitem__("batch", old_batch))
+        self.app._api_due = False
+        self.app.run_command("queue worth it")
+        self.assertEqual(added, ["worth it"])
+        self.assertFalse(self.app._api_due, "a queue add must not force an API enrich")
+        self.assertTrue(self.app._command_wants_queue, "the up-next list is still re-read")
+        self.assertEqual(self.app._queue_expect, {"spotify:track:queued"})
+        self.assertGreater(self.app._queue_dirty, time.monotonic())
+        # the opposite case: a volume change does force the enrich
+        self.app._api_due = False
+        self.app.refresh_now(queue=False)
+        self.assertTrue(self.app._api_due, "anything else still refreshes the extras")
+
+    def test_queue_settle_stops_reading_once_the_queued_song_shows(self):
+        calls: list = []
+        old_request = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (
+            calls.append(path) or ({"queue": [{"uri": "spotify:track:queued", "name": "X",
+                                              "artists": [{"name": "A"}],
+                                              "album": {"images": []}}]}
+                                   if path == "/me/player/queue" else {}))
+        self.addCleanup(setattr, self.app.session, "request", old_request)
+        self.app._hidden = False
+        self.app._playing = True
+        self.app._queue_track = "now"
+        self.app._queue_at = time.monotonic()             # fresh: only the settle reads
+        self.app._queue_dirty = time.monotonic() + gui.QUEUE_SETTLE
+        self.app._queue_expect = {"spotify:track:queued"}
+        self.app._poll_queue("now")
+        self.assertEqual(calls.count("/me/player/queue"), 1)
+        self.assertEqual(self.app._queue_dirty, 0.0, "settled: the read showed the queued song")
+        self.assertEqual(self.app._queue_expect, set())
+        self.app._queue_at = time.monotonic()
+        self.app._poll_queue("now")
+        self.assertEqual(calls.count("/me/player/queue"), 1, "no further re-reads")
+
+    def test_queue_settle_keeps_retrying_while_the_read_does_not_show_it_yet(self):
+        calls: list = []
+        old_request = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (
+            calls.append(path) or ({"queue": []} if path == "/me/player/queue" else {}))
+        self.addCleanup(setattr, self.app.session, "request", old_request)
+        self.app._hidden = False
+        self.app._playing = True
+        self.app._queue_track = "now"
+        self.app._queue_at = time.monotonic()
+        self.app._queue_dirty = time.monotonic() + gui.QUEUE_SETTLE
+        self.app._queue_expect = {"spotify:track:queued"}
+        self.app._poll_queue("now")
+        self.assertGreater(self.app._queue_dirty, time.monotonic(), "still settling")
+        self.app._queue_at = time.monotonic()
+        self.app._poll_queue("now")
+        self.assertEqual(calls.count("/me/player/queue"), 2, "re-read inside the settle window")
 
     def test_polling_backs_off_when_paused_or_nothing_is_playing(self):
         self.app._hidden = False

@@ -450,6 +450,10 @@ UNDO_STEPS = 3                   # how many actions `undo` remembers
 QUEUE_ACTIONS = {"play", "song", "queue", "queueplaylist", "queueartist", "mix",
                  "album", "artist", "undo", "next", "prev", "replay",
                  "clearqueue", "skipqueued"}
+# Actions that only ADD songs to the queue: they cannot change what is playing, so
+# their refresh skips the API enrich (SMTC keeps the card current) and they hand
+# the settle window the URIs it should wait to see in the queue read.
+QUEUE_ONLY_ACTIONS = {"queue", "queueplaylist", "queueartist", "mix"}
 CANCEL_WATCH_MS = 20000          # poll fast this close to a track end while an undo-skip waits
 TITLE_GAP_CHARS = 5              # blank space kept between the two titles, in characters
 NEXT_SHARE = 0.45                # most of the card width the up-next block may take
@@ -2041,6 +2045,7 @@ class CuratorApp:
         self._synced = time.monotonic()
         self._queue_at = 0.0         # last /me/player/queue fetch
         self._queue_dirty = 0.0      # re-fetch the queue every poll until this time
+        self._queue_expect = set()   # URIs a queue command just added (settle check)
         self._poll_now = threading.Event()   # wake the poller after a command
         self._fast_until = 0.0       # no fast window at launch (it saved nothing)
         # Windows media session (SMTC) path, see _start_smtc / _poll_smtc
@@ -4041,6 +4046,8 @@ class CuratorApp:
         self.debug(f"run: {phrase!r}")
         self._command_refreshed = False
         self._command_wants_queue = True   # unknown actions refresh everything
+        self._command_wants_api = True     # ...and force the API enrich
+        self._queue_expect = set()
         try:
             self._handle(phrase)
         except Exception as exc:  # noqa: BLE001 - a worker must never fail silently
@@ -4049,7 +4056,8 @@ class CuratorApp:
         finally:
             if not self._command_refreshed:
                 # only a queue-changing command re-reads the up-next list
-                self.refresh_now(queue=self._command_wants_queue)
+                self.refresh_now(queue=self._command_wants_queue,
+                                 api=self._command_wants_api)
 
     def _handle(self, phrase: str) -> None:
         action = sc._match_phrase(phrase)
@@ -4085,8 +4093,11 @@ class CuratorApp:
         if action == "close":
             self.events.put(("close", None))
             return
-        # only a queue-changing action re-reads the up-next list (QUEUE_ACTIONS)
-        self._command_wants_queue = action.split(":")[0] in QUEUE_ACTIONS
+        # only a queue-changing action re-reads the up-next list (QUEUE_ACTIONS);
+        # a pure queue add leaves now-playing alone, so it skips the API enrich too
+        base = action.split(":")[0]
+        self._command_wants_queue = base in QUEUE_ACTIONS
+        self._command_wants_api = base not in QUEUE_ONLY_ACTIONS
         try:
             snap = self._snap()                # player state before this action
             if action == "player":
@@ -4105,14 +4116,17 @@ class CuratorApp:
                 self.events.put(("ok", sc._queue_context(self.session, "playlist", action[14:])))
                 self._push_undo("queue", uris=list(sc._LAST_QUEUED.get("batch") or []),
                                 label=f"playlist {action[14:]}")
+                self._queue_expect = set(sc._LAST_QUEUED.get("batch") or [])
             elif action.startswith("queueartist:"):
                 self.events.put(("ok", sc._queue_context(self.session, "artist", action[12:])))
                 self._push_undo("queue", uris=list(sc._LAST_QUEUED.get("batch") or []),
                                 label=f"artist {action[12:]}")
+                self._queue_expect = set(sc._LAST_QUEUED.get("batch") or [])
             elif action.startswith("queue:"):
                 self.events.put(("ok", sc._queue_song(self.session, action[6:])))
                 self._push_undo("queue", uris=list(sc._LAST_QUEUED.get("batch") or []),
                                 label=sc._LAST_QUEUED.get("label") or action[6:])
+                self._queue_expect = set(sc._LAST_QUEUED.get("batch") or [])
             elif action.startswith("seek:"):
                 self.events.put(("ok", sc._seek(self.session, int(action[5:]) * 1000)))
                 self._push_undo("seek", pos=snap["position"])
@@ -4140,6 +4154,7 @@ class CuratorApp:
                     self.events.put(("ok", sc.queue_mix(self.session, seed, count)))
                     self._push_undo("queue", uris=list(sc._LAST_QUEUED.get("batch") or []),
                                     label=f"songs like {seed}")
+                    self._queue_expect = set(sc._LAST_QUEUED.get("batch") or [])
             elif action == "undo":
                 self.events.put(("ok", self.undo_last_action()))
             elif action == "clearqueue":
@@ -5120,7 +5135,7 @@ class CuratorApp:
 
 
     # --------------------------------------------------------------- player
-    def refresh_now(self, queue: bool = True) -> None:
+    def refresh_now(self, queue: bool = True, api: bool = True) -> None:
         """Make the card catch up straight away instead of at the next tick.
 
         Called after every command: the request round trip is ~0.3 s, so the
@@ -5129,8 +5144,12 @@ class CuratorApp:
         The queue also gets a *settle window*: Spotify takes a moment to report a
         song that was just queued, so a single immediate fetch can come back with
         the old list and then not be retried for POLL_QUEUE seconds. For the next
-        few seconds the queue is re-fetched on every poll, which turns that into
-        a sub-second correction.
+        few seconds the queue is re-fetched on every poll - but only until a read
+        shows what was queued (see _poll_queue), which turns that into a
+        sub-second correction without re-reading a queue that has settled.
+
+        `api` forces the SMTC path to re-read the API-only extras (volume, shuffle,
+        URI...). A pure queue add cannot change them, so it passes api=False.
 
         Any call (a command, a player button) also opens the short fast polling
         window (POLL_FAST_WINDOW) so the card catches up at POLL_PLAYING/POLL_PAUSED
@@ -5139,7 +5158,8 @@ class CuratorApp:
         that saw the change already carries the new track.
         """
         self._fast_until = time.monotonic() + POLL_FAST_WINDOW
-        self._api_due = True              # SMTC path: refresh the API-only extras now
+        if api:
+            self._api_due = True          # SMTC path: refresh the API-only extras now
         if queue:
             self._queue_at = 0.0          # re-fetch the up-next preview now...
             self._queue_dirty = time.monotonic() + QUEUE_SETTLE  # ...and for a bit
@@ -5412,8 +5432,16 @@ class CuratorApp:
         self._queue_at = time.monotonic()
         self._queue_track = track_identity
         queue_state = self.session.request("GET", "/me/player/queue") or {}
-        upcoming = (queue_state.get("queue") or [{}])
+        queued = queue_state.get("queue") or []
+        upcoming = (queued or [{}])
         upcoming = upcoming[0] if upcoming else {}
+        if self._queue_expect:
+            # a queue command's settle window: once this read shows what was just
+            # queued (or the window runs out) stop re-reading - the queue settled
+            waiting = {t.get("uri") for t in queued}
+            if self._queue_expect & waiting or time.monotonic() >= self._queue_dirty:
+                self._queue_dirty = 0.0
+                self._queue_expect = set()
         self.debug(f"queue: {len(queue_state.get('queue') or [])} upcoming, "
                    f"next {(upcoming.get('name') or 'queue empty')!r}")
         self.events.put(("next", {

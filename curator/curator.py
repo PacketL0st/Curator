@@ -3022,6 +3022,8 @@ SEARCH_PAGE_MAX = 10           # this account's /search rejects limit > 10
 def _queue_uris(session: Session, uris: list) -> list:
     """Add tracks one at a time - Spotify's queue endpoint takes a single URI.
 
+    Spotify has no batch form: N songs are always N POSTs. Each one answers 2xx
+    ("Command received") or raises, so a returned batch is already confirmed.
     Returns the URIs that were accepted and records them as the last queued
     batch, so `undo` knows exactly what a queue command added.
     """
@@ -3118,8 +3120,9 @@ def _queue_context(session: Session, kind: str, name: str) -> str:
         raise PlanError(f"nothing playable found for {label}")
     if _start_or_queue(session, uris):
         return _started(session, f"nothing was playing - started {label} ({len(uris)} songs)")
-    return _mark(f"queued {len(uris)} from {label}",
-                 _settles(lambda: uris[-1] in _queued_uris(session)))
+    # Every add returned 2xx ("Command received"), so they are already confirmed:
+    # no read-back of the queue is needed (that cost a GET per queue command).
+    return _mark(f"queued {len(uris)} from {label}", True)
 
 
 _LAST_QUEUED = {"uri": None, "label": None, "batch": []}
@@ -3149,28 +3152,38 @@ def _start_or_queue(session: Session, uris: list) -> Optional[str]:
 
 
 def _queue_song(session: Session, query: str) -> str:
-    track = search_track(session, query)
+    # Their own library first: no API call, and it catches a misheard title
+    # ("[MISHEARD]" -> "[SONG]"). A catalog search is only the fallback.
+    found = _collection_lookup(query, fuzzy=True)
+    if found:
+        uri, label = found
+        album_uri, number = "", 0
+    else:
+        track = search_track(session, query)
+        uri, label = track.uri, track.label
+        album_uri, number = track.album_uri, track.track_number
     state = session.request("GET", "/me/player") or {}
     if not (state.get("item") or {}).get("uri"):
         # Nothing is playing, so there is no queue to add to: start the song in
         # its album context instead - Spotify keeps playing after it.
-        _play_one_track(session, track.uri, track.album_uri, track.track_number)
-        _LAST_QUEUED.update(uri=track.uri, label=track.label, batch=[track.uri])
-        return _started(session, f"nothing was playing - started {track.label}")
+        _play_one_track(session, uri, album_uri, number)
+        _LAST_QUEUED.update(uri=uri, label=label, batch=[uri])
+        return _started(session, f"nothing was playing - started {label}")
     try:
-        session.request("POST", "/me/player/queue", params={"uri": track.uri})
+        session.request("POST", "/me/player/queue", params={"uri": uri})
     except SpotifyError as exc:
         if exc.status != 404:
             raise
         device = _first_device(session)
         if not device:
             raise PlanError("no Spotify device is available - open Spotify on a device first") from exc
-        session.request("POST", "/me/player/queue", params={"uri": track.uri, "device_id": device})
-    _LAST_QUEUED["uri"] = track.uri
-    _LAST_QUEUED["label"] = track.label
-    _LAST_QUEUED["batch"] = [track.uri]
-    return _mark(f"queued {track.label}",
-                 _settles(lambda: track.uri in _queued_uris(session)))
+        session.request("POST", "/me/player/queue", params={"uri": uri, "device_id": device})
+    _LAST_QUEUED["uri"] = uri
+    _LAST_QUEUED["label"] = label
+    _LAST_QUEUED["batch"] = [uri]
+    # The POST's own 2xx ("Command received") confirms the add - the old read-back
+    # of the queue cost a GET /me/player/queue per queue command.
+    return _mark(f"queued {label}", True)
 
 
 def _skip_queued(session: Session) -> str:
@@ -3420,8 +3433,8 @@ def queue_mix(session: Session, seed_text: str, count: int = 20) -> str:
         raise PlanError(f"nothing to queue for {seed_text!r}")
     if _start_or_queue(session, uris):
         return _started(session, f"nothing was playing - started {len(uris)} songs like {seed_title}")
-    return _mark(f"queued {len(uris)} songs like {seed_title}",
-                 _settles(lambda: uris[-1] in _queued_uris(session)))
+    # every POST returned 2xx: confirmed by the accepted writes (no queue read-back)
+    return _mark(f"queued {len(uris)} songs like {seed_title}", True)
 
 
 def unqueue_tracks(session: Session, uris: list) -> tuple:

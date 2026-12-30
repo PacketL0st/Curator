@@ -436,6 +436,14 @@ class TrackPlaybackTests(AlbumCacheCase):
     context, so Spotify carries on after the track instead of running out.
     """
 
+    def setUp(self):
+        super().setUp()
+        # no library in these tests: `queue <song>` must fall through to /search
+        # (a real snapshot may be on disk, so isolate the lookup)
+        self._lookup = sc._collection_lookup
+        sc._collection_lookup = lambda text, fuzzy=False: None
+        self.addCleanup(setattr, sc, "_collection_lookup", self._lookup)
+
     class Fake:
         def __init__(self, *, playing=False, album="spotify:album:A1", number=3,
                      search_items=None, fail_offset_uri=False, fail_track=None):
@@ -529,6 +537,32 @@ class TrackPlaybackTests(AlbumCacheCase):
         self.assertTrue(result.startswith("queued "), result)
         self.assertEqual(fake.queued(), ["spotify:track:T1"])
         self.assertEqual(fake.plays(), [], "queueing must not restart playback")
+        self.assertTrue(result.endswith(sc.CONFIRMED_MARK), result)
+        reads = [c for c in fake.calls if c[0] == "GET" and c[1] == "/me/player/queue"]
+        self.assertEqual(reads, [], "the accepted POST confirms it - no queue read-back")
+
+    def test_queue_song_uses_the_library_before_searching_the_catalog(self):
+        fake = self.Fake(playing=True)
+        with mock.patch.object(sc, "_collection_lookup",
+                               lambda text, fuzzy=False: ("spotify:track:LIB", "[SONG] — [ARTIST]")):
+            result = sc._queue_song(fake, "test song")
+        self.assertEqual(result, f"queued [SONG] — [ARTIST] {sc.CONFIRMED_MARK}")
+        self.assertEqual(fake.queued(), ["spotify:track:LIB"])
+        self.assertNotIn("/search", [c[1] for c in fake.calls],
+                         "a song in the library needs no catalog search")
+        self.assertNotIn("/me/player/queue", [c[1] for c in fake.calls if c[0] == "GET"],
+                         "no queue read-back for the confirmation")
+
+    def test_a_refused_queue_write_raises_instead_of_claiming_success(self):
+        class Refusing(self.Fake):
+            def request(self, method, path, params=None, body=None, _retry_auth=True):
+                if method == "POST" and path == "/me/player/queue":
+                    raise sc.SpotifyError("Restriction violated", 403)
+                return super().request(method, path, params, body, _retry_auth)
+
+        fake = Refusing(playing=True, search_items=[self.search_item()])
+        with self.assertRaises(sc.SpotifyError):
+            sc._queue_song(fake, "test song")
 
     def test_queue_song_when_idle_starts_it_in_its_album_instead(self):
         fake = self.Fake(playing=False, search_items=[self.search_item()])
@@ -776,11 +810,22 @@ class ConfirmationTests(unittest.TestCase):
                         "track_number": 1, "album": {"name": "A", "uri": "spotify:album:A"}}]}}
                 return super().request(method, path, params, body, _retry_auth)
 
-        ok = Searchable()
-        self.assertEqual(sc._queue_song(ok, "test song"),
-                         f"queued Test Song — Test Artist {sc.CONFIRMED_MARK}")
-        mute = Searchable(echoes=False)
-        self.assertTrue(sc._queue_song(mute, "test song").endswith(sc.UNCONFIRMED_MARK))
+        no_library = mock.patch.object(sc, "_collection_lookup", lambda text, fuzzy=False: None)
+        with no_library:
+            ok = Searchable()
+            self.assertEqual(sc._queue_song(ok, "test song"),
+                             f"queued Test Song — Test Artist {sc.CONFIRMED_MARK}")
+            self.assertEqual([c for c in ok.calls if c[1] == "/me/player/queue"
+                              and c[0] == "GET"], [],
+                             "the POST's own 2xx confirms the add - no read-back call")
+            # a write Spotify never accepted raises; it must not claim a ✓
+            class Refusing(Searchable):
+                def request(self, method, path, params=None, body=None, _retry_auth=True):
+                    if method == "POST" and path == "/me/player/queue":
+                        raise sc.SpotifyError("Restriction violated", 403)
+                    return super().request(method, path, params, body, _retry_auth)
+            with self.assertRaises(sc.SpotifyError):
+                sc._queue_song(Refusing(), "test song")
 
 
 class PlayRetryTests(AlbumCacheCase):
