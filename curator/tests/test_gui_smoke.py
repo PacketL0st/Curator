@@ -296,16 +296,73 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(tips_of(label), [])
 
     def test_two_titles_never_touch(self):
-        self.app.update_now({"title": "Worth It (from Cyberpunk: Edgerunners)",
-                             "artists": "Corbin", "total": 161000, "progress": 1000,
+        self.app.update_now({"title": "A Very Long Track Title That Keeps Going",
+                             "artists": "Test Artist", "total": 161000, "progress": 1000,
                              "playing": True, "uri": "spotify:track:x", "art": None})
-        self.app.update_next({"title": "I Never Stay In Love No Matter How Hard I Try",
-                              "artists": "Some Very Long Artist Name", "art": None})
+        self.app.update_next({"title": "Another Extremely Long Up Next Title That Keeps Going",
+                              "artists": "A Very Long Artist Name For The Preview",
+                              "art": None})
         for _ in range(4):
             self.root.update()
         gap = self.app.next_block.winfo_x() - self.app._track_font.measure(
             self.app.track.cget("text"))
         self.assertGreaterEqual(gap, self.app._track_font.measure("n") * 5)
+        self.assertTrue(self.app.track.cget("text").endswith("..."))
+        self.assertTrue(self.app.track._fade)
+        self.assertTrue(self.app.next_title.cget("text").endswith("..."))
+        self.assertTrue(self.app.next_title._fade)
+
+    def test_edge_text_shrinks_with_ellipsis_and_fades_before_the_edge(self):
+        font = self.app._track_font
+        text = "A Very Long Track Title That Ends In Part 2)"
+        # Stopping comfortably short of the limit: untouched, no fade.
+        shown, faded = gui.clip_text_faded(text, font, font.measure(text) + 60)
+        self.assertEqual((shown, faded), (text, False))
+        # Within reach of the edge: cut earlier with "...", kept clear by the pad.
+        avail = font.measure(text) + 12
+        shown, faded = gui.clip_text_faded(text, font, avail)
+        self.assertTrue(faded, "text reaching the edge must fade")
+        self.assertTrue(shown.endswith("..."), shown)
+        self.assertNotEqual(shown, text)
+        self.assertLessEqual(font.measure(shown), avail - gui.TITLE_EDGE_PAD + 1)
+
+    def test_now_playing_title_fades_instead_of_clipping_at_its_box_edge(self):
+        self.app.update_now({"title": "A Very Long Track Title That Ends In Part 2)",
+                             "artists": "Test Artist", "total": 161000, "progress": 1000,
+                             "playing": True, "uri": "spotify:track:x", "art": None})
+        self.app.update_next({"title": "", "artists": "", "art": None, "total": 0})
+        for _ in range(4):
+            self.root.update()
+        self.assertIsInstance(self.app.track, gui.FadeLabel)
+        shown = self.app.track.cget("text")
+        self.assertTrue(shown.endswith("..."), shown)
+        self.assertNotIn("2)", shown, "the old hard-cut tail must be gone")
+        self.assertTrue(self.app.track._fade)
+        room = self.app.next_block.winfo_x() - self.app._track_font.measure("n") * 5
+        self.assertLessEqual(self.app._track_font.measure(shown),
+                             room - gui.TITLE_EDGE_PAD + 1)
+        items = [item for item in self.app.track.find_all()
+                 if self.app.track.type(item) == "text"]
+        fills = [self.app.track.itemcget(item, "fill") for item in items]
+        self.assertEqual(fills[0], gui.FG)
+        self.assertNotEqual(fills[-1], gui.FG, "the tail must be faded")
+
+        def rgb(colour):
+            return tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5))
+
+        def close(a, b):
+            return sum(abs(x - y) for x, y in zip(rgb(a), rgb(b)))
+
+        self.assertLess(close(fills[-1], gui.PANEL), close(fills[-1], gui.FG),
+                        "the tail should blend toward the card background")
+
+    def test_short_title_keeps_full_text_and_no_fade(self):
+        self.app.update_now({"title": "New", "artists": "A", "total": 1000,
+                             "progress": 0, "playing": True,
+                             "uri": "spotify:track:new", "art": None})
+        self.root.update()
+        self.assertEqual(self.app.track.cget("text"), "New")
+        self.assertFalse(self.app.track._fade)
 
     def test_transport_is_inert_when_spotify_forbids_the_skip(self):
         calls: list[str] = []

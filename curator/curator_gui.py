@@ -421,6 +421,10 @@ POLL_QUEUE_PAUSED = 45.0        # ...while paused: only an action here can chang
 QUEUE_SETTLE = 3.0               # after a queue/play command, re-read the queue this long
 TITLE_GAP_CHARS = 5              # blank space kept between the two titles, in characters
 NEXT_SHARE = 0.45                # most of the card width the up-next block may take
+TITLE_EDGE_REACH = 26            # px: closer than this to the box edge -> "..." + fade
+TITLE_EDGE_PAD = 8               # px kept clear between the trailing "..." and the edge
+TITLE_FADE_PX = 42               # px over which the trailing characters fade into the card
+TITLE_FADE_MIN = 0.42            # the last character never fades below this much ink
 BORDERLESS = True                # no OS title bar - we draw our own
 CHROME_DROP = 31                 # borderless sits where the title bar used to be
 #: Taskbar identity. Without one, Windows groups the window under pythonw.exe and
@@ -1370,6 +1374,141 @@ def clip_text(text: str, font: "tkfont.Font", avail: int) -> str:
     return ""
 
 
+def clip_text_faded(text: str, font: "tkfont.Font", avail: int) -> "tuple[str, bool]":
+    """Fit text, forcing a trailing '...' once it reaches the edge of its box.
+
+    Returns (shown, faded). Text that stops comfortably short of the edge is
+    returned unchanged with faded=False. Once the last glyph comes within
+    TITLE_EDGE_REACH pixels of `avail`, it is cut earlier, padded with "..."
+    and kept TITLE_EDGE_PAD pixels clear of the edge; the caller then draws the
+    tail with a fade so it never reads as running into the side of the box.
+    """
+    if not text or avail <= 0:
+        return "", False
+    if font.measure(text) <= max(0, avail - TITLE_EDGE_REACH):
+        return text, False
+    limit = max(1, avail - TITLE_EDGE_PAD)
+    for cut in range(len(text) - 1, 0, -1):
+        candidate = text[:cut].rstrip() + "..."
+        if font.measure(candidate) <= limit:
+            return candidate, True
+    if font.measure("...") <= limit:
+        return "...", True
+    return "", True
+
+
+class FadeLabel(tk.Canvas):
+    """Single-line label that fades its trailing characters instead of hard-clipping.
+
+    Tk's Label cannot alpha-fade text, so when `fit` decides the text reaches
+    the edge it paints each trailing character in a colour blended toward the
+    panel background. The widget reports the shown text through cget("text") so
+    existing layout checks keep working, and `fit(avail)` re-fits the stored raw
+    text whenever the available width changes.
+    """
+
+    def __init__(self, master, *, text: str = "", font: "tkfont.Font",
+                 fg: str, bg: str, anchor: str = "w", **kw):
+        self._font = font if isinstance(font, tkfont.Font) else tkfont.Font(font=font)
+        self._fg = fg
+        self._bg = bg
+        self._anchor = anchor
+        self._raw = ""
+        self._shown = ""
+        self._fade = False
+        self._disp_w = 0
+        # Tk Label added 6 px of border/pady around its linespace; keeping that
+        # height preserves the card's exact layout (120 px card at 100% scale).
+        height = max(1, self._font.metrics("linespace") + 6)
+        super().__init__(master, bg=bg, highlightthickness=0, bd=0,
+                         width=1, height=height, **kw)
+        self.bind("<Configure>", lambda _e: self._redraw())
+        self.configure(text=text)
+
+    # Tk Label-compatible accessors used by the rest of the GUI/tests.
+    def cget(self, key):
+        if key == "text":
+            return self._shown
+        if key == "font":
+            return self._font
+        if key == "fg":
+            return self._fg
+        if key == "bg":
+            return self._bg
+        return super().cget(key)
+
+    def configure(self, cnf=None, **kw):
+        if isinstance(cnf, dict):
+            kw = {**cnf, **kw}
+        if "text" in kw:
+            raw = str(kw.pop("text") or "")
+            if raw != self._raw or not self._shown and raw:
+                self._raw = raw
+                self._apply(raw, False)
+        redraw = False
+        if "fg" in kw:
+            self._fg = kw.pop("fg")
+            redraw = True
+        if "bg" in kw:
+            self._bg = kw.pop("bg")
+            super().configure(bg=self._bg)
+            redraw = True
+        if kw:
+            result = super().configure(**kw)
+        else:
+            result = None
+        if redraw:
+            self._redraw()
+        return result
+
+    config = configure
+
+    def fit(self, avail: int) -> str:
+        """Fit the raw text into `avail` px; returns the shown string."""
+        shown, faded = clip_text_faded(self._raw, self._font, avail)
+        self._apply(shown, faded)
+        return shown
+
+    def _apply(self, shown: str, faded: bool) -> None:
+        width = self._font.measure(shown) if shown else 0
+        self._shown = shown
+        self._fade = bool(faded and shown)
+        self._disp_w = width
+        target = max(1, int(round(width)))
+        if int(self.cget("width")) != target:
+            self.configure(width=target)
+        self._redraw()
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        text = self._shown
+        if not text:
+            return
+        height = max(1, self.winfo_height() or self._font.metrics("linespace") + 6)
+        mid = height // 2
+        anchor = "w" if self._anchor == "w" else "e"
+        width = max(self._disp_w, 1)
+        if not self._fade or len(text) <= 1:
+            x = 0 if anchor == "w" else width
+            self.create_text(x, mid, text=text, font=self._font,
+                             fill=self._fg, anchor=anchor)
+            return
+        total = self._font.measure(text)
+        start = 0 if anchor == "w" else max(0, width - total)
+        zone = min(TITLE_FADE_PX, max(1, total))
+        fade_start = start + total - zone
+        for index, char in enumerate(text):
+            if char == " ":
+                continue
+            x0 = start + self._font.measure(text[:index])
+            x1 = x0 + self._font.measure(char)
+            t = max(0.0, min(1.0, ((x0 + x1) / 2.0 - fade_start) / zone))
+            strength = 1.0 - t * (1.0 - TITLE_FADE_MIN)
+            fill = blend(self._fg, self._bg, strength)
+            self.create_text(x0, mid, text=char, font=self._font,
+                             fill=fill, anchor="w")
+
+
 def sentence_case(text: str) -> str:
     """Capitalise the first letter of a feedback line: "playing X" -> "Playing X".
 
@@ -2067,6 +2206,12 @@ class CuratorApp:
         right.pack(side="left", fill="both", expand=True)
         upper = tk.Frame(right, bg=PANEL)
         upper.pack(fill="x")
+        # Real font objects: the card titles are fitted in pixels and faded per
+        # character, so their metrics have to be measurable, not just a size tuple.
+        self._track_font = tkfont.Font(font=fs(13, "bold"))
+        self._artist_font = tkfont.Font(font=fs(9))
+        self._next_font = tkfont.Font(font=fs(9))
+        self._next_artist_font = tkfont.Font(font=fs(8))
         # Up next sits ABOVE the bar, far right, so the bar itself can run the
         # full width of the card underneath it.
         nxt = tk.Frame(upper, bg=PANEL)
@@ -2083,12 +2228,12 @@ class CuratorApp:
         # block takes whatever the card can spare to the left of the cover.
         words = tk.Frame(line, bg=PANEL)
         words.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        self.next_title = tk.Label(words, text="", bg=PANEL, fg=blend(MUTED, PANEL, 0.94),
-                                   font=fs(9), anchor="e")
-        self.next_title.pack(fill="x")
-        self.next_artist = tk.Label(words, text="", bg=PANEL, fg=blend(MUTED, PANEL, 0.72),
-                                    font=fs(8), anchor="e")
-        self.next_artist.pack(fill="x")
+        self.next_title = FadeLabel(words, text="", font=self._next_font,
+                                    fg=blend(MUTED, PANEL, 0.94), bg=PANEL, anchor="e")
+        self.next_title.pack(anchor="e")
+        self.next_artist = FadeLabel(words, text="", font=self._next_artist_font,
+                                     fg=blend(MUTED, PANEL, 0.72), bg=PANEL, anchor="e")
+        self.next_artist.pack(anchor="e")
         nxt_holder = tk.Frame(line, bg=PANEL, width=NEXT_ART, height=NEXT_ART)
         nxt_holder.pack(side="right")
         nxt_holder.pack_propagate(False)
@@ -2100,17 +2245,13 @@ class CuratorApp:
         info.pack(side="left", fill="both", expand=True, pady=(2, 0))
         row = tk.Frame(info, bg=PANEL)
         row.pack(fill="x")
-        self.track = tk.Label(row, text=NO_TRACK_TITLE, bg=PANEL, fg=FG,
-                              font=fs(13, "bold"), anchor="w")
+        self.track = FadeLabel(row, text=NO_TRACK_TITLE, font=self._track_font,
+                               fg=FG, bg=PANEL, anchor="w")
         self.track.pack(side="left")
-        self.artist = tk.Label(info, text="", bg=PANEL, fg=MUTED, font=fs(9), anchor="w")
-        self.artist.pack(fill="x")
+        self.artist = FadeLabel(info, text="", font=self._artist_font,
+                                fg=MUTED, bg=PANEL, anchor="w")
+        self.artist.pack(anchor="w")
         self.right = right
-        # Real font objects: the titles are fitted in pixels, so their metrics
-        # have to be measurable, not just a size tuple.
-        self._track_font = tkfont.Font(font=self.track.cget("font"))
-        self._next_font = tkfont.Font(font=self.next_title.cget("font"))
-        self._next_artist_font = tkfont.Font(font=self.next_artist.cget("font"))
 
         # White bar on a quiet track, with a black playhead carrying the current
         # time and the total length printed at the far right.
@@ -5319,14 +5460,15 @@ class CuratorApp:
         self.root.after_idle(self._fit_titles)
 
     def _fit_titles(self) -> None:
-        """Keep the two titles a clear gap apart, trailing off with '...'.
+        """Keep the two titles a clear gap apart, fading anything near the edge.
 
         The now-playing name is 11 pt bold and the up-next name is 8 pt, so both
         are measured in pixels against the space the card actually has: the
         up-next block may take at most NEXT_SHARE of the card, and what is left
         must still clear TITLE_GAP_CHARS characters of the title font before the
-        now-playing name may use it. Anything that does not fit is cut and ends
-        in '...', so the pair can never touch.
+        now-playing name may use it. Once text comes within TITLE_EDGE_REACH of
+        that limit it is cut earlier with '...' and its tail fades into the panel
+        (FadeLabel), so it never gets hard-clipped by the side of its box.
         """
         self._fit_pending = False
         if not hasattr(self, "track") or self.right.winfo_width() <= 1:
@@ -5336,18 +5478,17 @@ class CuratorApp:
         budget = max(0, int(card * NEXT_SHARE) - NEXT_ART - 5)    # up-next text room
         next_shown = (QUEUE_EMPTY_TITLE if self._next_title == QUEUE_EMPTY
                       else self._next_title)
-        for widget, text, font in (
-                (self.next_title, next_shown, self._next_font),
-                (self.next_artist, self._next_artist, self._next_artist_font)):
-            fitted = clip_text(text, font, budget)
-            if widget.cget("text") != fitted:
-                widget.configure(text=fitted)
+        self.next_title.configure(text=next_shown)
+        self.next_artist.configure(text=self._next_artist)
+        self.next_title.fit(budget)
+        self.next_artist.fit(budget)
         self.root.update_idletasks()          # the up-next block just changed width
         room = max(0, self.next_block.winfo_x() - gap)
         shown = NO_TRACK_TITLE if self._now_title == NO_TRACK else self._now_title
-        now = clip_text(shown, self._track_font, room)
-        if self.track.cget("text") != now:
-            self.track.configure(text=now)
+        self.track.configure(text=shown)
+        self.artist.configure(text=self._now_artist)
+        self.track.fit(room)
+        self.artist.fit(room)
 
     def update_now(self, data: dict) -> None:
         text_changed = (data["title"] != self._now_title
