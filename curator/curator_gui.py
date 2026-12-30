@@ -5655,7 +5655,7 @@ class CuratorApp:
             tk.Label(cred, text="Metadata, artwork and playback state are supplied by "
                                 "Spotify.", bg=BG, fg=blend(MUTED, BG, 0.72), anchor="w",
                      justify="left", wraplength=390, font=fs(7)).pack(anchor="w")
-            open_link = tk.Label(cred, text="Open Spotify \u2197", bg=BG, fg=ACCENT,
+            open_link = tk.Label(cred, text="OPEN SPOTIFY", bg=BG, fg=ACCENT,
                                  cursor="hand2", font=fs(7, "underline"))
             open_link.pack(anchor="w")
             open_link.bind("<Button-1>",
