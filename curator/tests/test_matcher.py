@@ -16,7 +16,13 @@ class PhraseTests(unittest.TestCase):
         "previous": "prev",
         "back": "prev",
         "pause": "pause",
-        "stop": "pause",
+        # "stop" is the microphone (same as stop listening); music-pause keeps
+        # "pause" and the explicit "stop the music" forms.
+        "stop": "quit",
+        "stop music": "pause",
+        "stop the music": "pause",
+        "stop playback": "pause",
+        "play stop": "play:stop",
         "play": "play",
         "resume": "play",
         # volume / likes / shuffle / repeat

@@ -1830,8 +1830,8 @@ PLAYLIST_CACHE = HERE / "snapshots" / "playlists.json"
 VOICE_PHRASES_FILE = HERE / "snapshots" / "voice-phrases.txt"
 
 VOICE_HELP = [
-    ("playback", ["play", "pause", "next", "back", "replay", "skip", "stop", "play last"]),
-    ("mic", ["system command", "system command <request>"]),
+    ("playback", ["play", "pause", "next", "back", "replay", "skip", "play last"]),
+    ("mic", ["system command", "system command <request>", "stop", "stop listening"]),
     ("music", ["play <playlist>", "play liked songs", "play song <title>",
                "play album <name>", "play artist <name>"]),
     ("mix", ["mix <n> <song>", "mix <song> playlist"]),
@@ -1845,14 +1845,20 @@ VOICE_HELP = [
     ("likes", ["like this", "unlike this"]),
     ("shuffle", ["shuffle on", "shuffle off"]),
     ("info", ["what is playing"]),
-    ("app", ["commands", "stop listening", "close"]),
+    ("app", ["commands", "close"]),
 ]
 
 VOICE_MAP = {
     "play": "play",
     "resume": "play",
     "pause": "pause",
-    "stop": "pause",
+    # "stop" is the microphone, not the music: it turns voice activation off
+    # like "stop listening". Music-pause keeps "pause" (and the explicit forms
+    # below, which win over the shorter "stop" because longer phrases match first).
+    "stop the music": "pause",
+    "stop music": "pause",
+    "stop playback": "pause",
+    "stop": "quit",
     "next": "next",
     "skip": "next",
     "previous": "prev",
@@ -3435,7 +3441,7 @@ STT_PROMPT = (
     "play, pause, resume, next, back, skip, queue, queue song, queue playlist, "
     "queue artist, play song, play album, play artist, play liked songs, volume, "
     "louder, quieter, mute, unmute, repeat, shuffle, like this, unlike this, "
-    "what is playing, system command, stop listening"
+    "what is playing, system command, stop, stop listening"
 )
 
 

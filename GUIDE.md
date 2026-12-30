@@ -146,8 +146,9 @@ or in one breath: `system command play sarcoma` (a comma and the plural
 - Saying `system command` again inside the window just resets the 15 s. It never
   opens the Commands card (that is the **Cmds** button, or `commands` / `help`).
 - **Mic** turns voice activation off (Mic amber - push-to-talk only) or back on;
-  inside the input window `stop listening` turns it off too. Every launch starts
-  with it on, and there is no `wake on` / `wake off` command any more.
+  inside the input window `stop` (or `stop listening`) turns it off too. Every
+  launch starts with it on, and there is no `wake on` / `wake off` command any
+  more. `stop` only stops the mic, never the music - use `pause` for playback.
 - Typed or held input may start with the catchphrase too - `system command next`
   runs `next`; only a phrase that *starts* with it is stripped, so `play system
   command` still searches for that title.
@@ -161,7 +162,8 @@ or in one breath: `system command play sarcoma` (a comma and the plural
 
 ## 4. What you can say
 
-**Playback** - `play` · `pause` · `resume` · `next` · `back` · `replay` · `skip` · `stop`
+**Playback** - `play` · `pause` · `resume` · `next` · `back` · `replay` · `skip`
+(`pause` pauses the song; `stop music` / `stop the music` / `stop playback` pause too)
 
 **Music** - `play <playlist>` · `play liked songs` · `play song <title>` ·
 `play album <name>` · `play artist <name>`
@@ -178,7 +180,7 @@ or in one breath: `system command play sarcoma` (a comma and the plural
 
 **Other** - `repeat on|off|song` · `like this` · `unlike this` ·
 `shuffle on|off` · `what is playing` · `system command` (opens the mic) ·
-`stop listening` · `commands` · `close`
+`stop` / `stop listening` (turns the mic off - not the music) · `commands` · `close`
 
 ### What the new ones do
 
@@ -254,7 +256,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (55),
-`test_matcher.py` (8), `test_gui_smoke.py` (102), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (8), `test_gui_smoke.py` (103), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly

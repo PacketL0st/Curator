@@ -4257,7 +4257,7 @@ class CuratorApp:
             self.events.put(("close", None))
             return
         try:
-            if action != "undo":
+            if action not in ("undo", "quit"):
                 self._last_action = action     # what a later `undo` reverts
             if action == "player":
                 self.poll_player(once=True)

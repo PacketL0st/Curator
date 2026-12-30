@@ -33,13 +33,13 @@ Last updated: 2026-12-29
 py -3 curator.py voice
 ```
 
-**Phrases:** play · resume · pause · stop · next · skip · previous · back · **replay** (also: play last · last song · play it again) · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
+**Phrases:** play · resume · pause · next · skip · previous · back · **replay** (also: play last · last song · play it again) · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · **stop** · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
 
 The **Cmds** button - or typing/saying `commands`, `show commands`, `list commands` or `help` - opens the reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it. **`system command` does not open it**: it is the activation voice command - heard hands-free (voice activation is on by default) it opens the hands-free input window for **15 s** (`LISTEN_SECONDS`) and the next thing you say is the request, no catchphrase needed; the window closes itself after 15 s of quiet and the mic goes back to listening for `system command` only. `system command <request>` runs the request. There is no `wake on` / `wake off` command.
 
 `queue playlist` / `queue artist` add the first **20** tracks one at a time, because Spotify's queue endpoint accepts single tracks only.
 
-- `stop listening` pauses the mic but keeps the window open (Enter resumes).
+- `stop` / `stop listening` pauses the mic (in the GUI it turns voice activation off until the Mic button or a typed `system command`); it never pauses the song - `pause` (or `stop music` / `stop the music` / `stop playback`) pauses playback.
 - `close` / `shut down` / `exit` ends the program **and closes the window**.
 - `play <playlist>` works for any of your ~40 playlists by name; the listener reloads those names at startup.
 

@@ -555,6 +555,34 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertFalse(self.app._wake)
         self.assertEqual(self.controls[-1], "idle")
 
+    def test_stop_turns_the_mic_off_while_pause_only_pauses_the_song(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (
+            calls.append((method, path)) or {})
+        try:
+            # pause is music only: it must leave the mic exactly as it was
+            self.app.handle("pause", explicit=True)
+            self.root.update(); self.app.pump(); self.root.update()
+            self.assertIn(("PUT", "/me/player/pause"), calls)
+            self.assertTrue(self.app._voice_on, "pause must not touch the mic")
+            self.assertEqual(self.controls, [], "pause must not touch the mic")
+            # stop (hands-free window open) is the microphone: it stops listening
+            self.app.set_wake(True)
+            self.app.handle("stop")
+            self.root.update(); self.app.pump(); self.root.update()
+            self.assertFalse(self.app._voice_on)
+            self.assertFalse(self.app._wake)
+            self.assertEqual(self.controls[-1], "idle")
+            # stop from a push-to-talk clip does the same
+            self.app.set_voice(True)
+            self.app.handle("stop", explicit=True)
+            self.root.update(); self.app.pump(); self.root.update()
+            self.assertFalse(self.app._voice_on)
+            self.assertEqual(self.controls[-1], "idle")
+        finally:
+            self.app.session.request = original
+
     def test_mic_button_toggles_voice_activation(self):
         """Mic turns voice activation (listening for "system command") off and on."""
         self.assertTrue(self.app._voice_on)           # on by default
