@@ -1702,6 +1702,17 @@ class WindowSmokeTests(unittest.TestCase):
                             (self.app.play_btn, self.app.next_btn)):
             self.assertEqual(right.winfo_x() - (left.winfo_x() + left.winfo_width()), 5)
 
+    def test_toolbar_row_clears_the_song_length_under_the_bar(self):
+        """The button row sits clear of the bar's song-length text."""
+        self.root.update()
+        bar = self.app.progress
+        bar_bottom = bar.winfo_rooty() + bar.winfo_height()
+        tools_top = self.app.tools.winfo_rooty()
+        self.assertGreaterEqual(tools_top - bar_bottom, 8,
+                                "the toolbar must not crowd the song length")
+        # moving the row down did not grow the compact card
+        self.assertEqual(self.app.card.winfo_height(), 120)
+
     def test_panel_corners_are_antialiased(self):
         from PIL import Image
         img = Image.new("RGB", (80, 80), (0, 0, 0))

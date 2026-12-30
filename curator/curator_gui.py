@@ -2269,8 +2269,10 @@ class CuratorApp:
         self._draw_vinyl(self._art_px)
 
         # Toolbar: Mic, Cmds, Theme, Setup, Debug, Log on the left; transport right.
+        # Top padding (8 px) clears the bar's song-length text; the bottom keeps
+        # 3 px so the moved-down row does not grow the 120 px card.
         tools = tk.Frame(card, bg=PANEL)
-        tools.pack(fill="x", padx=10, pady=(3, 8))
+        tools.pack(fill="x", padx=10, pady=(8, 3))
         self.tools = tools
         # Every button in the row shares one outer box height, and the gaps are
         # the same 5 px everywhere. The transport canvases are 26x18 inside a
