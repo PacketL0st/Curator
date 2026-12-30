@@ -1933,9 +1933,19 @@ def _set_volume(session: Session, target: int) -> str:
 
 
 def _do(action: str, session: Session, amount: int = 10) -> str:
-    if action in ("play", "pause"):
-        session.request("PUT", f"/me/player/{action}")
-        return action
+    if action == "play":
+        # Resume. If Spotify has no active device yet (404 NO_ACTIVE_DEVICE),
+        # wake one the way `play <song>` does instead of failing.
+        try:
+            session.request("PUT", "/me/player/play")
+        except SpotifyError as exc:
+            if exc.status != 404:
+                raise
+            _start_playback(session, {})
+        return "play"
+    if action == "pause":
+        session.request("PUT", "/me/player/pause")
+        return "pause"
     if action == "next":
         session.request("POST", "/me/player/next")
         return "next track"

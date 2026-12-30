@@ -127,7 +127,7 @@ Curator listens hands-free for one phrase - **`system command`** - whenever voic
 activation is on (on at launch; **`Mic`** turns it off/on):
 
 ```
-system command          <- heard hands-free: log says "listening - say your command"
+system command          <- heard hands-free: one log row, "System Command - Listening"
 play sarcoma            <- the request, heard hands-free and run as-is
 ```
 
@@ -256,7 +256,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (55),
-`test_matcher.py` (8), `test_gui_smoke.py` (103), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (10), `test_gui_smoke.py` (104), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly

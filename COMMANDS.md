@@ -76,7 +76,7 @@ Borderless: no OS title bar, so the header carries **– minimise** and **✕ cl
 
 Under the track sits the toolbar: **Mic**, **Cmds** (Commands window), **Theme** (Appearance), **Setup** (voice + startup settings), **Debug** and **Log**, with the transport (**back**, **play/pause**, **next**) at the far right.
 
-**Mic** turns **voice activation** off/on: lit = listening hands-free for `system command`, quiet amber = push-to-talk only. It is on at launch; turning it off also closes any open input window (`mic off - push-to-talk only`), and `stop listening` said inside that window does the same.
+**Mic** turns **voice activation** off/on: lit = listening hands-free for `system command`, quiet amber = push-to-talk only. It is on at launch; turning it off also closes any open input window (`mic off - push-to-talk only`), and `stop` (or `stop listening`) does the same. Saying `system command` writes one log row, `System Command - Listening`. **While the mic is off, a spoken `system command` is not heard** - click **Mic** (or type `system command`, or hold numpad Enter and speak) before using voice again.
 
 ### Push to talk (numpad Enter)
 

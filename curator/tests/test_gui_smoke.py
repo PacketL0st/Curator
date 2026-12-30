@@ -486,6 +486,14 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertTrue(self.app._wake)
         self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
 
+    def test_wake_phrase_writes_one_combined_row(self):
+        before = len(self.app.feed)
+        self.app.handle("system command")
+        self.root.update(); self.app.pump(); self.root.update()
+        new = [text.strip() for text, _tag in self.app.feed[before:]]
+        self.assertEqual(new, ["System Command - Listening"])
+        self.assertTrue(self.app._wake)
+
     def test_window_closes_itself_when_nothing_is_heard(self):
         self.app.set_wake(True)
         self.app._listen_until = time.monotonic() - 1

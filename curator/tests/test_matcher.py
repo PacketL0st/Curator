@@ -120,6 +120,36 @@ class SkipQueuedTests(unittest.TestCase):
             sc._skip_queued(self.Fake(None))
 
 
+class PlayResumeTests(unittest.TestCase):
+    class Fake:
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, params=None, body=None, _retry_auth=True):
+            self.calls.append((method, path, params, body))
+            return {}
+
+    class NoDevice(Fake):
+        def request(self, method, path, params=None, body=None, _retry_auth=True):
+            self.calls.append((method, path, params, body))
+            if path == "/me/player/play" and params is None:
+                raise sc.SpotifyError("Player command failed: No active device found", 404)
+            if path == "/me/player/devices":
+                return {"devices": [{"id": "dev1", "type": "Computer"}]}
+            return {}
+
+    def test_play_resumes_normally(self):
+        fake = self.Fake()
+        self.assertEqual(sc._do("play", fake), "play")
+        self.assertEqual(fake.calls, [("PUT", "/me/player/play", None, None)])
+
+    def test_play_wakes_a_device_when_none_is_active(self):
+        fake = self.NoDevice()
+        self.assertEqual(sc._do("play", fake), "play")
+        self.assertEqual(fake.calls[-1][:2], ("PUT", "/me/player/play"))
+        self.assertEqual(fake.calls[-1][2], {"device_id": "dev1"})
+
+
 class VolumeTests(unittest.TestCase):
     class Fake:
         def __init__(self):

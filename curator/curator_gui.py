@@ -506,6 +506,7 @@ SHELL_PROCESSES = {"explorer.exe", "python.exe", "pythonw.exe", "cmd.exe", "powe
 
 MIC_RETRIES = 6        # auto-recovery attempts before the ring asks for a click
 LISTEN_SECONDS = 15.0  # "system command" keeps the mic listening this long for a request
+WAKE_NOTE = "System Command - Listening"   # the single log row the wake phrase writes
 FEED_LINES = 5         # rows visible in the merged activity list
 FEED_EXPANDED = 99     # rows shown after pressing the Log button
 FEED_HISTORY = 500     # rows kept, so the log can be scrolled back through
@@ -3706,7 +3707,7 @@ class CuratorApp:
         self._listen_until = time.monotonic() + LISTEN_SECONDS if on else 0.0
         self._write_control("levels" if on else "quiet")
         if note is None:
-            note = "listening - say your command" if on else ""
+            note = WAKE_NOTE if on else ""
         self.debug(f"hands-free window {'OPEN' if on else 'CLOSED'} ({note or 'silent'})")
         if note:
             self.write(note, "info")
@@ -3723,12 +3724,12 @@ class CuratorApp:
         if not self._voice_on:
             self.set_voice(True)
         if not self._wake:
-            self.set_wake(True, "listening - say your command" if announce else "")
+            self.set_wake(True, WAKE_NOTE if announce else "")
         else:
             self._listen_until = time.monotonic() + LISTEN_SECONDS
             self.debug(f"activation again: hands-free window extended to {LISTEN_SECONDS:.0f} s")
             if announce:
-                self.write("listening - say your command", "info")
+                self.write(WAKE_NOTE, "info")
 
     def restart_listener(self) -> None:
         """Drop the current listener and start one with the right mode.
@@ -4165,8 +4166,7 @@ class CuratorApp:
                 stripped = self.strip_wake(phrase)
                 if not stripped:
                     self.debug("activation phrase: opening the hands-free window")
-                    self.events.put(("heard", phrase))
-                    self.events.put(("wakeup", True))
+                    self.events.put(("wakeup", True))   # one row: "System Command - Listening"
                     return
                 phrase = stripped
         elif self._wake:
@@ -4175,8 +4175,7 @@ class CuratorApp:
             if stripped is not None:
                 if not stripped:
                     self.debug("activation phrase again: hands-free window stays open")
-                    self.events.put(("heard", phrase))
-                    self.events.put(("wakeup", True))
+                    self.events.put(("wakeup", True))   # one row: "System Command - Listening"
                     return
                 phrase = stripped
         else:
@@ -4187,8 +4186,7 @@ class CuratorApp:
                 return                     # not for the mic: ignored, not even logged
             if not stripped:
                 self.debug("activation phrase: opening the hands-free window")
-                self.events.put(("heard", phrase))
-                self.events.put(("wakeup", True))
+                self.events.put(("wakeup", True))   # one row: "System Command - Listening"
                 return
             phrase = stripped
             activated = True               # "system command <request>": activate as well
