@@ -1089,8 +1089,12 @@ class WindowSmokeTests(unittest.TestCase):
     def test_clock_size_changes_the_font(self):
         app, _root, _path = self._app_with_appearance(clock_size="large")
         time_font, date_font = app._clock_fonts()
-        self.assertEqual(time_font, gui.fs(14, "bold"))
+        family = gui.pick_family(gui.CLOCK_FONT, "Segoe UI Semibold")
+        self.assertEqual(time_font, (family, 13))       # modern face, one point smaller
         self.assertEqual(date_font, gui.fs(10))
+        self.assertEqual(self.app._clock_fonts()[0], (family, 8))
+        self.assertNotEqual(time_font, self.app._clock_fonts()[0])
+        self.assertNotEqual(family, "Segoe UI")        # not the old system face
         self.assertNotEqual(time_font, gui.fs(9, "bold"))
 
     def test_appearance_file_migrates_legacy_and_sanitises_values(self):
@@ -1336,6 +1340,74 @@ class WindowSmokeTests(unittest.TestCase):
         new_bottom = max(n for n in range(1, total + 1) if log.dlineinfo(f"{n}.0"))
         self.assertTrue(any(t.startswith("fade_")
                             for t in log.tag_names(f"{new_bottom}.0")))
+
+    # ---------------------------------------------- header / toolbar polish
+    def test_window_controls_blend_into_the_header(self):
+        """Minimise / close are bare glyphs on the header colour - no box."""
+        self.root.update()
+        head = self.app.head
+        band = str(head.cget("bg"))
+        chips = [w for w in head.winfo_children()
+                 if w.winfo_class() == "Label" and w.cget("text") in ("\u2715", "\u2013")]
+        self.assertEqual(len(chips), 2)
+        for chip in chips:
+            self.assertIs(chip.master, head, "no wrapper frame around the glyph")
+            self.assertEqual(str(chip.cget("bg")), band)
+
+    def test_clock_time_sits_right_above_the_date_inside_the_header(self):
+        self.app._update_clock(force=True)
+        self.root.update()
+        clock, date = self.app.clock_label, self.app.date_label
+        gap = date.winfo_y() - (clock.winfo_y() + clock.winfo_height())
+        self.assertGreaterEqual(gap, 0)
+        self.assertLessEqual(gap, 4, "the time should sit right above the date")
+        box = self.app.clock_box
+        self.assertGreaterEqual(box.winfo_y(), 0)
+        self.assertLessEqual(box.winfo_y() + box.winfo_height(),
+                             self.app.head.winfo_height(), "callout is not clipped")
+
+    def test_mic_ring_is_a_touch_bigger(self):
+        self.assertEqual(gui.RING, 24)
+        self.root.update()
+        self.assertEqual(self.app.dot.winfo_width(), gui.RING)
+        self.assertEqual(self.app.dot.winfo_height(), gui.RING)
+
+    def test_toolbar_boxes_share_one_height_and_even_gaps(self):
+        """Mic..Log and the transport buttons sit on one aligned row."""
+        self.root.update()
+        boxes = [w for w in self.app.tools.winfo_children() if w.winfo_class() == "Frame"]
+        self.assertEqual(len(boxes), 7, "six text buttons + the transport frame")
+        for box in boxes:
+            self.assertEqual(box.winfo_height(), 20)
+            self.assertEqual(box.winfo_y(), 0)
+        gaps = [boxes[i + 1].winfo_x() - (boxes[i].winfo_x() + boxes[i].winfo_width())
+                for i in range(5)]
+        self.assertEqual(gaps, [5, 5, 5, 5, 5])
+        for canvas in self.app.prev_btn.master.winfo_children():
+            self.assertEqual(canvas.winfo_height(), 20)
+            self.assertEqual(canvas.winfo_y(), 0)
+        for left, right in ((self.app.prev_btn, self.app.play_btn),
+                            (self.app.play_btn, self.app.next_btn)):
+            self.assertEqual(right.winfo_x() - (left.winfo_x() + left.winfo_width()), 5)
+
+    def test_panel_corners_are_antialiased(self):
+        from PIL import Image
+        img = Image.new("RGB", (80, 80), (0, 0, 0))
+        specs = [{"rect": (8, 8, 64, 64), "radius": 14, "fill": "#808080",
+                  "border": "#ffffff", "border_alpha": 60}]
+        out = gui.draw_stage_panels(img, specs, {"preset": "nebula"})
+        # the corner square crosses the rounded arc: an antialiased corner blends
+        # fill, rim and background, so it must show many shades - not two steps
+        corner = {out.getpixel((x, y)) for x in range(8, 22) for y in range(8, 22)}
+        self.assertGreater(len(corner), 12, "corner should blend, not step")
+        self.assertLess(sum(out.getpixel((9, 9))) / 3, 60, "corner apex stays backdrop")
+        self.assertGreater(sum(out.getpixel((40, 40))) / 3, 110, "panel interior is filled")
+        # a panel hugging the window edge is clipped, never an error
+        edge = gui.draw_stage_panels(
+            Image.new("RGB", (40, 40), (0, 0, 0)),
+            [{"rect": (-4, -4, 30, 30), "radius": 8, "fill": "#808080",
+              "border": "#ffffff"}], {"preset": "mono"})
+        self.assertEqual(edge.size, (40, 40))
 
 
 if __name__ == "__main__":

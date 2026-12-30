@@ -42,10 +42,11 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 
 | Part | What it does |
 | --- | --- |
-| **clock** | top-left of the header: the local time (e.g. `6:10 PM`, 12-hour, no leading zero) with the date under it (e.g. `12/29/26`), ticking every second from the Windows clock and time zone. Show/hide the time and date and pick Small / Medium / Large under **Theme ▸ General** |
+| **clock** | top-left of the header: the local time (e.g. `6:10 PM`, 12-hour, no leading zero) in a modern geometric face, sitting right above the date (e.g. `12/29/26`), ticking every second from the Windows clock and time zone. Show/hide the time and date and pick Small / Medium / Large under **Theme ▸ General** |
 | **cover** | current album art, left of the title. Spans from the top of the title down to the bottom of the progress bar |
 | **progress bar** | white fill up to a small black playhead. The current time sits above the playhead; the full track length is printed in white at the far right. The bar stops just short of the total |
-| **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off |
+| **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off. Sits left of the window controls, 24 px across |
+| **`-` / `x`** | header window controls: bare glyphs that blend into the header (no boxes) and brighten on hover. `-` minimises, `x` closes Curator |
 | **`Mic`** | voice activation on/off: lit = listening hands-free for `system command`, quiet amber = push-to-talk only |
 | **`Cmds`** | full command reference card (also by saying/typing `commands`, `show commands` or `help`) |
 | **`Theme`** | live appearance editor (Appearance) with five tabs: **Theme**, **Background**, **Player**, **General**, **Access** - see Appearance below |
@@ -56,6 +57,11 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued, with a small faded cover (`[cd]` in the map). Plain `Up Next...` when nothing is queued |
 | **log** | last commands + results. 5 rows at a time, or up to 99 with **Log**. Wheel scrolls back, `↑`/`↓` recall + scroll. Shares one continuous panel with the input box (no divider line); the lowest rows fade gently toward the panel (max 50%) as they approach the command line - no row is ever hidden |
 | **input** | type a command and press Enter. `↑`/`↓` walk this session |
+
+The six button boxes and the three transport boxes on the toolbar all share one
+height (20 px) with even 5 px gaps, so the row lines up top and bottom. The rounded
+panel corners and their 1 px rim are drawn 3x supersampled and scaled down, so the
+curves are smooth instead of pixel-stepped.
 
 ### Appearance (`Theme` button)
 
@@ -219,7 +225,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (49),
-`test_matcher.py` (8), `test_gui_smoke.py` (77), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (8), `test_gui_smoke.py` (82), plus `py -3 curator\curator.py selftest`.
 The GUI tests park every window far off-screen before it is first shown, so a
 test run never flashes a window on the desktop (`CURATOR_SHOW_TEST_WINDOWS=1`
 puts them back on screen when working on visuals).

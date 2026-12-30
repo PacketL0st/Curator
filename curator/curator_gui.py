@@ -576,12 +576,17 @@ def pressable(button) -> "tk.Button":
 
 
 def flat_button(master, text: str, *, command=None, fg: "str | None" = None,
-                width: int = 5, padx=0) -> tk.Button:
+                width: int = 5, padx=0, box: int = 0) -> tk.Button:
     """A defined, pressable button: 1 px edge frame + theme-matched face.
 
     The frame is packed (side left) where the button goes and the Button inside
     it is returned, so callers keep configuring it exactly as before. Font size
     follows the Text scale setting; Larger buttons adds padding and one point.
+
+    `box` pins the outer frame to an exact pixel height (0 = natural size). Tk
+    Button heights are measured in text lines, so the toolbar row uses this to
+    give every button - and the transport canvases beside them - one box height,
+    which is what keeps the whole row aligned top and bottom.
     """
     big = LARGER_BUTTONS
     frame = tk.Frame(master, bg=button_edge(), bd=0, highlightthickness=0)
@@ -590,7 +595,12 @@ def flat_button(master, text: str, *, command=None, fg: "str | None" = None,
                        relief="flat", bd=0, highlightthickness=0,
                        font=fs(8 + (1 if big else 0)),
                        padx=4 if big else 2, pady=3 if big else 0, command=command)
-    button.pack(padx=3 if big else 1, pady=3 if big else 1)
+    if box:
+        frame.pack_propagate(False)
+        frame.configure(width=button.winfo_reqwidth() + 2, height=box)
+        button.pack(fill="both", expand=True, padx=1, pady=1)
+    else:
+        button.pack(padx=3 if big else 1, pady=3 if big else 1)
     button._edge_frame = frame            # noqa: SLF001 - pressable() recolours it
     return pressable(button)
 
@@ -598,25 +608,28 @@ def flat_button(master, text: str, *, command=None, fg: "str | None" = None,
 def chip_button(master, text: str, *, fg: str, command, hot_fg: "str | None" = None,
                 font=None, padx: int = 6, pady: int = 1, width: int = 0,
                 side: str = "right", pack_padx=0) -> tk.Label:
-    """Header control (minimise / close) drawn like the other buttons.
+    """Header control (minimise / close): just the glyph, on the header colour.
 
-    Same 1 px edge frame and face fill as flat_button(); the glyph keeps its
-    colour and brightens to hot_fg while hovered. Returns the Label.
+    No frame and no face - the glyph blends into whatever header band it sits
+    on, and only brightens to hot_fg while hovered, so the window controls stay
+    subtle instead of reading as two outlined boxes.
     """
-    frame = tk.Frame(master, bg=button_edge(), bd=0, highlightthickness=0)
-    frame.pack(side=side, padx=pack_padx)
-    label = tk.Label(frame, text=text, bg=button_face(), fg=fg, font=font or fs(10),
-                     cursor="hand2", padx=padx, pady=pady, width=width)
-    label.pack(padx=1, pady=1)
+    try:
+        band = str(master.cget("bg"))
+    except tk.TclError:
+        band = HEADER_BG
+    label = tk.Label(master, text=text, bg=band, fg=fg, font=font or fs(10),
+                     cursor="hand2", padx=padx, pady=pady, width=width,
+                     bd=0, highlightthickness=0)
+    label.pack(side=side, padx=pack_padx)
 
-    def edge(hot: bool) -> None:
-        if frame.winfo_exists():
-            frame.configure(bg=button_edge(hot))
+    def hover(hot: bool) -> None:
+        if label.winfo_exists():
             label.configure(fg=(hot_fg or fg) if hot else fg)
 
     label.bind("<Button-1>", lambda _e: command())
-    label.bind("<Enter>", lambda _e: edge(True), add="+")
-    label.bind("<Leave>", lambda _e: edge(False), add="+")
+    label.bind("<Enter>", lambda _e: hover(True), add="+")
+    label.bind("<Leave>", lambda _e: hover(False), add="+")
     return label
 
 
@@ -1156,11 +1169,26 @@ def paint_backdrop(theme: dict, size, art_colors=None, phase: float = 0.0):
 
 
 def draw_stage_panels(img, specs, theme: dict):
-    """Composite the rounded panels (player card, log, input) onto a backdrop image."""
+    """Composite the rounded panels (player card, log, input) onto a backdrop image.
+
+    Each panel is drawn 3x supersampled into its own small layer and scaled down
+    with LANCZOS: PIL shapes are not antialiased at 1x, which is what made the
+    rounded corners and their 1 px rim look pixel-stepped.
+    """
     from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps  # noqa: PLC0415
     w, h = img.size
     solid = str(theme.get("preset")) == "mono" or str(theme.get("bg_style")) == "mono"
     rgba = img.convert("RGBA")
+    ss = 3                                   # supersample factor for the corners
+    pad = 12                                 # room for the drop shadow around a panel
+
+    def put(src, px, py):
+        """alpha_composite `src` at (px, py), clipped to the window edges."""
+        x0, y0 = max(0, px), max(0, py)
+        x1, y1 = min(w, px + src.width), min(h, py + src.height)
+        if x1 > x0 and y1 > y0:
+            rgba.alpha_composite(src.crop((x0 - px, y0 - py, x1 - px, y1 - py)), (x0, y0))
+
     for spec in specs:
         x, y, pw, ph = (int(round(v)) for v in spec["rect"])
         pw, ph = max(4, pw), max(4, ph)
@@ -1168,41 +1196,53 @@ def draw_stage_panels(img, specs, theme: dict):
         fill = spec.get("fill") or "#15122B"
         border = spec.get("border") or "#ffffff"
         border_alpha = 235 if solid else int(spec.get("border_alpha", 58))
+        # one supersampled layer for this panel, in panel-local coordinates
+        size = ((pw + 2 * pad) * ss, (ph + 2 * pad) * ss)
+        ox, oy = pad * ss, pad * ss
+        pw_s, ph_s = pw * ss, ph * ss
+        layer = Image.new("RGBA", size, (0, 0, 0, 0))
         if not solid:
-            shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            shadow = Image.new("RGBA", size, (0, 0, 0, 0))
             ImageDraw.Draw(shadow).rounded_rectangle(
-                (x + 1, y + 3, x + pw - 1, y + ph + 3), radius=radius, fill=(0, 0, 0, 130))
-            rgba = Image.alpha_composite(rgba, shadow.filter(ImageFilter.GaussianBlur(6)))
+                (ox + ss, oy + 3 * ss, ox + pw_s - ss, oy + ph_s + 3 * ss),
+                radius=radius * ss, fill=(0, 0, 0, 130))
+            layer = Image.alpha_composite(layer,
+                                          shadow.filter(ImageFilter.GaussianBlur(6 * ss)))
         if isinstance(fill, (tuple, list)) and len(fill) == 2:
             # vertical gradient panel (the merged log + command shell: top -> bottom)
-            mask = Image.new("L", (pw, ph), 0)
-            ImageDraw.Draw(mask).rounded_rectangle((0, 0, pw - 1, ph - 1),
-                                                   radius=radius, fill=255)
-            panel = _vgrad((pw, ph), fill[0], fill[1]).convert("RGBA")
+            mask = Image.new("L", (pw_s, ph_s), 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, pw_s - 1, ph_s - 1),
+                                                   radius=radius * ss, fill=255)
+            panel = _vgrad((pw_s, ph_s), fill[0], fill[1]).convert("RGBA")
             panel.putalpha(mask)
-            layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-            layer.paste(panel, (max(0, x), max(0, y)))
-            rgba = Image.alpha_composite(rgba, layer)
+            grad_layer = Image.new("RGBA", size, (0, 0, 0, 0))
+            grad_layer.paste(panel, (ox, oy))
+            layer = Image.alpha_composite(layer, grad_layer)
         else:
-            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            ov = Image.new("RGBA", size, (0, 0, 0, 0))
             ImageDraw.Draw(ov).rounded_rectangle(
-                (x, y, x + pw - 1, y + ph - 1), radius=radius, fill=_rgba(fill, 255))
-            rgba = Image.alpha_composite(rgba, ov)
+                (ox, oy, ox + pw_s - 1, oy + ph_s - 1), radius=radius * ss,
+                fill=_rgba(fill, 255))
+            layer = Image.alpha_composite(layer, ov)
         if not solid and pw > 6 and ph > 6:
-            cw, ch = pw - 2, ph - 2
+            cw, ch = (pw - 2) * ss, (ph - 2) * ss
             grad = ImageOps.invert(Image.linear_gradient("L").resize((cw, ch), Image.BILINEAR))
             grad = grad.point(lambda v: int(v * 0.11))
             sheen = Image.new("RGBA", (cw, ch), (255, 255, 255, 255))
             sheen.putalpha(grad)
             mask = Image.new("L", (cw, ch), 0)
-            ImageDraw.Draw(mask).rounded_rectangle((0, 0, cw - 1, ch - 1), radius=max(1, radius - 1), fill=255)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, cw - 1, ch - 1),
+                                                   radius=max(1, radius - 1) * ss, fill=255)
             sheen.putalpha(ImageChops.multiply(sheen.getchannel("A"), mask))
-            rgba.alpha_composite(sheen, (x + 1, y + 1))
-        rim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            shine = Image.new("RGBA", size, (0, 0, 0, 0))
+            shine.paste(sheen, (ox + ss, oy + ss))
+            layer = Image.alpha_composite(layer, shine)
+        rim = Image.new("RGBA", size, (0, 0, 0, 0))
         ImageDraw.Draw(rim).rounded_rectangle(
-            (x, y, x + pw - 1, y + ph - 1), radius=radius,
-            outline=_rgba(border, border_alpha), width=2 if solid else 1)
-        rgba = Image.alpha_composite(rgba, rim)
+            (ox, oy, ox + pw_s - 1, oy + ph_s - 1), radius=radius * ss,
+            outline=_rgba(border, border_alpha), width=(2 if solid else 1) * ss)
+        layer = Image.alpha_composite(layer, rim)
+        put(layer.resize((pw + 2 * pad, ph + 2 * pad), Image.LANCZOS), x - pad, y - pad)
     return rgba.convert("RGB")
 
 
@@ -1233,7 +1273,9 @@ def vinyl_image(size: int, accent: str, panel: str):
 
 HEADER_FONT = "Bahnschrift SemiLight"      # geometric, a touch heavier (option B)
 HEADER_SIZE = 11                            # was 13 pt bold
-RING = 20                                   # mic ring diameter: 32 made the header 12 px taller
+CLOCK_FONT = "Bahnschrift SemiBold"         # modern geometric face for the time, matching the title
+CLOCK_GAP = 2                               # px between the time and the date right under it
+RING = 24                                   # mic ring diameter (was 20 - a touch bigger)
 
 
 def pick_family(preferred: str, fallback: str = "Segoe UI") -> str:
@@ -1842,7 +1884,7 @@ class CuratorApp:
         tfont, dfont = self._clock_fonts()
         try:                       # a large clock + text scale may need more than 40 px
             head_h = max(40, tkfont.Font(font=tfont).metrics("linespace")
-                         + tkfont.Font(font=dfont).metrics("linespace") + 4)
+                         + tkfont.Font(font=dfont).metrics("linespace") + CLOCK_GAP + 8)
         except tk.TclError:
             head_h = 40
         head = tk.Frame(self.root, bg=HEADER_BG, height=head_h)
@@ -1851,12 +1893,16 @@ class CuratorApp:
         self.head = head
         self.clock_box = tk.Frame(head, bg=HEADER_BG)
         self.clock_box.pack(side="left", padx=(14, 0))
+        # bd=0 / pady=0: the labels hug their text, so the time sits right above
+        # the date instead of floating on invisible label padding.
         self.clock_label = tk.Label(self.clock_box, text="", bg=HEADER_BG, fg=FG,
-                                    anchor="w", font=tfont)
+                                    anchor="w", font=tfont, bd=0, padx=0, pady=0,
+                                    highlightthickness=0)
         self.clock_label.pack(anchor="w")
         self.date_label = tk.Label(self.clock_box, text="", bg=HEADER_BG, fg=MUTED,
-                                   anchor="w", font=dfont)
-        self.date_label.pack(anchor="w")
+                                   anchor="w", font=dfont, bd=0, padx=0, pady=0,
+                                   highlightthickness=0)
+        self.date_label.pack(anchor="w", pady=(CLOCK_GAP, 0))
 
         # Centred on the header rather than packed left: place() ignores the
         # widgets queued on the right, so the title sits on the window's midline.
@@ -1865,10 +1911,12 @@ class CuratorApp:
         title_label.place(relx=0.5, rely=0.5, anchor="center")
         self.title_label = title_label
         # Borderless means no OS buttons, so the header carries them: close, then
-        # minimise, then the mic ring, then the status word.
-        chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.quit,
-                    width=2)
-        chip_button(head, "\u2013", fg=MUTED, hot_fg=FG, command=self.minimize, width=2)
+        # minimise, then the mic ring, then the status word. Frameless and
+        # softened towards the header colour: subtle, until hovered.
+        chip_button(head, "\u2715", fg=blend(ERR, HEADER_BG, 0.80), hot_fg="#ff9fb0",
+                    command=self.quit, width=2)
+        chip_button(head, "\u2013", fg=blend(MUTED, HEADER_BG, 0.72), hot_fg=FG,
+                    command=self.minimize, width=2)
         # mic indicator: red ring that fills as sound arrives; it stands in for the
         # word "listening".
         self.dot = tk.Canvas(head, width=RING, height=RING, bg=HEADER_BG, highlightthickness=0)
@@ -1975,27 +2023,36 @@ class CuratorApp:
         tools = tk.Frame(card, bg=PANEL)
         tools.pack(fill="x", padx=10, pady=(3, 8))
         self.tools = tools
+        # Every button in the row shares one outer box height, and the gaps are
+        # the same 5 px everywhere. The transport canvases are 26x18 inside a
+        # 1 px highlight ring -> 20 px, so the text buttons are pinned to 20 px
+        # too: tops and bottoms line up right across the row.
+        tool_h = (22 if LARGER_BUTTONS else IconButton.HEIGHT) + 2
+        gap = 5
         self.mic_btn = flat_button(tools, "Mic", command=self.toggle_mic, width=4,
-                                   fg=ACCENT2 if self._voice_on else WARN)
-        cmds_btn = flat_button(tools, "Cmds", command=self.open_commands, fg=ACCENT2, padx=4)
-        self.theme_btn = flat_button(tools, "Theme", command=self.open_editor, fg=ACCENT)
-        setup_btn = flat_button(tools, "Setup", command=self.open_settings, fg=MUTED, padx=(4, 0))
+                                   fg=ACCENT2 if self._voice_on else WARN, box=tool_h)
+        cmds_btn = flat_button(tools, "Cmds", command=self.open_commands, fg=ACCENT2,
+                               padx=(gap, 0), box=tool_h)
+        self.theme_btn = flat_button(tools, "Theme", command=self.open_editor, fg=ACCENT,
+                                     padx=(gap, 0), box=tool_h)
+        setup_btn = flat_button(tools, "Setup", command=self.open_settings, fg=MUTED,
+                                padx=(gap, 0), box=tool_h)
         # Debug: the live debug log, right before Log. Click again to hide it and
         # stop recording; Settings > Debug on Startup opens it on every launch.
         self.debug_btn = flat_button(tools, "Debug", command=self.toggle_debug, fg=ACCENT2,
-                                     padx=(4, 0))
+                                     padx=(gap, 0), box=tool_h)
         self._sync_debug_btn()
         # Log: expands the merged list to up to FEED_EXPANDED rows (99).
         self.log_btn = flat_button(tools, "Log", command=self.toggle_log, fg=ACCENT2,
-                                   width=4, padx=(4, 0))
+                                   width=4, padx=(gap, 0), box=tool_h)
         self._sync_log_btn()
         # Transport at the far right of the same row: back, play/pause, next.
         transport = tk.Frame(tools, bg=PANEL)
         transport.pack(side="right")
         self.prev_btn = IconButton(transport, "prev", lambda: self.playback("prev"))
-        self.prev_btn.pack(side="left", padx=(0, 4))
+        self.prev_btn.pack(side="left", padx=(0, gap))
         self.play_btn = IconButton(transport, "play", self.toggle_playing)
-        self.play_btn.pack(side="left", padx=(0, 4))
+        self.play_btn.pack(side="left", padx=(0, gap))
         self.next_btn = IconButton(transport, "next", lambda: self.playback("next"))
         self.next_btn.pack(side="left")
         if EXTENDED_TOOLTIPS:
@@ -2326,8 +2383,9 @@ class CuratorApp:
 
     def _clock_fonts(self):
         size = str(getattr(self, "theme", {}).get("clock_size") or "small")
-        big, small = {"small": (9, 7), "medium": (11, 8), "large": (14, 10)}.get(size, (9, 7))
-        return fs(big, "bold"), fs(small)
+        big, small = {"small": (8, 7), "medium": (10, 8), "large": (13, 10)}.get(size, (8, 7))
+        family = pick_family(CLOCK_FONT, "Segoe UI Semibold")
+        return (family, max(7, int(round(big * TEXT_SCALE / 100.0)))), fs(small)
 
     def _update_clock(self, force: bool = False) -> None:
         """Show the local time (6:10 PM) and date (12/29/26) in the top-left callout."""
