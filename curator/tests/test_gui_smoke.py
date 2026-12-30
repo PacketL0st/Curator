@@ -225,8 +225,8 @@ class WindowSmokeTests(unittest.TestCase):
             self.root.update()
             time.sleep(0.01)
         self.assertTrue(win.winfo_ismapped(), "settings panel never mapped")
-        wanted = ("input device", "hold key", "works from", "whisper model",
-                  "wake level", "pause ms", "Debug on Startup", "auto-update", "headless")
+        wanted = ("Input Device", "Hold Key", "Works From", "Whisper Model",
+                  "Wake Level", "Pause (ms)", "Debug on Startup", "Auto-Update", "Headless")
         found = {}
         stack = [win]
         while stack:
@@ -241,12 +241,12 @@ class WindowSmokeTests(unittest.TestCase):
             self.assertIsNotNone(tip, f"{name} has no tooltip object")
             self.assertGreater(len(tip.text), 60, f"{name} tooltip says too little")
         # opening the tooltip on a setting name must really show its explanation
-        label = found["wake level"]
+        label = found["Wake Level"]
         tip = label._tooltip
         tip._show()
         self.root.update()
         tips = tips_of(label)
-        self.assertTrue(tips, "the 'wake level' tooltip did not appear")
+        self.assertTrue(tips, "the 'Wake Level' tooltip did not appear")
         text = ""
         inner = [tips[0]]
         while inner:
@@ -322,7 +322,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.root.update(); self.app.pump(); self.root.update()
         self.assertTrue(self.app._wake, "hearing 'system command' must open the input window")
         self.assertEqual(handled, [])
-        self.assertTrue(any("listening" in text for text, _tag in self.app.feed))
+        self.assertTrue(any("Listening" in text for text, _tag in self.app.feed))
 
     def test_activation_phrase_with_a_request_runs_it_and_opens_the_window(self):
         handled: list[str] = []
@@ -370,7 +370,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertTrue(self.app._wake, "system command must turn the mic on")
         self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
         self.assertEqual(opened, [], "system command must not open the Commands window")
-        self.assertTrue(any("listening" in text for text, _tag in self.app.feed))
+        self.assertTrue(any("Listening" in text for text, _tag in self.app.feed))
 
     def test_saying_system_command_again_keeps_the_window_open(self):
         self.app.set_wake(True)
@@ -505,7 +505,7 @@ class WindowSmokeTests(unittest.TestCase):
             self.app.session.request = original
         self.assertEqual(calls[0][1], "/me/player/play")
         self.assertEqual(calls[0][2]["body"], {"uris": ["spotify:track:old"]})
-        self.assertIn("replaying Old Song", self.app.feed[-1][0])
+        self.assertIn("Replaying Old Song", self.app.feed[-1][0])
 
     def test_replay_with_no_history_restarts_the_current_song(self):
         calls: list[tuple] = []
@@ -538,7 +538,7 @@ class WindowSmokeTests(unittest.TestCase):
         finally:
             self.app.session.request = original
         self.assertEqual(calls, [])                 # no pointless API calls
-        self.assertIn("already paused", self.app.feed[-1][0])
+        self.assertIn("Already paused", self.app.feed[-1][0])
 
     def test_partial_track_state_cannot_crash_the_update_path(self):
         # a half-filled state (no duration/progress) used to raise KeyError inside
@@ -603,7 +603,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.app._continue_spotify_order()
         self.app.pump()                       # feed rows arrive through the event pump
         self.assertEqual(self.app.feed[-1][0].strip(),
-                         "end of the album - queue a song or open a playlist")
+                         "End of the album - queue a song or open a playlist")
 
     def test_restriction_errors_are_explained(self):
         class Refused(Exception):
@@ -896,8 +896,8 @@ class WindowSmokeTests(unittest.TestCase):
         self.app.restart_listener = lambda: None
         try:
             boxes = self._settings_checkboxes()
-            auto = next((b for t, b in boxes.items() if "install new versions" in t), None)
-            head = next((b for t, b in boxes.items() if "tray only" in t), None)
+            auto = next((b for t, b in boxes.items() if "Install new versions" in t), None)
+            head = next((b for t, b in boxes.items() if "Tray only" in t), None)
             self.assertIsNotNone(auto, "Settings has no auto-update checkbox")
             self.assertIsNotNone(head, "Settings has no headless checkbox")
             self.assertIsNotNone(getattr(auto, "_tooltip", None))
@@ -1408,6 +1408,56 @@ class WindowSmokeTests(unittest.TestCase):
             [{"rect": (-4, -4, 30, 30), "radius": 8, "fill": "#808080",
               "border": "#ffffff"}], {"preset": "mono"})
         self.assertEqual(edge.size, (40, 40))
+
+    # ------------------------------------------- section gap / text casing
+    def test_player_card_and_log_shell_do_not_touch(self):
+        """A clear gap between the player card panel and the merged shell."""
+        self.root.update()
+        card, shell = self.app._panel_specs()
+        card_bottom = card["rect"][1] + card["rect"][3]
+        self.assertGreaterEqual(shell["rect"][1] - card_bottom, 4,
+                                "the card panel and the log shell must not touch")
+        # the gap came out of the log's spare height: window and card keep size
+        self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (600, 360))
+        self.assertEqual(self.app.card.winfo_height(), 120)
+        for index in range(8):
+            self.app._feed_add(f"row {index}", "ok")
+        self.root.update()
+        log = self.app.log
+        total = int(str(log.index("end-1c")).split(".")[0])
+        visible = [n for n in range(1, total + 1) if log.dlineinfo(f"{n}.0")]
+        self.assertGreaterEqual(len(visible), gui.FEED_LINES)
+
+    def test_idle_card_says_nothing_playing_in_title_case(self):
+        self.assertEqual(self.app.track.cget("text"), "Nothing Playing")
+        self.app.update_now({"title": "nothing playing", "artists": "", "total": 0,
+                             "progress": 0, "playing": False, "uri": "", "art": None})
+        self.root.update()
+        self.assertEqual(self.app.track.cget("text"), "Nothing Playing")
+        self.assertEqual(self.app._now_title, gui.NO_TRACK, "sentinel stays internal")
+        self.app.update_next({"title": "", "artists": "", "art": None, "total": 0})
+        self.root.update()
+        self.assertEqual(self.app.next_title.cget("text"), "Queue Empty")
+
+    def test_feedback_lines_are_sentences_with_a_capital_first_letter(self):
+        self.assertEqual(gui.sentence_case("playing Velvet Static"), "Playing Velvet Static")
+        self.assertEqual(gui.sentence_case("Already done"), "Already done")
+        self.assertEqual(gui.sentence_case("  queued: One - B"), "  Queued: One - B")
+        self.assertEqual(gui.sentence_case("'quoted'"), "'quoted'")
+        self.app.write("settings saved - key, device and model applied", "info")
+        self.assertEqual(self.app.feed[-1][0].strip(),
+                         "Settings saved - key, device and model applied")
+
+    def test_settings_and_editor_labels_are_title_case(self):
+        self.app.open_editor()
+        win = self.app.editor
+        self.app._editor_switch("general", win)
+        self.root.update()
+        labels = {w.cget("text") for w in self._widgets(win)
+                  if isinstance(w, tk.Label)}
+        for wanted in ("Show Clock", "Show Date", "Clock Size", "Frame Rate"):
+            self.assertIn(wanted, labels)
+        self.app.close_editor()
 
 
 if __name__ == "__main__":

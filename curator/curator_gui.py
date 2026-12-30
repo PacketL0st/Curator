@@ -115,6 +115,13 @@ PRESETS = {
     },
 }
 PRESET_ORDER = ("nebula", "velvet", "aurora", "solar", "ocean", "mono")
+#: Human names for the colour slots shown on the Theme tab swatches.
+COLOUR_LABELS = {
+    "bg": "Background", "panel": "Panel", "panel2": "Panel 2", "header_bg": "Header",
+    "log_bg": "Log", "entry_bg": "Input", "text": "Text", "muted": "Muted Text",
+    "accent": "Accent", "accent2": "Accent 2", "ok": "Success", "err": "Error",
+    "warn": "Warning", "dot": "Mic Dot",
+}
 PALETTE_KEYS = ("bg", "panel", "panel2", "header_bg", "log_bg", "entry_bg", "text",
                 "muted", "accent", "accent2", "ok", "err", "warn", "dot",
                 "backdrop_accents")
@@ -484,6 +491,10 @@ FEED_HISTORY = 500     # rows kept, so the log can be scrolled back through
 NEXT_ART = 26          # cover size of the "up next" preview on the right of the card
 BAR_H = 20             # bar row: the playhead's time sits above the track inside it
 WHITE = "#ffffff"
+NO_TRACK = "nothing playing"            # the idle sentinel the player poll reports
+NO_TRACK_TITLE = "Nothing Playing"      # what the card shows while nothing plays
+QUEUE_EMPTY = "queue empty"             # idle sentinel for the up-next preview
+QUEUE_EMPTY_TITLE = "Queue Empty"       # what the preview shows with nothing queued
 
 
 def hand_focus_back(previous: int) -> None:
@@ -1304,6 +1315,20 @@ def clip_text(text: str, font: "tkfont.Font", avail: int) -> str:
     return ""
 
 
+def sentence_case(text: str) -> str:
+    """Capitalise the first letter of a feedback line: "playing X" -> "Playing X".
+
+    Feedback lines are sentences, so they keep sentence case (first word capital,
+    the rest as written). Labels, buttons, placeholders and setting names use
+    Title Case instead.
+    """
+    stripped = text.lstrip()
+    if not stripped or not stripped[0].islower():
+        return text
+    lead = text[:len(text) - len(stripped)]
+    return lead + stripped[0].upper() + stripped[1:]
+
+
 class HoldKeyWatch:
     """Push-to-talk detector for whichever key the user picked.
 
@@ -1992,7 +2017,7 @@ class CuratorApp:
         info.pack(side="left", fill="both", expand=True, pady=(2, 0))
         row = tk.Frame(info, bg=PANEL)
         row.pack(fill="x")
-        self.track = tk.Label(row, text="nothing playing", bg=PANEL, fg=FG,
+        self.track = tk.Label(row, text=NO_TRACK_TITLE, bg=PANEL, fg=FG,
                               font=fs(13, "bold"), anchor="w")
         self.track.pack(side="left")
         self.artist = tk.Label(info, text="", bg=PANEL, fg=MUTED, font=fs(9), anchor="w")
@@ -2103,7 +2128,12 @@ class CuratorApp:
         # One merged activity box: commands and their feedback share a single
         # list inside the rounded log panel.
         log_wrap = tk.Frame(self.root, bg=LOG_BG)
-        log_wrap.pack(fill="both", expand=True, padx=22, pady=(2, 4))
+        # 17 px above the log: the card panel reaches 8 px below the card and the
+        # merged shell 8 px above the log, so card bottom pad 4 + 17 leaves a
+        # clear 5 px gap between the two panels (they used to overlap by 10 px).
+        # The space comes out of the log's spare height - the window and the
+        # player card keep their size.
+        log_wrap.pack(fill="both", expand=True, padx=22, pady=(17, 4))
         self.log_wrap = log_wrap
         self.log = tk.Text(log_wrap, height=LOG_ROWS, width=1, bg=LOG_BG, fg=FG, relief="flat",
                            font=("Consolas", max(7, int(round((FONT_SIZE - 1) * TEXT_SCALE / 100.0)))),
@@ -2495,8 +2525,8 @@ class CuratorApp:
         self.dot.create_image(RING // 2, RING // 2, image=self._dot_img)
 
     def write(self, text: str, tag: str) -> None:
-        """Append one feedback row to the merged list."""
-        self._feed_add(f"  {text}", tag)
+        """Append one feedback row to the merged list (sentence case)."""
+        self._feed_add(f"  {sentence_case(text)}", tag)
 
     def _feed_add(self, text: str, tag: str) -> None:
         """Add a row; the whole session stays scrollable, newest at the bottom.
@@ -2527,7 +2557,7 @@ class CuratorApp:
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         if not rows:
-            self.log.insert("end", "no commands yet \u2014 say or type one", "muted")
+            self.log.insert("end", "No commands yet \u2014 say or type one", "muted")
         else:
             for index, (text, tag) in enumerate(rows):
                 # no trailing newline: it made a 1-row box show a blank line
@@ -2859,7 +2889,7 @@ class CuratorApp:
         caption.pack(side="left")
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.stop_debug)
         attach_drag(win, head, caption, bullet)
-        tk.Label(win, text="live \u00b7 what Curator is doing right now "
+        tk.Label(win, text="Live \u00b7 what Curator is doing right now "
                            "\u00b7 also saved to snapshots/debug.log",
                  bg=BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", padx=11, pady=(0, 4))
         body = tk.Frame(win, bg=PANEL2)
@@ -3000,7 +3030,7 @@ class CuratorApp:
             or ["0 \u00b7 default device"]
         current_device = config.get("mic_device", 0)
         line, _name = row(
-            "input device",
+            "Input Device",
             "The microphone Curator records your voice commands from.\n"
             "It changes the capture device for the voice listener only - Windows' "
             "own default microphone is left alone. If it points at the wrong "
@@ -3016,7 +3046,7 @@ class CuratorApp:
         by_label = {spec[2]: name for name, spec in sc.HOLD_KEYS.items()}
         chosen_key = config.get("hold_key", "numpad_enter")
         line, _name = row(
-            "hold key",
+            "Hold Key",
             "The push-to-talk key: hold it down, speak, release to send.\n"
             "Curator watches this key with a Windows keyboard hook and swallows it "
             "while its own window is focused, so the key does not also act in the "
@@ -3033,13 +3063,13 @@ class CuratorApp:
 
         global_var = tk.BooleanVar(value=bool(config.get("hold_key_global")))
         line, _name = row(
-            "works from",
+            "Works From",
             "Where the hold key is allowed to start a recording.\n"
             "Off: only while the Curator window is focused - the key behaves "
             "normally everywhere else. On: from any app; the key is not swallowed "
             "there, so the app in front still receives it too.")
         global_widget = tk.Checkbutton(
-            line, text="any app (key keeps working there)",
+            line, text="Any app (key keeps working there)",
             variable=global_var, bg=BG, fg=FG, selectcolor=PANEL2,
             activebackground=BG, activeforeground=FG, highlightthickness=0,
             bd=0, font=("Segoe UI", 8))
@@ -3050,7 +3080,7 @@ class CuratorApp:
                 "other app still receives it.")
 
         line, _name = row(
-            "whisper model",
+            "Whisper Model",
             "The speech-recognition model that turns a recorded clip into text - "
             "it runs on this PC, no account and no cloud.\n"
             "tiny.en is the fastest; base.en copes better with noise and names; "
@@ -3070,7 +3100,7 @@ class CuratorApp:
                       "\u00b7  small.en most accurate, ~4x slower").pack(anchor="w")
 
         line, _name = row(
-            "wake level",
+            "Wake Level",
             "How loud the microphone must be for the listening mic to count sound as "
             "speech (peak level; 900 is the default).\n"
             "At or above it starts a phrase, below it is ignored. Raise it in a "
@@ -3084,7 +3114,7 @@ class CuratorApp:
                 "lower it for a quiet mic.")
 
         line, _name = row(
-            "pause ms",
+            "Pause (ms)",
             "How long you must stop talking before the listening mic sends the clip "
             "(650 ms = 0.65 s is the default).\n"
             "After speech, the listener waits for this much silence and then sends "
@@ -3109,7 +3139,7 @@ class CuratorApp:
             "off for everyday use: it writes a line every second or so. Apply saves "
             "the choice; it takes effect the next time Curator starts.")
         debug_widget = tk.Checkbutton(
-            line, text="open the Debug log at every launch",
+            line, text="Open the Debug log at every launch",
             variable=debug_var, bg=BG, fg=FG, selectcolor=PANEL2,
             activebackground=BG, activeforeground=FG, highlightthickness=0,
             bd=0, font=("Segoe UI", 8))
@@ -3121,7 +3151,7 @@ class CuratorApp:
 
         auto_var = tk.BooleanVar(value=bool(config.get("auto_update")))
         line, _name = row(
-            "auto-update",
+            "Auto-Update",
             "Install newer versions of Curator automatically when one is released.\n"
             "At every launch, in the background, Curator asks GitHub for the newest "
             "version. If it is newer, the code is downloaded and installed ready for "
@@ -3129,7 +3159,7 @@ class CuratorApp:
             "login token, theme (appearance.json), snapshots, backups and personal "
             "edit recipes are never overwritten or deleted.")
         auto_widget = tk.Checkbutton(
-            line, text="install new versions on launch",
+            line, text="Install new versions on launch",
             variable=auto_var, bg=BG, fg=FG, selectcolor=PANEL2,
             activebackground=BG, activeforeground=FG, highlightthickness=0,
             bd=0, font=("Segoe UI", 8))
@@ -3142,7 +3172,7 @@ class CuratorApp:
 
         headless_var = tk.BooleanVar(value=bool(config.get("headless")))
         line, _name = row(
-            "headless",
+            "Headless",
             "Run Curator without a window: voice commands only, with a tray icon.\n"
             "On: every launch starts tray-only. The Curator window never appears - "
             "just its icon in the system tray (same logo). Voice still works "
@@ -3150,7 +3180,7 @@ class CuratorApp:
             "right-click the tray icon -> Exit closes it. Off: launches with the "
             "normal window. Apply saves it; used from the next launch.")
         headless_widget = tk.Checkbutton(
-            line, text="tray only - no window (voice commands)",
+            line, text="Tray only - no window (voice commands)",
             variable=headless_var, bg=BG, fg=FG, selectcolor=PANEL2,
             activebackground=BG, activeforeground=FG, highlightthickness=0,
             bd=0, font=("Segoe UI", 8))
@@ -3220,7 +3250,7 @@ class CuratorApp:
         title.pack(side="left")
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=win.destroy)
         attach_drag(win, head, title)
-        tk.Label(win, text="hold NUM ENTER, say one of these, release \u00b7 Esc closes",
+        tk.Label(win, text="Hold NUM ENTER, say one of these, release \u00b7 Esc closes",
                  bg=BG, fg=MUTED,
                  font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(0, 8))
         body = tk.Frame(win, bg=BG)
@@ -3523,10 +3553,10 @@ class CuratorApp:
         if self._holding:
             self.status.configure(text="Recording", fg=DOT)
         elif not self._mic_ready and not dead_mic:
-            self.status.configure(text="mic starting\u2026", fg=WARN)
+            self.status.configure(text="Mic Starting\u2026", fg=WARN)
         elif dead_mic:
-            text = ("mic off \u00b7 click Mic" if self._mic_retries >= MIC_RETRIES
-                    else "mic off \u00b7 typing still works")
+            text = ("Mic off \u00b7 click Mic" if self._mic_retries >= MIC_RETRIES
+                    else "Mic off \u00b7 typing still works")
             self.status.configure(text=text, fg=WARN)
         else:
             # back to whatever the app last said - usually nothing at all
@@ -3681,7 +3711,7 @@ class CuratorApp:
             # the listener is still compiling; a control file written now would be
             # overwritten by the release, so wait for READY instead
             self._hold_pending = True
-            self.set_status("mic starting \u00b7 hold again in a moment", WARN)
+            self.set_status("Mic starting \u00b7 hold again in a moment", WARN)
             return
         self._holding = True
         self._user_idled = False
@@ -3711,7 +3741,7 @@ class CuratorApp:
             self.debug(f"listener control -> {text}")
         except OSError as exc:  # noqa: BLE001
             self.debug(f"listener control '{text}' failed: {exc}")
-            self.set_status(f"mic control failed \u00b7 {exc}", ERR)
+            self.set_status(f"Mic control failed \u00b7 {exc}", ERR)
 
     def _focus_out(self, _event=None) -> None:
         """Leaving the window must end a hold, or the mic would record forever."""
@@ -3747,7 +3777,7 @@ class CuratorApp:
             self._connecting = True
         self._mic_ready = False
         self._user_idled = False          # an explicit Listen overrides an earlier Idle
-        self.set_status("connecting mic", WARN)
+        self.set_status("Connecting Mic", WARN)
         threading.Thread(target=self._connect_voice, daemon=True).start()
 
     def _connect_voice(self) -> None:
@@ -3781,7 +3811,7 @@ class CuratorApp:
             if message != self._last_mic_error:      # retries must not spam the log
                 self._last_mic_error = message
                 self.events.put(("err", message))
-            self.events.put(("state", ("mic off \u00b7 typing still works", WARN)))
+            self.events.put(("state", ("Mic off \u00b7 typing still works", WARN)))
             return
         self._connecting = False
         self.proc = proc
@@ -4154,7 +4184,7 @@ class CuratorApp:
         active = self._editor_tab if self._editor_tab in EDITOR_TAB_KEYS else "theme"
         self._editor_tab = active
         tab_label = dict(EDITOR_TABS).get(active, "Theme")
-        hint = "unsaved changes stay while you switch tabs \u00b7 Apply saves \u00b7 Close discards"
+        hint = "Unsaved changes stay while you switch tabs \u00b7 Apply saves \u00b7 Close discards"
 
         def rerender() -> None:
             self._editor_body(win)
@@ -4362,20 +4392,22 @@ class CuratorApp:
                 swatch = swatches.get(key)
                 if swatch is not None and swatch.winfo_exists():
                     swatch.configure(bg=chosen, fg=readable_on(chosen),
-                                     text=f"{key} {chosen}", activebackground=chosen,
+                                     text=f"{COLOUR_LABELS.get(key, key)} {chosen}",
+                                     activebackground=chosen,
                                      activeforeground=readable_on(chosen))
 
             for index, key in enumerate(swatch_keys):
                 value = str(pending.get(key, DEFAULTS[key]))
                 cell = tk.Frame(palette, bg=button_edge())
                 cell.grid(row=index // 4, column=index % 4, padx=2, pady=2, sticky="ew")
-                button = tk.Button(cell, text=f"{key} {value}", bg=value,
+                button = tk.Button(cell, text=f"{COLOUR_LABELS.get(key, key)} {value}",
+                                   bg=value,
                                    fg=readable_on(value), width=13, relief="flat", bd=0,
                                    highlightthickness=0, activebackground=value,
                                    activeforeground=readable_on(value), font=fs(7),
                                    cursor="hand2", command=lambda k=key: pick_colour(k))
                 button.pack(fill="x", padx=1, pady=1)
-                tip(button, f"{key}: {value}. Click to pick a new colour - fine-tunes "
+                tip(button, f"{COLOUR_LABELS.get(key, key)}: {value}. Click to pick a new colour - fine-tunes "
                             "the preset without changing its name.")
                 swatches[key] = button
             for col in range(4):
@@ -4386,27 +4418,27 @@ class CuratorApp:
         # ------------------------------------------------------- Background
         elif active == "background":
             heading("BACKGROUND STYLE", first=True)
-            chips("style", [("silk", "Silk"), ("aurora", "Aurora"), ("bloom", "Bloom"),
+            chips("Style", [("silk", "Silk"), ("aurora", "Aurora"), ("bloom", "Bloom"),
                             ("waves", "Waves"), ("nebula", "Nebula"),
                             ("gradient", "Gradient")], "bg_style",
                   "The backdrop art style drawn behind the glass panels.")
-            chips("glow colours", [("album", "Album art"), ("preset", "Preset"),
+            chips("Glow Colours", [("album", "Album art"), ("preset", "Preset"),
                                    ("custom", "Custom hue")], "palette_source",
                   "Where the three glow colours come from: pulled from the current "
                   "album cover, the preset's own accents, or a hue you pick.")
-            sliders([("custom_hue", "Custom hue", 0, 360,
+            sliders([("custom_hue", "Custom Hue", 0, 360,
                       "Hue used when glow colours = Custom hue (0 red, 120 green, "
                       "240 blue, 265 violet).", "\u00b0")])
-            chips("preset glows", [(k, PRESETS[k]["name"]) for k in PRESET_ORDER], None,
+            chips("Preset Glows", [(k, PRESETS[k]["name"]) for k in PRESET_ORDER], None,
                   "Load a preset's glow colours (and background style).",
                   on_choose=lambda k: preset_backdrop(pending, k))
             hint_label("Mono Contrast always keeps a flat black background.")
             heading("GLASS & EFFECTS")
             sliders([
-                ("glass_opacity", "Glass opacity", 20, 100,
+                ("glass_opacity", "Glass Opacity", 20, 100,
                  "How solid the panels look: 100 = solid, lower lets more of the "
                  "backdrop tint show through.", "%"),
-                ("backdrop_dim", "Backdrop dim", 0, 85,
+                ("backdrop_dim", "Backdrop Dim", 0, 85,
                  "Darkens the backdrop behind the panels so text stays readable.", "%"),
                 ("backdrop_blur", "Blur", 0, 40, "Softens the backdrop art.", " px"),
                 ("grain", "Grain", 0, 30, "Subtle film grain over the backdrop.", "%"),
@@ -4416,22 +4448,22 @@ class CuratorApp:
                 ("contrast", "Contrast", 40, 160, "Backdrop contrast.", "%"),
                 ("vignette", "Vignette", 0, 100,
                  "Darkens the corners of the backdrop.", "%"),
-                ("pattern_size", "Pattern size", 40, 200,
+                ("pattern_size", "Pattern Size", 40, 200,
                  "Scale of the style's ribbons, waves or star field.", "%"),
                 ("particles", "Particles", 0, 100,
                  "Amount/brightness of the stars in the Nebula style.", "%"),
             ])
             heading("MOTION")
-            dropdown("pattern_direction", "pattern direction",
+            dropdown("pattern_direction", "Pattern Direction",
                      [("normal", "Normal"), ("reverse", "Reverse")],
                      "Which way animated ribbons and waves drift in the motion frames.")
-            dropdown("motion", "motion", [(m, m.capitalize()) for m in MOTION_MODES],
+            dropdown("motion", "Motion", [(m, m.capitalize()) for m in MOTION_MODES],
                      "Background drift while music plays and Curator is focused: Off, "
                      "Subtle or Full (a few pre-rendered frames, low CPU).")
             heading("CUSTOM BACKGROUND PICTURE")
             line = tk.Frame(body, bg=BG)
             line.pack(fill="x", padx=14, pady=2)
-            name = tk.Label(line, text="picture", bg=BG, fg=MUTED, width=15, anchor="w",
+            name = tk.Label(line, text="Picture", bg=BG, fg=MUTED, width=15, anchor="w",
                             font=fs(8))
             name.pack(side="left")
             tip(name, "Optional picture shown instead of the gradient behind the glass. "
@@ -4464,7 +4496,7 @@ class CuratorApp:
             heading("WINDOW", first=True)
             line = tk.Frame(body, bg=BG)
             line.pack(fill="x", padx=14, pady=2)
-            name = tk.Label(line, text="window size", bg=BG, fg=MUTED, width=15, anchor="w",
+            name = tk.Label(line, text="Window Size", bg=BG, fg=MUTED, width=15, anchor="w",
                             font=fs(8))
             name.pack(side="left")
             tip(name, "Window size as WIDTHxHEIGHT pixels, e.g. 600x360. Minimum "
@@ -4484,14 +4516,14 @@ class CuratorApp:
                                   width=8, padx=2)
             tip(cmp_btn, "Compact size: 500 x 284.")
             heading("BEHAVIOUR")
-            dropdown("position", "position",
+            dropdown("position", "Position",
                      [(p, ("Last spot" if p == "last" else p.replace("-", " ").title()))
                       for p in POSITIONS],
                      "Where the window opens on the primary monitor: centre, a corner, "
                      "or the last spot you dragged it to. Used on Apply and at launch.")
-            toggle("always_on_top", "always on top",
+            toggle("always_on_top", "Always on Top",
                    "Keep Curator above other windows.", "on")
-            toggle("vinyl", "vinyl deck",
+            toggle("vinyl", "Vinyl Deck",
                    "Show a static vinyl record beside the album cover. Purely visual.",
                    "on")
             hint_label("Window size and position apply when you press Apply. "
@@ -4500,19 +4532,19 @@ class CuratorApp:
         # --------------------------------------------------------- General
         elif active == "general":
             heading("CLOCK CALLOUT", first=True)
-            toggle("show_clock", "show clock",
+            toggle("show_clock", "Show Clock",
                    "Show the local time in the header's top-left corner, e.g. 6:10 PM.",
                    "on")
-            toggle("show_date", "show date",
+            toggle("show_date", "Show Date",
                    "Show the date under the time, e.g. 12/29/26.", "on")
-            dropdown("clock_size", "clock size",
+            dropdown("clock_size", "Clock Size",
                      [(s, s.capitalize()) for s in CLOCK_SIZES],
                      "Text size of the clock and date callout: small, medium or large.")
             hint_label("The clock follows the Windows clock and time zone - 12-hour with "
                        "no leading zero (6:10 PM) and the date as M/D/YY (12/29/26). "
                        "It ticks every second.")
             heading("MOTION FRAME RATE")
-            dropdown("motion_fps", "frame rate",
+            dropdown("motion_fps", "Frame Rate",
                      [(10, "10 fps"), (15, "15 fps"), (30, "30 fps")],
                      "How many backdrop frames per second play while Motion is running "
                      "(turn Motion on under Background).")
@@ -4523,12 +4555,12 @@ class CuratorApp:
         # ---------------------------------------------------------- Access
         elif active == "access":
             heading("TEXT & CONTRAST", first=True)
-            chips("text scale", [(s, f"{s}%") for s in TEXT_SCALES], "text_scale",
+            chips("Text Scale", [(s, f"{s}%") for s in TEXT_SCALES], "text_scale",
                   "Scales every font in the Curator window and panels: 100% is normal, "
                   "150% is the largest. Takes effect on Apply.")
             line = tk.Frame(body, bg=BG)
             line.pack(fill="x", padx=14, pady=1)
-            name = tk.Label(line, text="high contrast", bg=BG, fg=MUTED, width=15,
+            name = tk.Label(line, text="High Contrast", bg=BG, fg=MUTED, width=15,
                             anchor="w", font=fs(8))
             name.pack(side="left")
             hc_tip = ("Switches to the Mono Contrast preset: flat black background, "
@@ -4555,23 +4587,23 @@ class CuratorApp:
                                     font=fs(8), command=hc_changed)
             hc_box.pack(side="left")
             tip(hc_box, hc_tip)
-            toggle("reduced_motion", "reduced motion",
+            toggle("reduced_motion", "Reduced Motion",
                    "Stop all background drift, even while music plays and the window "
                    "is focused.", "on")
-            toggle("larger_buttons", "larger buttons",
+            toggle("larger_buttons", "Larger Buttons",
                    "Bigger toolbar, transport and header buttons with a larger label "
                    "font.", "on")
-            toggle("strong_focus", "strong focus ring",
+            toggle("strong_focus", "Strong Focus Ring",
                    "Brighter outline around the card, log and input box so the focused "
                    "panel is easy to see.", "on")
-            toggle("cb_safe", "colour-blind safe",
+            toggle("cb_safe", "Colour-Blind Safe",
                    "Use colour-blind-safe colours for OK, error and warning feedback "
                    "instead of green, red and amber.", "on")
-            toggle("extended_tooltips", "extended tooltips",
+            toggle("extended_tooltips", "Extended Tooltips",
                    "Hover explanations on the toolbar, transport buttons and every "
                    "setting name in this editor.", "on")
             heading("ACTIVITY LOG")
-            chips("log rows", [(n, f"{n} rows") for n in LOG_ROW_CHOICES], "log_rows",
+            chips("Log Rows", [(n, f"{n} rows") for n in LOG_ROW_CHOICES], "log_rows",
                   "How many rows the compact log shows (5, 10 or 99). The Log button "
                   "always expands up to 99 entries.")
             heading("SHORTCUTS")
@@ -4973,15 +5005,18 @@ class CuratorApp:
         card = self.right.winfo_width()
         gap = self._track_font.measure("n") * TITLE_GAP_CHARS
         budget = max(0, int(card * NEXT_SHARE) - NEXT_ART - 5)    # up-next text room
+        next_shown = (QUEUE_EMPTY_TITLE if self._next_title == QUEUE_EMPTY
+                      else self._next_title)
         for widget, text, font in (
-                (self.next_title, self._next_title, self._next_font),
+                (self.next_title, next_shown, self._next_font),
                 (self.next_artist, self._next_artist, self._next_artist_font)):
             fitted = clip_text(text, font, budget)
             if widget.cget("text") != fitted:
                 widget.configure(text=fitted)
         self.root.update_idletasks()          # the up-next block just changed width
         room = max(0, self.next_block.winfo_x() - gap)
-        now = clip_text(self._now_title, self._track_font, room)
+        shown = NO_TRACK_TITLE if self._now_title == NO_TRACK else self._now_title
+        now = clip_text(shown, self._track_font, room)
         if self.track.cget("text") != now:
             self.track.configure(text=now)
 
@@ -4990,7 +5025,8 @@ class CuratorApp:
                         or data["artists"] != self._now_artist)
         self._now_title = data["title"]
         self._now_artist = data["artists"]
-        self.track.configure(text=data["title"])
+        self.track.configure(text=NO_TRACK_TITLE if data["title"] == NO_TRACK
+                             else data["title"])
         self.artist.configure(text=data["artists"])
         if data.get("uri") and (not self._track_history
                                 or self._track_history[-1][0] != data["uri"]):
@@ -5055,7 +5091,7 @@ class CuratorApp:
         position = max(1, int(data.get("position") or 1))
         self.next_caption.configure(
             text=f"Up Next... [{position}/{total}]" if total else "Up Next...")
-        new_title = data.get("title") or "queue empty"
+        new_title = data.get("title") or QUEUE_EMPTY
         new_artist = data.get("artists") or ""
         text_changed = (new_title != self._next_title or new_artist != self._next_artist)
         self._next_title, self._next_artist = new_title, new_artist
@@ -5065,7 +5101,8 @@ class CuratorApp:
             label = f" [{position}/{total}]" if total else ""
             self.debug(f"up next: {self._next_title!r}"
                        f"{(' - ' + self._next_artist) if self._next_artist else ''}{label}")
-        self.next_title.configure(text=self._next_title)
+        self.next_title.configure(
+            text=QUEUE_EMPTY_TITLE if self._next_title == QUEUE_EMPTY else self._next_title)
         self.next_artist.configure(text=self._next_artist)
         if text_changed:
             self._fit_soon()

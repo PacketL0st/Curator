@@ -44,6 +44,7 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | --- | --- |
 | **clock** | top-left of the header: the local time (e.g. `6:10 PM`, 12-hour, no leading zero) in a modern geometric face, sitting right above the date (e.g. `12/29/26`), ticking every second from the Windows clock and time zone. Show/hide the time and date and pick Small / Medium / Large under **Theme ▸ General** |
 | **cover** | current album art, left of the title. Spans from the top of the title down to the bottom of the progress bar |
+| **track title** | the song playing, or `Nothing Playing` while nothing is on; the up-next block shows `Queue Empty` when nothing follows |
 | **progress bar** | white fill up to a small black playhead. The current time sits above the playhead; the full track length is printed in white at the far right. The bar stops just short of the total |
 | **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off. Sits left of the window controls, 24 px across |
 | **`-` / `x`** | header window controls: bare glyphs that blend into the header (no boxes) and brighten on hover. `-` minimises, `x` closes Curator |
@@ -61,7 +62,13 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 The six button boxes and the three transport boxes on the toolbar all share one
 height (20 px) with even 5 px gaps, so the row lines up top and bottom. The rounded
 panel corners and their 1 px rim are drawn 3x supersampled and scaled down, so the
-curves are smooth instead of pixel-stepped.
+curves are smooth instead of pixel-stepped. A 5 px gap separates the player card
+panel from the log shell below it, so the two panels never touch.
+
+Text follows one rule: standalone labels, buttons, placeholders and setting names
+are **Title Case** (`Nothing Playing`, `Queue Empty`, `Show Clock`), while feedback
+lines and other sentences keep sentence case with a capital first letter (`Playing
+Velvet Static`).
 
 ### Appearance (`Theme` button)
 
@@ -225,7 +232,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (49),
-`test_matcher.py` (8), `test_gui_smoke.py` (82), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (8), `test_gui_smoke.py` (86), plus `py -3 curator\curator.py selftest`.
 The GUI tests park every window far off-screen before it is first shown, so a
 test run never flashes a window on the desktop (`CURATOR_SHOW_TEST_WINDOWS=1`
 puts them back on screen when working on visuals).
@@ -259,7 +266,7 @@ puts them back on screen when working on visuals).
 | `py ...` says "Python was not found" | use `py -3` - bare `py` with a script argument hits the Microsoft Store stub on some PCs |
 | Command runs but the card lags | it should not - a command wakes the poller straight away; between commands it settles to 2.5 s (fast 0.8 s for 30 s after any command, player button or track change). Check `doctor` if it still lags |
 | Wrong song plays | say the artist too (`play worth it corbin`), or add it to a playlist (library wins) |
-| `Up Next` says "queue empty" | nothing is queued and nothing follows (single track, no playlist) |
+| `Up Next` says "Queue Empty" | nothing is queued and nothing follows (single track, no playlist) |
 | `back` / `prev` errors or does nothing | Spotify refuses `previous` at the start of a playlist, so the app replays the song it saw you on before, by URI. If it says nothing to go back to, there is no earlier song this session |
 | Any "Spotify refused" message | `py -3 curator.py doctor` prints the device and what Spotify is refusing right now (`refuses now: pausing, skipping_prev, ...`) |
 | "Spotify rate limit: too many requests - try again in ..." | Spotify locked the app for the time shown (429 `QUOTA_EXCEEDED`). Curator sends nothing until it expires - wait it out; sending early only extends the lock. Voice activation and local commands keep working |
