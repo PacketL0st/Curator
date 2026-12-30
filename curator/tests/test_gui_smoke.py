@@ -1254,6 +1254,176 @@ class WindowSmokeTests(unittest.TestCase):
                 gui.APPEARANCE = old_path
                 gui.load_appearance()
 
+    def test_editor_opens_to_the_right_and_top_aligned_on_every_tab(self):
+        # The editor used to be centred on the curator vertically, so every tab
+        # (each a different height) made it jump up and down and never line up
+        # with the curator. It now hugs the curator's right edge with its top
+        # edge in line, on open and on every tab click.
+        class FakeAnchor:
+            def winfo_rootx(self):
+                return gui.virtual_screen()[0] + 1000
+
+            def winfo_rooty(self):
+                return gui.virtual_screen()[1] + 1000
+
+            def winfo_width(self):
+                return 600
+
+            def winfo_height(self):
+                return 360
+
+            def winfo_exists(self):
+                return True
+
+        anchor = FakeAnchor()
+        x, y = gui.panel_beside(anchor, 460, 500, "right", align="top")
+        self.assertEqual(x, anchor.winfo_rootx() + 600 + 10)
+        self.assertEqual(y, anchor.winfo_rooty(), "top edge in line with the curator")
+        _x, centred = gui.panel_beside(anchor, 460, 500, "right")
+        self.assertEqual(centred, anchor.winfo_rooty() + (360 - 500) // 2,
+                         "the default stays centred for the other panels")
+        self.app.open_editor()
+        win = self.app.editor
+        self.root.update()
+        for key, _label in gui.EDITOR_TABS:
+            self.app._editor_switch(key, win)
+            self.root.update()
+            cx, cy, cw, _ch = gui.window_rect(self.root)
+            ex, ey, _ew, _eh = gui.window_rect(win)
+            self.assertEqual(ey, cy, f"{key}: top edge must stay in line with the curator")
+            self.assertEqual(ex, cx + cw + 10, f"{key}: must sit to the right of the curator")
+        self.app.close_editor()
+
+    def test_editor_tab_frames_are_cached_not_rebuilt(self):
+        # Rebuilding every widget and re-placing the window per tab click was the
+        # lag (150-370 ms). A visited tab's frame is kept - still mapped - and a
+        # click only raises it; the chrome (tab buttons, footer) is not rebuilt.
+        self.app.open_editor()
+        win = self.app.editor
+        self.root.update()
+        ui = self.app._editor_ui
+        theme_frame = ui["frames"]["theme"]
+        theme_btn = ui["tab_btns"]["theme"]
+        fills: list = []
+        real_fill = self.app._editor_fill_tab
+        self.app._editor_fill_tab = lambda *a: (fills.append(a[2]), real_fill(*a))
+        try:
+            self.app._editor_switch("general", win)
+            self.root.update()
+            general_frame = ui["frames"]["general"]
+            self.app._editor_switch("theme", win)
+            self.root.update()
+            self.assertEqual(fills, ["general"], "only a tab's first visit builds it")
+            self.assertIs(ui["frames"]["theme"], theme_frame, "the same frame is reused")
+            self.assertIs(ui["tab_btns"]["theme"], theme_btn, "chrome is not rebuilt")
+            self.assertTrue(theme_frame.winfo_ismapped())
+            self.assertTrue(general_frame.winfo_exists(), "the other tab stays cached")
+            host = ui["host"]
+            self.assertIs(host.winfo_children()[-1], theme_frame,
+                          "the active tab is raised to the top of the stack")
+            self.app._editor_switch("general", win)
+            self.root.update()
+            self.assertIs(host.winfo_children()[-1], general_frame)
+        finally:
+            self.app._editor_fill_tab = real_fill
+            self.app.close_editor()
+
+    def test_preview_checkbox_shows_changes_live_without_saving(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old_path = gui.APPEARANCE
+            path = Path(folder) / "appearance.json"
+            path.write_text(json.dumps(self._default_appearance()), encoding="utf-8")
+            gui.APPEARANCE = path
+            try:
+                self.app.theme = gui.load_appearance()
+                self.app.open_editor()
+                win = self.app.editor
+                self.root.update()
+
+                def preview_box():
+                    boxes = [w for w in self._widgets(win)
+                             if isinstance(w, tk.Checkbutton)]
+                    return next((b for b in boxes
+                                 if b.cget("text") == "Preview changes live"), None)
+
+                box = preview_box()
+                self.assertIsNotNone(box, "the Preview checkbox sits at the bottom")
+                self.assertIsNotNone(getattr(box, "_tooltip", None))
+                before = path.read_text(encoding="utf-8")
+                saved_accent = self.app.theme["accent"]
+                box.invoke()                        # tick: preview on
+                self.assertTrue(self.app._editor_preview)
+                self.app._editor_pending["accent"] = "#ff8800"
+                self.app._editor_preview_now()
+                self.root.update()
+                self.assertEqual(gui.ACCENT, "#ff8800",
+                                 "the window is painted with the pending accent")
+                self.assertEqual(self.app.theme["accent"], "#ff8800")
+                self.assertEqual(path.read_text(encoding="utf-8"), before,
+                                 "a preview must never save appearance.json")
+                box = preview_box()                 # (the shell was restyled)
+                self.assertIsNotNone(box)
+                box.invoke()                        # untick: saved theme comes back
+                self.root.update()
+                self.assertFalse(self.app._editor_preview)
+                self.assertEqual(self.app.theme["accent"], saved_accent)
+                self.assertEqual(gui.ACCENT, saved_accent)
+                self.assertEqual(self.app._editor_pending["accent"], "#ff8800",
+                                 "the unsaved edit stays in the panel")
+                self.assertEqual(path.read_text(encoding="utf-8"), before)
+            finally:
+                self.app.close_editor()
+                gui.APPEARANCE = old_path
+                self.app.theme = gui.load_appearance()
+
+    def test_panel_headers_have_no_bullet(self):
+        def texts(widget):
+            out = []
+            for item in self._widgets(widget):
+                try:
+                    out.append(str(item.cget("text")))
+                except tk.TclError:
+                    pass
+            return out
+
+        self.app.open_editor()
+        for key, _label in gui.EDITOR_TABS:
+            self.app._editor_switch(key, self.app.editor)
+        editor_texts = texts(self.app.editor)
+        self.assertIn("Appearance", editor_texts)
+        self.assertEqual([t for t in editor_texts if "\u25cf" in t], [],
+                         "no bullet in the Appearance header")
+        self.app.open_shortcuts()
+        shortcut_texts = texts(self.app.shortcuts_win)
+        self.assertIn("Keyboard shortcuts", shortcut_texts)
+        self.assertFalse([t for t in shortcut_texts if "\u25cf" in t])
+        self.app._close_shortcuts(self.app.shortcuts_win)
+        self.app.open_commands()
+        command_texts = texts(self.app.commands_win)
+        self.assertIn("Commands", command_texts)
+        self.assertFalse([t for t in command_texts if "\u25cf" in t])
+        self.app.commands_win.destroy()
+        self.app.open_settings()
+        self.root.update()
+        settings_texts = texts(self.app.settings_win)
+        self.assertIn("Settings", settings_texts)
+        self.assertFalse([t for t in settings_texts if "\u25cf" in t])
+        self.app.settings_win.destroy()
+        old_log, gui.DEBUG_LOG = gui.DEBUG_LOG, None
+        with tempfile.TemporaryDirectory() as folder:
+            gui.DEBUG_LOG = Path(folder) / "debug.log"
+            try:
+                self.app.toggle_debug()
+                self.root.update()
+                debug_texts = texts(self.app._debug_win)
+                self.assertIn("Debug", debug_texts)
+                self.assertFalse([t for t in debug_texts if "\u25cf" in t])
+            finally:
+                if self.app._debug_on:
+                    self.app.stop_debug()
+                gui.DEBUG_LOG = old_log
+        self.app.close_editor()
+
     def test_shortcuts_panel_opens(self):
         self.app.open_shortcuts()
         self.root.update()

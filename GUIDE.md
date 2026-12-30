@@ -75,11 +75,26 @@ Velvet Static`).
 
 ### Appearance (`Theme` button)
 
-Opens beside the curator on its right (borderless panel, drag by its header, `Esc`
-or its **✕** closes). Five tabs; unsaved edits stay while you switch tabs, **Apply**
-saves and redraws the whole window while leaving the panel open so you can test back
-to back, **Close** discards, **Reset tab** / **Reset all** fill the defaults until
-Apply. Every setting name has a hover tooltip.
+Opens to the right of the curator, top edge in line with the curator's top edge, and
+stays in line on every tab click (borderless panel, drag by its header, `Esc` or its
+**✕** closes). Five tabs; unsaved edits stay while you switch tabs, **Apply** saves
+and redraws the whole window while leaving the panel open so you can test back to
+back, **Close** discards, **Reset tab** / **Reset all** fill the defaults until Apply.
+Every setting name has a hover tooltip.
+
+- **Preview changes live** (checkbox at the bottom, above Apply): while ticked, every
+  change on any tab is shown in the Curator window straight away - in memory only,
+  nothing is written to `appearance.json`. **Apply** still saves. Unticking it, or
+  closing the panel, puts the saved theme back; the edits stay in the panel so you
+  can tick it again or Apply them later. A preview never moves the window (the
+  Position setting only acts on Apply).
+- Tabs are built the first time you open them and then kept, still mapped, behind
+  each other: clicking between already-opened tabs just raises the other one, which
+  is near-instant (about 5-10 ms instead of the 150-370 ms it took to rebuild every
+  widget per click). The panel keeps the size of the largest tab opened so far, so
+  the Apply / Preview row stays put instead of jumping up and down per tab.
+- Panel headers (Appearance, Commands, Settings, Debug, Keyboard shortcuts) are plain
+  titles - no leading bullet.
 
 | Tab | What you can change |
 | --- | --- |
@@ -235,7 +250,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (49),
-`test_matcher.py` (8), `test_gui_smoke.py` (87), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (8), `test_gui_smoke.py` (91), plus `py -3 curator\curator.py selftest`.
 The GUI tests park every window far off-screen before it is first shown, so a
 test run never flashes a window on the desktop (`CURATOR_SHOW_TEST_WINDOWS=1`
 puts them back on screen when working on visuals).

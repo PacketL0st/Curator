@@ -252,10 +252,6 @@ def load_appearance() -> dict:
     look instead of half-old colours. Every value is validated: hand-edited JSON
     can never crash the window.
     """
-    global BG, PANEL, PANEL2, FG, MUTED, ACCENT, ACCENT2, OK, ERR, WARN, DOT
-    global HEADER_BG, LOG_BG, ENTRY_BG
-    global ART_SIZE, WINDOW, FONT_SIZE
-    global TEXT_SCALE, LARGER_BUTTONS, STRONG_FOCUS, EXTENDED_TOOLTIPS, LOG_ROWS
     data = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
     stored: dict = {}
     try:
@@ -326,6 +322,21 @@ def load_appearance() -> dict:
     data["window"], _clamped = fit_geometry(str(data.get("window") or DEFAULTS["window"]))
 
     # --- derived colours: glass opacity lightens the solid panels toward the backdrop
+    apply_theme_globals(data)
+    return data
+
+
+def apply_theme_globals(data: dict) -> None:
+    """Set the module's theme globals from a validated appearance dict.
+
+    Split out of load_appearance() so the editor's live Preview can paint the
+    window with the pending copy WITHOUT writing appearance.json - Apply is still
+    the only thing that saves.
+    """
+    global BG, PANEL, PANEL2, FG, MUTED, ACCENT, ACCENT2, OK, ERR, WARN, DOT
+    global HEADER_BG, LOG_BG, ENTRY_BG
+    global ART_SIZE, WINDOW, FONT_SIZE
+    global TEXT_SCALE, LARGER_BUTTONS, STRONG_FOCUS, EXTENDED_TOOLTIPS, LOG_ROWS
     BG = data["bg"]
     # blend(fg, bg, t): t=0 gives bg. 14% accent mixed into the window background.
     tint = blend(data["accent"], data["bg"], 0.14)
@@ -349,7 +360,6 @@ def load_appearance() -> dict:
     STRONG_FOCUS = bool(data["strong_focus"])
     EXTENDED_TOOLTIPS = bool(data["extended_tooltips"])
     LOG_ROWS = int(data["log_rows"])
-    return data
 
 
 def preset_backdrop(theme: dict, key: str) -> None:
@@ -1488,12 +1498,17 @@ def fit_geometry(geometry: str) -> "tuple[str, bool]":
     return fitted, fitted != f"{width}x{height}"
 
 
-def strip_frame(win: tk.Misc) -> None:
+def strip_frame(win: tk.Misc) -> bool:
     """Remove the OS title bar and thick frame, keeping the taskbar button.
 
     overrideredirect() would also remove the taskbar entry, so the styles are
     stripped directly instead: no caption, no resize frame, still minimisable.
+    Done once per window: repeating it (the editor is re-placed on every tab
+    click) makes Windows recalculate the frame and repaint the whole window.
+    Returns True when this call is what stripped the frame.
     """
+    if getattr(win, "_frame_stripped", False):
+        return False
     try:
         import ctypes
 
@@ -1506,8 +1521,10 @@ def strip_frame(win: tk.Misc) -> None:
         style = user32.GetWindowLongW(hwnd, GWL_STYLE)
         user32.SetWindowLongW(hwnd, GWL_STYLE, style & ~(WS_CAPTION | WS_THICKFRAME))
         user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0020 | 0x0001 | 0x0004)
+        win._frame_stripped = True      # noqa: SLF001 - marker on our own Tk window
+        return True
     except Exception:  # noqa: BLE001 - borderless is cosmetic
-        pass
+        return False
 
 
 def set_app_id() -> None:
@@ -1585,14 +1602,17 @@ def virtual_screen() -> "tuple[int, int, int, int]":
 
 
 def panel_beside(anchor: tk.Misc, width: int, height: int,
-                 prefer: str = "right") -> "tuple[int, int]":
+                 prefer: str = "right", align: str = "center") -> "tuple[int, int]":
     """Top-left corner for a panel that hugs `anchor` without ever covering it.
 
-    The panel stands `gap` px off the anchor and is centred on the anchor
-    vertically (not on the screen), so it stays level with the curator wherever
-    the curator sits. If the preferred side would run off the desktop the other
-    side is used; if neither fits - only when the panel is wider than the whole
-    desktop - it is clamped into the screen.
+    The panel stands `gap` px off the anchor. `align="center"` centres it on
+    the anchor vertically (not on the screen), so it stays level with the
+    curator wherever the curator sits; `align="top"` lines its top edge up with
+    the anchor's top edge - the Appearance editor uses that because each tab is
+    a different height and centring made it jump up and down per tab, never in
+    line with the curator. If the preferred side would run off the desktop the
+    other side is used; if neither fits - only when the panel is wider than the
+    whole desktop - it is clamped into the screen.
     """
     gap = 10
     vx, vy, vw, vh = virtual_screen()
@@ -1604,30 +1624,41 @@ def panel_beside(anchor: tk.Misc, width: int, height: int,
               if edge >= vx + 8 and edge + width <= vx + vw - 8), None)
     if x is None:                          # no room either side: stay on screen
         x = max(vx + 8, min(order[0], vx + vw - width - 8))
-    y = ay + (ah - height) // 2            # level with the curator
+    if align == "top":
+        y = ay                             # in line with the curator's top edge
+    else:
+        y = ay + (ah - height) // 2        # level with the curator
     y = max(vy + 8, min(y, vy + vh - height - 60))
     return x, y
 
 
 def panel_place(window: tk.Misc, width: int, height: int, side: str = "left",
-                anchor: "tk.Misc | None" = None) -> None:
+                anchor: "tk.Misc | None" = None, align: str = "center") -> None:
     """Park a secondary window beside the curator, or on a screen half.
 
-    With `anchor` the panel hugs that window - centred on it vertically, `gap`
-    px away - so it is close to the curator and never covers it. Without an
-    anchor it falls back to the old quarter/three-quarter screen split.
+    With `anchor` the panel hugs that window - `gap` px away and centred on it
+    vertically (or top-aligned with `align="top"`) - so it is close to the
+    curator and never covers it. Without an anchor it falls back to the old
+    quarter/three-quarter screen split.
     """
     screen_w = window.winfo_screenwidth()
     screen_h = window.winfo_screenheight() - 70      # keep the taskbar visible
     width = max(200, min(int(width), screen_w - 16))
     height = max(150, min(int(height), screen_h))
     if anchor is not None and anchor.winfo_exists():
-        x, y = panel_beside(anchor, width, height, side)
+        x, y = panel_beside(anchor, width, height, side, align)
     else:
         centre = screen_w * (0.25 if side == "left" else 0.75)
         x = int(centre - width / 2)
         x = max(8, min(x, screen_w - width - 8))
         y = max(8, (screen_h - height) // 2)
+    try:
+        if window_rect(window) == (x, y, width, height):
+            # already exactly there (the editor re-places on every tab click):
+            # re-issuing geometry() alone cost 40-90 ms of full-window repaint
+            return
+    except Exception:  # noqa: BLE001 - not mapped yet: fall through and place it
+        pass
     window.geometry(f"{width}x{height}+{x}+{y}")
     window.update_idletasks()          # maps the panel and lets Tk write its own style
     strip_frame(window)                # then drop the caption: panels are borderless too
@@ -1876,6 +1907,10 @@ class CuratorApp:
         self._editor_pending = None      # unsaved Appearance edits while the panel is open
         self._editor_tab = "theme"       # active Appearance tab
         self._editor_warning = ""
+        self._editor_ui = None           # editor chrome + cached tab frames (see _editor_body)
+        self._editor_preview = False     # "Preview changes live" checkbox (this session)
+        self._preview_after = None       # scheduled live-preview redraw (after id)
+        self._preview_live = False       # window currently shows an unsaved preview
         self._hc_restore = "nebula"      # preset to return to when High contrast is unticked
         self._art_colors: list = []      # glow colours extracted from the album art
         self._stage_cache: dict = {}     # rendered window images by key
@@ -2938,12 +2973,10 @@ class CuratorApp:
         self._debug_win = win
         head = tk.Frame(win, bg=BG)
         head.pack(fill="x", padx=8, pady=(7, 3))
-        bullet = tk.Label(head, text="\u25cf", bg=BG, fg=ACCENT2, font=("Segoe UI", 10))
-        bullet.pack(side="left")
-        caption = tk.Label(head, text=" Debug", bg=BG, fg=FG, font=("Segoe UI", 11, "bold"))
+        caption = tk.Label(head, text="Debug", bg=BG, fg=FG, font=("Segoe UI", 11, "bold"))
         caption.pack(side="left")
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.stop_debug)
-        attach_drag(win, head, caption, bullet)
+        attach_drag(win, head, caption)
         tk.Label(win, text="Live \u00b7 what Curator is doing right now "
                            "\u00b7 also saved to snapshots/debug.log",
                  bg=BG, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w", padx=11, pady=(0, 4))
@@ -3040,12 +3073,10 @@ class CuratorApp:
 
         head = tk.Frame(win, bg=BG)
         head.pack(fill="x", padx=8, pady=(7, 3))
-        bullet = tk.Label(head, text="\u25cf", bg=BG, fg=ACCENT2, font=("Segoe UI", 10))
-        bullet.pack(side="left")
-        caption = tk.Label(head, text=" Settings", bg=BG, fg=FG, font=("Segoe UI", 11, "bold"))
+        caption = tk.Label(head, text="Settings", bg=BG, fg=FG, font=("Segoe UI", 11, "bold"))
         caption.pack(side="left")
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=win.destroy)
-        attach_drag(win, head, caption, bullet)
+        attach_drag(win, head, caption)
 
         body = tk.Frame(win, bg=BG)
         body.pack(padx=10, pady=(2, 4))
@@ -3300,7 +3331,7 @@ class CuratorApp:
         win.transient(self.root)
         head = tk.Frame(win, bg=BG)
         head.pack(fill="x", padx=14, pady=(10, 3))
-        title = tk.Label(head, text="\u25cf Commands", bg=BG, fg=FG,
+        title = tk.Label(head, text="Commands", bg=BG, fg=FG,
                          font=("Segoe UI", 13, "bold"))
         title.pack(side="left")
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=win.destroy)
@@ -3632,7 +3663,10 @@ class CuratorApp:
         if not BORDERLESS or self.headless:
             return
         try:
-            strip_frame(self.root)
+            if not strip_frame(self.root):
+                # already borderless (a rebuild re-schedules this): nothing to do,
+                # and re-placing here would move the window after a live Preview
+                return
             # the frame's pixels went to the client area: re-issue the exact rect
             place(self.root, WINDOW, position=self.theme.get("position", "center"),
                   last=(self.theme.get("last_x", -1), self.theme.get("last_y", -1)))
@@ -4185,25 +4219,45 @@ class CuratorApp:
             self._editor_tab = "theme"
         self._editor_pending = copy.deepcopy(self.theme)
         self._editor_warning = ""
+        self._editor_ui = None             # a new window starts with no cached tabs
+        self._preview_live = False
         self._editor_body(win)
         self._place_editor(win)           # panel_place strips the frame
         win.protocol("WM_DELETE_WINDOW", self.close_editor)
         win.bind("<Escape>", lambda _e: self.close_editor())
 
     def close_editor(self) -> None:
-        """Close the editor; anything not Applied is discarded."""
+        """Close the editor; anything not Applied is discarded (live preview too)."""
+        if self._preview_after:
+            try:
+                self.root.after_cancel(self._preview_after)
+            except Exception:  # noqa: BLE001 - already fired
+                pass
+            self._preview_after = None
         if self.editor is not None and self.editor.winfo_exists():
             self.editor.destroy()
         self.editor = None
         self._editor_pending = None
         self._editor_warning = ""
+        self._editor_ui = None
+        if getattr(self, "_preview_live", False):
+            # Preview painted the window without saving: put the saved theme back
+            self._preview_live = False
+            self.theme = load_appearance()
+            self.rebuild()
 
     def _place_editor(self, win: tk.Toplevel) -> None:
-        """Hug the curator's right edge with the editor, sized to its content."""
+        """Hug the curator's right edge, top-aligned with it, sized to its content.
+
+        Top-aligned rather than centred: every tab is a different height and
+        centring made the panel jump up and down on each tab click, so it never
+        stayed in line with the curator. With the top edge pinned to the
+        curator's top edge it lines up whichever tab is showing.
+        """
         win.update_idletasks()
         # sized to the content itself: a fixed floor used to clip the last row
         panel_place(win, win.winfo_reqwidth(), win.winfo_reqheight(), "right",
-                    anchor=self.root)
+                    anchor=self.root, align="top")
 
     def _editor_switch(self, key: str, win: tk.Toplevel) -> None:
         """Tab click: unsaved edits stay in self._editor_pending while redrawing."""
@@ -4214,7 +4268,7 @@ class CuratorApp:
         self._place_editor(win)
 
     def _editor_body(self, win: tk.Toplevel) -> None:
-        """(Re)draw the active Appearance tab from the unsaved pending copy.
+        """(Re)draw the Appearance editor chrome and the active tab from pending.
 
         Five tabs: Theme (presets + colour swatches), Background (style, glow
         colours, glass/effects sliders, custom picture), Player (window size,
@@ -4222,52 +4276,111 @@ class CuratorApp:
         version) and Access (text scale, high contrast, motion, buttons, log
         rows). Every edit goes into self._editor_pending so switching tabs never
         loses work; Apply saves and redraws the whole app, Close discards.
-        """
-        from tkinter import colorchooser, filedialog
 
-        for child in win.winfo_children():
-            child.destroy()
+        The chrome (header, tab bar, preview toggle, footer, status line) is
+        built ONCE per window and only restyled in place afterwards; each tab's
+        content is built once into a frame cached in self._editor_ui["frames"].
+        A tab click therefore just recolours the tab buttons and swaps which
+        frame is packed. Rebuilding every widget and re-stripping the window
+        frame on each click was the 150-370 ms lag between tabs. The shell and
+        the cached frames are rebuilt when the pending copy is reloaded (Apply)
+        or the theme's colours/fonts change (preview, reset).
+        """
         win.configure(bg=BG)
         flash = self._editor_flash
         self._editor_flash = False
         warning = getattr(self, "_editor_warning", "")
         self._editor_warning = ""
         pending = self._editor_pending
+        reloaded = pending is None
         if pending is None:
             pending = copy.deepcopy(self.theme)
             self._editor_pending = pending
         active = self._editor_tab if self._editor_tab in EDITOR_TAB_KEYS else "theme"
         self._editor_tab = active
-        tab_label = dict(EDITOR_TABS).get(active, "Theme")
         hint = "Unsaved changes stay while you switch tabs \u00b7 Apply saves \u00b7 Close discards"
+        note_text, note_colour = ("applied \u2713 saved", OK) if flash else (hint, MUTED)
+        if warning:
+            note_text, note_colour = warning, WARN
 
-        def rerender() -> None:
-            self._editor_body(win)
-            self._place_editor(win)
+        sig = self._editor_sig()
+        ui = getattr(self, "_editor_ui", None)
+        fresh = (ui is None or ui.get("win") is not win or not win.winfo_exists()
+                 or ui.get("sig") != sig)
+        if not fresh and reloaded:             # pending came fresh from the saved theme
+            self._editor_drop_frames(ui)
+        if fresh:
+            if ui is not None and ui.get("win") is win and win.winfo_exists():
+                for child in win.winfo_children():
+                    child.destroy()
+            ui = {"win": win, "sig": sig, "frames": {}, "shown": None, "tab_btns": {}}
+            self._editor_ui = ui
+            self._editor_chrome(win, ui, active, note_text, note_colour, flash, warning, hint)
+        else:
+            # the shell exists: restyle the tab buttons + status line in place
+            for key, btn in ui["tab_btns"].items():
+                selected = key == active
+                face = ACCENT if selected else button_face()
+                btn.configure(bg=face, fg=readable_on(face) if selected else MUTED,
+                              activebackground=face, activeforeground=FG)
+                tipref = getattr(btn, "_tooltip", None)
+                if tipref is not None:
+                    tipref.text = (f"{dict(EDITOR_TABS).get(key, key)} settings"
+                                   + (" (shown now)" if selected else ""))
+            ui["note"].configure(text=note_text, fg=note_colour)
+            if flash or warning:
+                ui["note"].after(3200, lambda w=ui["note"]: w.winfo_exists()
+                                 and w.configure(fg=MUTED, text=hint))
 
+        # ---- active tab: a cached frame built once, kept mapped, raised to the top.
+        # Never unmapping it is the trick: pack/unpack remapped ~40 widgets per
+        # click (measured 16-25 ms just to swap two frames), while tkraise on
+        # frames that stay mapped is ~0.4 ms. And the host grows to the largest
+        # tab shown so far instead of shrinking per tab: resizing the window on
+        # every click repainted it end to end (40-90 ms on screen) AND moved the
+        # Apply/Preview buttons up and down under the cursor. Now a click between
+        # already-seen tabs only swaps which frame is on top - no relayout.
+        host = ui["host"]
+        body = ui["frames"].get(active)
+        if body is None or not body.winfo_exists():
+            body = tk.Frame(host, bg=BG)
+            ui["frames"][active] = body
+            self._editor_fill_tab(win, body, active, pending)
+            # fill the host (not its natural size): the frames underneath stay
+            # mapped, so a smaller tab raised over a bigger one must cover it
+            # completely or the bigger tab's widgets show around the edges
+            body.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+            body.update_idletasks()        # so its requested size is current
+        body.tkraise()
+        ui["need_w"] = max(ui.get("need_w", 0), body.winfo_reqwidth())
+        ui["need_h"] = max(ui.get("need_h", 0), body.winfo_reqheight())
+        if (int(host.cget("width")), int(host.cget("height"))) != (ui["need_w"], ui["need_h"]):
+            host.configure(width=ui["need_w"], height=ui["need_h"])
+        ui["shown"] = active
+
+    def _editor_chrome(self, win: tk.Toplevel, ui: dict, active: str, note_text: str,
+                       note_colour: str, flash: bool, warning: bool, hint: str) -> None:
+        """Build the persistent editor shell once: header, tab bar, preview toggle,
+        footer buttons and status line. _editor_body restyles these in place
+        afterwards, so the footer callbacks read self._editor_* live, not a
+        captured pending copy."""
         def tip(widget, text: str) -> None:
             if EXTENDED_TOOLTIPS and text:
                 Tooltip(widget, text)
 
-        def hint_label(text: str) -> None:
-            tk.Label(body, text=text, bg=BG, fg=blend(MUTED, BG, 0.72), anchor="w",
-                     justify="left", wraplength=430, font=fs(7)).pack(
-                fill="x", padx=14, pady=(1, 2))
-
         # ---- borderless header: drag handle + close chip
         head = tk.Frame(win, bg=HEADER_BG)
         head.pack(fill="x")
-        bullet = tk.Label(head, text="\u25cf", bg=HEADER_BG, fg=ACCENT2, font=fs(10))
-        bullet.pack(side="left", padx=(12, 2), pady=6)
-        caption = tk.Label(head, text=" Appearance", bg=HEADER_BG, fg=FG, font=fs(11, "bold"))
-        caption.pack(side="left")
+        caption = tk.Label(head, text="Appearance", bg=HEADER_BG, fg=FG, font=fs(11, "bold"))
+        caption.pack(side="left", padx=(12, 0), pady=6)
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=self.close_editor,
                     pack_padx=10)
-        attach_drag(win, head, caption, bullet)
+        attach_drag(win, head, caption)
 
         # ---- tab bar
         tabs = tk.Frame(win, bg=HEADER_BG)
         tabs.pack(fill="x", padx=12, pady=(0, 5))
+        ui["tabs"] = tabs
         for key, label in EDITOR_TABS:
             selected = key == active
             face = ACCENT if selected else button_face()
@@ -4279,9 +4392,109 @@ class CuratorApp:
                             command=lambda k=key: self._editor_switch(k, win))
             btn.pack(side="left", padx=(0, 4))
             tip(btn, f"{label} settings" + (" (shown now)" if selected else ""))
+            ui["tab_btns"][key] = btn
 
-        body = tk.Frame(win, bg=BG)
-        body.pack(fill="both", expand=True)
+        # ---- tab host: every visited tab frame lives here, mapped, stacked at 0,0;
+        # the active one is raised and the host is sized to it (see _editor_body)
+        host = tk.Frame(win, bg=BG)
+        host.pack(fill="both", expand=True)
+        host.pack_propagate(False)
+        ui["host"] = host
+
+        # ---- live preview toggle, then the footer buttons and the status line
+        prev_row = tk.Frame(win, bg=HEADER_BG)
+        prev_row.pack(fill="x", padx=12, pady=(6, 0))
+        preview_var = tk.BooleanVar(value=bool(getattr(self, "_editor_preview", False)))
+
+        def preview_toggled() -> None:
+            self._set_editor_preview(bool(preview_var.get()))
+
+        prev_box = tk.Checkbutton(prev_row, text="Preview changes live", variable=preview_var,
+                                  bg=HEADER_BG, fg=FG, selectcolor=PANEL2,
+                                  activebackground=HEADER_BG, activeforeground=FG,
+                                  highlightthickness=0, bd=0, font=fs(8),
+                                  command=preview_toggled)
+        prev_box.pack(side="left")
+        tip(prev_box, "While ticked, every change on any tab is shown in the Curator "
+                      "window straight away, without saving. Apply still saves; unticking "
+                      "or Close puts the saved theme back.")
+
+        def apply() -> None:
+            pending_now = self._editor_pending
+            typed = str(pending_now.get("window") or "").strip() or DEFAULTS["window"]
+            window, clamped = fit_geometry(typed)
+            pending_now["window"] = window
+            self._editor_warning = (f"'{typed}' isn't usable - using {window} "
+                                    f"(minimum {MIN_W}x{MIN_H})") if clamped else ""
+            self._editor_flash = True
+            self.apply_theme(pending_now)      # editor stays open and redraws
+
+        def reset_tab() -> None:
+            tab_key = self._editor_tab if self._editor_tab in EDITOR_TAB_KEYS else "theme"
+            pending_now = self._editor_pending
+            for key in EDITOR_TAB_KEYS.get(tab_key, ()):
+                pending_now[key] = copy.deepcopy(DEFAULTS[key])
+            if tab_key == "access" and str(pending_now.get("preset")) == "mono":
+                restore = self._hc_restore
+                if restore not in PRESETS or restore == "mono":
+                    restore = "nebula"
+                preset_backdrop(pending_now, restore)
+            self._editor_warning = (f"{dict(EDITOR_TABS).get(tab_key, 'Theme')} tab reset "
+                                    "to defaults - press Apply to save")
+            self._editor_refresh(win, all_tabs=tab_key == "access")
+            self._editor_preview_soon()
+
+        def reset_all() -> None:
+            self._editor_pending = copy.deepcopy(DEFAULTS)
+            self._editor_warning = "every tab reset to defaults - press Apply to save"
+            self._editor_refresh(win, all_tabs=True)
+            self._editor_preview_soon()
+
+        bar = tk.Frame(win, bg=HEADER_BG)
+        bar.pack(fill="x", pady=(4, 0))
+        apply_btn = flat_button(bar, "Apply", command=apply, width=7, padx=(12, 0))
+        tip(apply_btn, "Save these Appearance settings and redraw Curator with them. "
+                       "The panel stays open so you can keep testing.")
+        reset_tab_btn = flat_button(bar, "Reset tab", command=reset_tab, width=8, padx=3)
+        tip(reset_tab_btn, "Put every option on the current tab back to its default "
+                           "(nothing is saved until you press Apply).")
+        reset_all_btn = flat_button(bar, "Reset all", command=reset_all, width=8, padx=3)
+        tip(reset_all_btn, "Put every option on all five tabs back to its default "
+                           "(nothing is saved until you press Apply).")
+        close_btn = flat_button(bar, "Close", command=self.close_editor, width=7, padx=3)
+        tip(close_btn, "Close without saving anything changed since the last Apply.")
+
+        note = tk.Label(win, bg=HEADER_BG, fg=note_colour, font=fs(7), text=note_text,
+                        anchor="w", justify="left", wraplength=436)
+        note.pack(fill="x", padx=12, pady=(3, 6))
+        if flash or warning:
+            note.after(3200, lambda w=note: w.winfo_exists()
+                       and w.configure(fg=MUTED, text=hint))
+        ui["note"] = note
+
+
+    def _editor_fill_tab(self, win: tk.Toplevel, body: tk.Frame, active: str,
+                         pending: dict) -> None:
+        """Build one Appearance tab's widgets into `body` from the pending copy.
+
+        Called once per tab per cache lifetime (see _editor_body). Every change
+        writes into `pending`; chips and preset toggles redraw the tab from it,
+        and every edit also asks for a live preview when Preview is ticked.
+        """
+        from tkinter import colorchooser, filedialog
+
+        def tip(widget, text: str) -> None:
+            if EXTENDED_TOOLTIPS and text:
+                Tooltip(widget, text)
+
+        def rerender() -> None:
+            self._editor_refresh(win)
+            self._editor_preview_soon()
+
+        def hint_label(text: str) -> None:
+            tk.Label(body, text=text, bg=BG, fg=blend(MUTED, BG, 0.72), anchor="w",
+                     justify="left", wraplength=430, font=fs(7)).pack(
+                fill="x", padx=14, pady=(1, 2))
 
         def heading(text: str, first: bool = False) -> None:
             tk.Label(body, text=text, bg=BG, fg=ACCENT, anchor="w",
@@ -4348,6 +4561,7 @@ class CuratorApp:
                     pending[k] = number
                     if lab.winfo_exists():
                         lab.configure(text=f"{number}{suf}")
+                    self._editor_preview_soon()
 
                 scale = tk.Scale(cell, from_=low, to=high, orient="horizontal",
                                  variable=var, showvalue=0, length=74, bg=BG, fg=FG,
@@ -4371,6 +4585,7 @@ class CuratorApp:
                 pending[key] = bool(var.get())
                 if command is not None:
                     command()
+                self._editor_preview_soon()
 
             box = tk.Checkbutton(line, text=text, variable=var, bg=BG, fg=FG,
                                  selectcolor=PANEL2, activebackground=BG,
@@ -4400,6 +4615,7 @@ class CuratorApp:
                     pending[key] = value
                     if on_change is not None:
                         on_change()
+                    self._editor_preview_soon()
 
             var.trace_add("write", changed)
             menu = tk.OptionMenu(line, var, *[lab for _val, lab in options])
@@ -4450,6 +4666,7 @@ class CuratorApp:
                                      text=f"{COLOUR_LABELS.get(key, key)} {chosen}",
                                      activebackground=chosen,
                                      activeforeground=readable_on(chosen))
+                self._editor_preview_soon()
 
             for index, key in enumerate(swatch_keys):
                 value = str(pending.get(key, DEFAULTS[key]))
@@ -4527,6 +4744,7 @@ class CuratorApp:
 
             def set_bg(*_args) -> None:
                 pending["custom_bg"] = bg_var.get().strip()
+                self._editor_preview_soon()
 
             bg_var.trace_add("write", set_bg)
 
@@ -4560,6 +4778,11 @@ class CuratorApp:
 
             def set_window(*_args) -> None:
                 pending["window"] = win_var.get().strip()
+                # only a complete WxH previews: half-typed sizes would clamp to the
+                # minimum and snap the window around while typing
+                parts = pending["window"].lower().split("x")
+                if len(parts) == 2 and all(part.isdigit() for part in parts):
+                    self._editor_preview_soon()
 
             win_var.trace_add("write", set_window)
             tk.Entry(line, textvariable=win_var, width=10, bg=PANEL2, fg=FG, bd=0,
@@ -4634,7 +4857,9 @@ class CuratorApp:
                     if restore not in PRESETS or restore == "mono":
                         restore = "nebula"
                     preset_backdrop(pending, restore)
-                rerender()
+                # the preset changes the Theme tab too: drop every cached tab frame
+                self._editor_refresh(win, all_tabs=True)
+                self._editor_preview_soon()
 
             hc_box = tk.Checkbutton(line, text="on (Mono Contrast)", variable=hc_var, bg=BG,
                                     fg=FG, selectcolor=PANEL2, activebackground=BG,
@@ -4668,55 +4893,94 @@ class CuratorApp:
                                   command=self.open_shortcuts, width=20, padx=2)
             tip(kbd_btn, "Open a quick reference of every key and shortcut.")
 
-        # ---------------------------------------------------------- footer
-        def apply() -> None:
-            typed = str(pending.get("window") or "").strip() or DEFAULTS["window"]
-            window, clamped = fit_geometry(typed)
-            pending["window"] = window
-            self._editor_warning = (f"'{typed}' isn't usable - using {window} "
-                                    f"(minimum {MIN_W}x{MIN_H})") if clamped else ""
-            self._editor_flash = True
-            self.apply_theme(pending)      # editor stays open and redraws
+    def _editor_sig(self) -> tuple:
+        """Colours/fonts the editor's own widgets use: a change means a fresh shell + cache.
 
-        def reset_tab() -> None:
-            for key in EDITOR_TAB_KEYS.get(active, ()):
-                pending[key] = copy.deepcopy(DEFAULTS[key])
-            if active == "access" and str(pending.get("preset")) == "mono":
-                restore = self._hc_restore
-                if restore not in PRESETS or restore == "mono":
-                    restore = "nebula"
-                preset_backdrop(pending, restore)
-            self._editor_warning = f"{tab_label} tab reset to defaults - press Apply to save"
-            rerender()
+        PANEL, LOG_BG and ENTRY_BG are left out on purpose: the editor never
+        paints with them, so a preview that only moves Glass Opacity or the log
+        colour must not throw its widgets away mid-drag.
+        """
+        return (BG, PANEL2, HEADER_BG, FG, MUTED, ACCENT, ACCENT2, OK, ERR, WARN,
+                round(float(TEXT_SCALE)), bool(LARGER_BUTTONS), bool(EXTENDED_TOOLTIPS))
 
-        def reset_all() -> None:
-            self._editor_pending = copy.deepcopy(DEFAULTS)
-            self._editor_warning = "every tab reset to defaults - press Apply to save"
-            rerender()
+    @staticmethod
+    def _editor_drop_frames(ui: dict) -> None:
+        """Throw away the cached tab frames (they were drawn from an older pending)."""
+        for frame in ui.get("frames", {}).values():
+            try:
+                if frame.winfo_exists():
+                    frame.destroy()
+            except tk.TclError:
+                pass
+        ui["frames"] = {}
+        ui["shown"] = None
 
-        bar = tk.Frame(win, bg=HEADER_BG)
-        bar.pack(fill="x", pady=(6, 0))
-        apply_btn = flat_button(bar, "Apply", command=apply, width=7, padx=(12, 0))
-        tip(apply_btn, "Save these Appearance settings and redraw Curator with them. "
-                       "The panel stays open so you can keep testing.")
-        reset_tab_btn = flat_button(bar, "Reset tab", command=reset_tab, width=8, padx=3)
-        tip(reset_tab_btn, f"Put every {tab_label} option back to its default "
-                           "(nothing is saved until you press Apply).")
-        reset_all_btn = flat_button(bar, "Reset all", command=reset_all, width=8, padx=3)
-        tip(reset_all_btn, "Put every option on all five tabs back to its default "
-                           "(nothing is saved until you press Apply).")
-        close_btn = flat_button(bar, "Close", command=self.close_editor, width=7, padx=3)
-        tip(close_btn, "Close without saving anything changed since the last Apply.")
+    def _editor_refresh(self, win: tk.Toplevel, all_tabs: bool = False) -> None:
+        """Redraw the active tab from the pending copy (only its frame, unless all_tabs)."""
+        ui = getattr(self, "_editor_ui", None)
+        if ui is not None and ui.get("win") is win and win.winfo_exists():
+            if all_tabs:
+                self._editor_drop_frames(ui)
+            else:
+                active = self._editor_tab
+                frame = ui["frames"].pop(active, None)
+                if frame is not None and frame.winfo_exists():
+                    frame.destroy()
+                if ui.get("shown") == active:
+                    ui["shown"] = None
+        self._editor_body(win)
+        self._place_editor(win)
 
-        note_text, note_colour = ("applied \u2713 saved", OK) if flash else (hint, MUTED)
-        if warning:
-            note_text, note_colour = warning, WARN
-        note = tk.Label(win, bg=HEADER_BG, fg=note_colour, font=fs(7), text=note_text,
-                        anchor="w", justify="left", wraplength=436)
-        note.pack(fill="x", padx=12, pady=(3, 6))
-        if flash or warning:
-            win.after(3200, lambda: note.winfo_exists()
-                      and note.configure(fg=MUTED, text=hint))
+    def _editor_preview_soon(self) -> None:
+        """Ask for a live preview; quick edits (a slider drag) coalesce into one redraw."""
+        if not getattr(self, "_editor_preview", False):
+            return
+        if self._preview_after:
+            try:
+                self.root.after_cancel(self._preview_after)
+            except Exception:  # noqa: BLE001 - already fired
+                pass
+        self._preview_after = self.root.after(140, self._editor_preview_now)
+
+    def _editor_preview_now(self) -> None:
+        """Paint the window with the pending edits - in memory only, nothing is saved."""
+        self._preview_after = None
+        if not getattr(self, "_editor_preview", False) or self._editor_pending is None:
+            return
+        editor = self.editor
+        if editor is None or not editor.winfo_exists():
+            return
+        before = window_rect(self.root)
+        theme = copy.deepcopy(self._editor_pending)
+        # a half-typed window size would otherwise reach place() unvalidated
+        theme["window"], _clamped = fit_geometry(str(theme.get("window") or DEFAULTS["window"]))
+        apply_theme_globals(theme)         # paints with the pending copy - NOT saved
+        self.theme = theme
+        self._preview_live = True
+        self.rebuild()
+        after = window_rect(self.root)
+        if after[0] != before[0] or after[1] != before[1]:
+            # rebuild() placed the window from the Position setting; a preview must
+            # leave it where it is (only Apply moves it). Keep the spot, take the size.
+            set_window_rect(self.root, before[0], before[1], after[2], after[3])
+
+    def _set_editor_preview(self, on: bool) -> None:
+        """Preview checkbox: ticked shows pending live; unticked puts the saved theme back."""
+        self._editor_preview = bool(on)
+        if self._editor_preview:
+            self._editor_preview_now()
+            return
+        if self._preview_after:
+            try:
+                self.root.after_cancel(self._preview_after)
+            except Exception:  # noqa: BLE001 - already fired
+                pass
+            self._preview_after = None
+        if getattr(self, "_preview_live", False):
+            self._preview_live = False
+            self.theme = load_appearance()
+            self.rebuild()
+
 
     def reset_theme(self) -> None:
         """Reset every Appearance option to its default and apply it now."""
@@ -4727,6 +4991,7 @@ class CuratorApp:
         save_appearance(copy.deepcopy(data))
         self.theme = load_appearance()
         self._editor_pending = None       # the editor redraws from the saved theme
+        self._preview_live = False        # saved: nothing left on screen as a preview
         self.rebuild()
 
     def rebuild(self) -> None:
@@ -4788,14 +5053,12 @@ class CuratorApp:
         self.shortcuts_win = win
         head = tk.Frame(win, bg=HEADER_BG)
         head.pack(fill="x")
-        bullet = tk.Label(head, text="\u25cf", bg=HEADER_BG, fg=ACCENT2, font=fs(10))
-        bullet.pack(side="left", padx=(12, 2), pady=6)
-        caption = tk.Label(head, text=" Keyboard shortcuts", bg=HEADER_BG, fg=FG,
+        caption = tk.Label(head, text="Keyboard shortcuts", bg=HEADER_BG, fg=FG,
                            font=fs(11, "bold"))
-        caption.pack(side="left")
+        caption.pack(side="left", padx=(12, 0), pady=6)
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0",
                     command=lambda: self._close_shortcuts(win), pack_padx=10)
-        attach_drag(win, head, caption, bullet)
+        attach_drag(win, head, caption)
         try:
             hold_choice = str(sc.load_config().get("hold_key") or "numpad_enter")
             hold_key = sc.HOLD_KEYS.get(hold_choice, sc.HOLD_KEYS["numpad_enter"])[2]
