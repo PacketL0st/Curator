@@ -17,8 +17,8 @@ Typical use (on Windows, `py -3` always finds the installed Python)
     py -3 curator.py login
     py -3 curator.py playlists
     py -3 curator.py show "[PLAYLIST]"
-    py -3 curator.py plan "[PLAYLIST]" --file edits/2026-12-28-a.json
-    py -3 curator.py apply "[PLAYLIST]" --file edits/2026-12-28-a.json --yes
+    py -3 curator.py plan "[PLAYLIST]" --file plan.json
+    py -3 curator.py apply "[PLAYLIST]" --file plan.json --yes
     py -3 curator.py undo "[PLAYLIST]" --yes
 """
 
@@ -3244,9 +3244,8 @@ UPDATE_PROTECTED_FILES = {
     "AGENT_NOTES.md",
     ".curator-clean-copy",
 }
-# Personal folders; the one public example recipe may still be refreshed.
-UPDATE_PROTECTED_DIRS = ("curator/snapshots/", "curator/backups/", "curator/edits/")
-UPDATE_ALLOWED_EXCEPTIONS = {"curator/edits/example-plan.json"}
+# Personal folders: an update never writes into them.
+UPDATE_PROTECTED_DIRS = ("curator/snapshots/", "curator/backups/")
 
 
 def update_allows(rel: str) -> bool:
@@ -3258,7 +3257,7 @@ def update_allows(rel: str) -> bool:
         return False
     if rel in UPDATE_PROTECTED_FILES:
         return False
-    if rel.startswith(UPDATE_PROTECTED_DIRS) and rel not in UPDATE_ALLOWED_EXCEPTIONS:
+    if rel.startswith(UPDATE_PROTECTED_DIRS):
         return False
     name = rel.rsplit("/", 1)[-1].lower()
     if "token" in name or name == "config.json" or name.endswith((".log", ".wav")):
@@ -3342,7 +3341,7 @@ def cmd_update(args: argparse.Namespace, session: Optional[Session] = None) -> i
         print(f"  {err('✗')} download failed: {exc}")
         return 1
     print(f"  {ok('✓')} updated to {value(remote)}  {muted(str(len(changed)) + ' files')}")
-    print(f"  {muted('config, login token, theme, snapshots, backups and personal edits were left alone')}")
+    print(f"  {muted('config, login token, theme, snapshots and backups were left alone')}")
     print(f"  {muted('restart Curator to use the new version')}")
     return 0
 
@@ -4906,7 +4905,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_wrapped.add_argument("--w-playlist", type=float, default=60.0, help="weight per owned playlist containing it")
     p_wrapped.add_argument("--w-rank", type=float, default=200.0, help="weight for Spotify's long-term rank (scaled to 0..1)")
     p_wrapped.add_argument("--details", default="snapshots/wrapped-top.json")
-    p_wrapped.add_argument("--recipe", default="edits/all-time-top100.json")
+    p_wrapped.add_argument("--recipe", default="snapshots/wrapped-recipe.json")
 
     p_show = sub.add_parser("show", help="print a playlist's tracks")
     p_show.add_argument("playlist")

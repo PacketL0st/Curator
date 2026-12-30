@@ -639,14 +639,13 @@ class UpdateTests(unittest.TestCase):
     def test_protected_user_files_are_never_updated(self):
         for rel in ("curator/config.json", "curator/.curator_token.json",
                     "curator/appearance.json", "curator/snapshots/plays.jsonl",
-                    "curator/backups/code.zip", "curator/edits/all-time-top100.json",
+                    "curator/backups/code.zip",
                     "curator/toastify-watch.ps1", "AGENT_NOTES.md", "../outside.txt",
                     "curator/../evil.py", "C:/Windows/evil.py", "other/config.json",
                     "other/my_token.json"):
             self.assertFalse(sc.update_allows(rel), rel)
         for rel in ("VERSION", "curator/curator.py", "curator/curator_gui.py",
-                    "SETUP.md", "curator/edits/example-plan.json",
-                    "curator/branding/curator.ico"):
+                    "SETUP.md", "curator/branding/curator.ico"):
             self.assertTrue(sc.update_allows(rel), rel)
 
     def test_apply_update_zip_writes_code_and_keeps_user_data(self):
@@ -664,8 +663,7 @@ class UpdateTests(unittest.TestCase):
                 bundle.writestr("Curator-main/curator/config.json", "OVERWRITTEN")
                 bundle.writestr("Curator-main/curator/appearance.json", "OVERWRITTEN")
                 bundle.writestr("Curator-main/curator/snapshots/plays.jsonl", "OVERWRITTEN")
-                bundle.writestr("Curator-main/curator/edits/mine.json", "OVERWRITTEN")
-                bundle.writestr("Curator-main/curator/edits/example-plan.json", "{}")
+                bundle.writestr("Curator-main/curator/backups/mine.json", "OVERWRITTEN")
             changed = sc.apply_update_zip(buf.getvalue(), root=root)
             self.assertEqual((root / "curator" / "curator.py").read_text(encoding="utf-8"), "new code")
             self.assertEqual((root / "VERSION").read_text(encoding="utf-8").strip(), "1.2.3")
@@ -674,8 +672,8 @@ class UpdateTests(unittest.TestCase):
                              '{"accent": "#a855f7"}')
             self.assertEqual((root / "curator" / "snapshots" / "plays.jsonl").read_text(encoding="utf-8"),
                              "play\n")
-            self.assertFalse((root / "curator" / "edits" / "mine.json").exists(),
-                             "a personal edit recipe is never written by an update")
+            self.assertFalse((root / "curator" / "backups" / "mine.json").exists(),
+                             "your own backup files are never written by an update")
             self.assertIn("curator/curator.py", changed)
             self.assertNotIn("curator/config.json", changed)
 

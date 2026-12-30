@@ -281,7 +281,7 @@ puts the windows back on your desktop when deliberately working on visuals).
 | `confirm_destructive` | true | ask before `close` / `skip queued` |
 | `local_stt.model` | tiny.en | `base.en` is ~2x slower with no measured gain |
 | `debug_on_startup` | false | true = open the live debug log (and its Debug window) automatically on every launch; same as the **Debug on Startup** checkbox in Setup |
-| `auto_update` | false | true = at every launch check GitHub for a newer version and install it in the background (it runs next launch). Never touches `config.json`, the login token, `appearance.json`, `snapshots/`, `backups/` or personal edits in `curator/edits/`. If there is no connection at launch the check is skipped quietly and Curator starts normally - it can never block launch; same as the **auto-update** checkbox in Setup |
+| `auto_update` | false | true = at every launch check GitHub for a newer version and install it in the background (it runs next launch). Never touches `config.json`, the login token, `appearance.json`, `snapshots/` or `backups/`. If there is no connection at launch the check is skipped quietly and Curator starts normally - it can never block launch; same as the **auto-update** checkbox in Setup |
 | `github_token` | (empty) | optional GitHub token (read-only access to the repo) for auto-update **only while the repo is private**; a public repo needs no token |
 | `headless` | false | true = launch with no window at all - just the tray icon (same logo) and voice commands; tray icon ▸ Exit closes it. Same as the **headless** checkbox in Setup, or `curator_gui.py --headless` |
 

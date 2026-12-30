@@ -52,7 +52,6 @@ of them is published (they are in `.gitignore`).
 | `curator/.curator_token.json` | your OAuth tokens |
 | `curator/snapshots/` | your play history, library index, logs, voice phrases |
 | `curator/backups/` | snapshots of your playlists from before edits |
-| `curator/edits/*.json` except `example-plan.json` | your personal recipes (all-time top 100, mixes, retitles, tags) |
 | `curator/toastify-watch.ps1` | hardcodes your local paths |
 | `AGENT_NOTES.md` | internal working notes |
 

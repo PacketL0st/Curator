@@ -58,8 +58,6 @@ def _skip(rel: Path) -> bool:
         return True
     if rel.name.startswith(".") and rel.name not in KEEP_HIDDEN and len(rel.parts) == 1:
         return True
-    if rel.parts[0] == "curator" and len(rel.parts) > 2 and rel.parts[1] == "edits":
-        return rel.name != "example-plan.json"
     return False
 
 

@@ -194,9 +194,9 @@ Fuzzy in practice, on your library: `[MISHEARD SONG]` → **[SONG] (from [SOUNDT
 | `py -3 curator.py show "NAME"` | Numbered track list (`--json FILE` to export) |
 | `py -3 curator.py query "TEXT" [--online]` | Search your own collection (liked · playlists · replay rank) |
 | `py -3 curator.py search "QUERY"` | Catalog search |
-| `py -3 curator.py create --file edits/X.json` | Build a playlist from a recipe (`--yes` writes it) |
-| `py -3 curator.py plan "NAME" --file edits/X.json` | Preview an edit |
-| `py -3 curator.py apply "NAME" --file edits/X.json --yes` | Apply an edit (backs up first) |
+| `py -3 curator.py create --file my-recipe.json` | Build a playlist from a recipe (`--yes` writes it) |
+| `py -3 curator.py plan "NAME" --file my-plan.json` | Preview an edit |
+| `py -3 curator.py apply "NAME" --file my-plan.json --yes` | Apply an edit (backs up first) |
 | `py -3 curator.py undo "NAME"` | List / restore backups (`--yes` restores) |
 
 ### Edit plans (JSON) - the format `plan` / `apply` take
@@ -292,8 +292,6 @@ verifies the finished playlist against the recipe afterwards.
 - **Refresh tokens expire 180 days** after approval - the tool says so and `login` fixes it.
 - `py -3 curator.py selftest` runs the edit engine against fixtures, offline, no
   credentials needed.
-
-(Worked example: `curator/edits/example-plan.json`.)
 
 ## All-time Wrapped
 
