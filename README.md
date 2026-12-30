@@ -7,60 +7,92 @@ API keys for the voice part.
 
 ![Curator](docs/screenshot.png)
 
+**Jump to:** [What it does](#what-it-does) · [Requirements for Use](#requirements-for-use) · [Setup](#setup) · [Customization Options](#customization-options) · [Commands](#commands) · [Limitations, Privacy, Testing & Licensing](#limitations-privacy-testing--licensing) · [More docs](#more-docs)
+
+---
+
 ## What it does
 
 - **Push-to-talk** on a key you choose (Numpad Enter by default), or hands-free
-  **voice activation**: say **`system command`** or **`hey spotify`** (the two
-  are interchangeable) and the mic listens for your request for 15 s
-  (`system command play [SONG]` / `hey spotify play [SONG]` works in one breath;
-  the window closes itself after 15 s of quiet; **Mic** toggles voice activation).
-- **Playback**: play, pause, next, back, volume, seek, like, shuffle, repeat. A
-  single song plays inside its album context, so Spotify carries on (and autoplays)
-  after it; `play` with nothing to resume starts Liked Songs instead of doing nothing.
+  **voice activation**: say **`system command`** or **`hey spotify`** (interchangeable)
+  and the mic listens for your request for 15 s. One breath works too:
+  `system command play [SONG]` / `hey spotify play [SONG]`. The window closes itself
+  after 15 s of quiet; **Mic** toggles voice activation. Recognition tolerates what
+  it actually hears (`hey spotifi`, `hey spot if I`, `a spotify`, `spodify`, a
+  clipped `spotify ...`).
+- **Playback**: play, pause, next, back, replay, volume, seek, like, shuffle,
+  repeat. A single song plays inside its **album context**, so Spotify carries on
+  (and autoplays) after it; `play` with nothing to resume starts Liked Songs
+  instead of doing nothing.
 - **Queue**: queue a song, a playlist or an artist; `skip queued` drops the last
-  one; `clear queue` empties it.
+  one; `clear queue` empties it. If nothing is playing, the first track is started
+  so the rest has something to play after.
 - **Mixes**: `mix 12 [SONG]` queues 12 songs from the neighbourhood of a song in
   your own library (same artists, then artists you play in the same playlists).
-- **History & stats**: `what did i play`, skip tracking, `playstats`, an
-  all-time "wrapped" top-N of your library.
+- **Undo**: reverses the last action - remembers the last 3 (play/pause, like,
+  volume, repeat, shuffle, seek, track changes, queued songs).
+- **History & stats**: `what did i play`, skip tracking, `playstats`, an all-time
+  "wrapped" top-N of your library.
 - **UI**: borderless dark window with a rendered glass backdrop and rounded panels,
-  a top-left clock + date callout, live **Theme** editor (Theme, Background, Player,
-  General and Access tabs - 6 presets, 6 backdrop styles, custom colours, text scale
-  and accessibility options), settings panel, push-to-talk that bypasses the need to
-  focus the window (optional), a **Debug** button that opens a live debug log of what
-  the app is doing (optionally on every launch via **Debug on Startup** in Settings),
-  and a **Log** button that expands the command log from 5 rows to up to 99 entries.
+  a top-left clock + date callout, a live now-playing card (cover, title, up-next
+  with queue position, progress bar with a moving time ticker), a **Theme** editor,
+  a **Setup** panel, **Cmds** (every command), a live **Debug** log and a **Log**
+  button that expands the log from 5 rows to up to 99 entries.
+- **Headless (tray only)** and **auto-update** are one tick each in Setup.
 
-## Requirements
+---
 
-- **Windows 10 or 11, 64-bit.** Windows 8.1 and older are not supported (audio capture, global hotkey and window code are Win32 only)
-- Python 3.10+ (developed and tested on 3.11) - only for the manual / `install.bat` route; the installer brings its own
-- A microphone
-- A Spotify account. **Premium** is required by Spotify for playback control;
-  reading and searching the library works without it.
+## Requirements for Use
 
-## Setup (bring your own Spotify app)
+| Requirement | Detail |
+| --- | --- |
+| **Windows 10 or 11, 64-bit** | Only Windows is supported (audio capture, global hotkey and window code are Win32 only). Windows 8.1 and older exit with a clear message |
+| **A microphone** | Any Windows input device. Pick it in **Setup** (hover a setting for its tooltip) or leave the default |
+| **A Spotify account** | **Premium** is required by Spotify for playback control. Reading and searching the library works without it |
+| **Your own Spotify app (Client ID)** | Free, takes ~1 minute - see [Setup](#setup). No client secret needed |
+| **Python 3.10+** | Only for the manual route and `install.bat` (developed and tested on 3.11). The installer bundles its own Python |
+| **An internet connection** | Needed to talk to Spotify. Downloaded songs still play offline; Curator says so instead of failing silently |
+| **Optional extras** | `stats.fm` username (play stats), an OpenAI key (cloud speech instead of local), Toastify + shortcut (personal launcher). Everything else has a working default |
 
-Each user runs their own Spotify app, so there is no shared key and no
-25-user development limit. **The Spotify app is the only thing you must set up** - every
-other personal input (stats.fm, cloud speech, Toastify, hold key, ...) is optional and
-off by default. Full checklist of what is required, what is optional, and what stays on
-your machine: **[SETUP.md](SETUP.md)**.
+`py -3 curator.py doctor` prints the live state of every requirement (and what is
+still missing). The full checklist is in **[SETUP.md](SETUP.md)**.
 
-### Easiest way (no Python knowledge needed)
+---
 
-- **Installer:** download `Curator-Setup-<version>.exe` from
-  [Releases](https://github.com/PacketL0st/Curator/releases) and run it. It is
-  self-contained - Python 3.11 and every package travel inside it (~70 MB download) -
-  so installing is a plain file copy (about 15 seconds): no admin prompt, no system
-  Python, no internet, and the progress bar is the whole install. It makes Start Menu and desktop shortcuts
-  and starts Curator.
-- **From the folder:** download the repo, then double-click **`install.bat`**. It does
-  the same preparation in place (installs Python 3.12 with winget if one is missing),
-  makes shortcuts and starts Curator. Re-running it is safe - it only updates.
+## Setup
 
-Either way Curator then opens its **first-run wizard**: create your Spotify app, paste
-its Client ID, sign in, optionally index your library - about 3 minutes in one window.
+**The only thing you must provide is your own Spotify app's Client ID.** Everything
+else has a working default. Pick one of the three paths below.
+
+### 1. Fastest path - the installer (no Python knowledge needed)
+
+1. Download `Curator-Setup-<version>.exe` from
+   [Releases](https://github.com/PacketL0st/Curator/releases) and run it.
+2. It is self-contained - Python 3.11 and every package travel inside it (~70 MB
+   download) - so installing is a plain file copy (about 15 seconds): no admin
+   prompt, no system Python, no internet, and the progress bar is the whole install.
+   It makes Start Menu and desktop shortcuts and starts Curator.
+3. The **first-run wizard** opens by itself (below).
+
+### 2. From the folder - `install.bat`
+
+Download the repo and double-click **`install.bat`**. It does the same preparation
+in place (installs Python with winget if one is missing, creates a private `.venv`,
+installs the packages, makes shortcuts) and starts Curator. Re-running it is safe -
+it only updates. The first-run wizard opens by itself.
+
+### 3. The first-run wizard (either path above)
+
+![Curator Setup wizard](docs/setup-wizard.png)
+
+One window, four numbered steps, about 3 minutes - you only do this once:
+
+| Step | What you do | Where the information comes from |
+| --- | --- | --- |
+| **1. Create a Spotify app (free)** | Click **Open Spotify Dashboard**, *Create app*, tick **Web API**, paste the Redirect URI, save | Dashboard: <https://developer.spotify.com/dashboard> |
+| **2. Paste your Client ID** | Copy the app's **Client ID** from the dashboard, paste, **Save** | The Spotify app's page (32 letters and numbers; no secret needed) |
+| **3. Sign in with Spotify** | Click **Sign in with Spotify**, approve in the browser | Your Spotify account (Premium for playback control) |
+| **4. Index your library** (recommended, optional) | Click **Index Library** (~30 seconds; can be skipped and run later with `py -3 curator.py collect`) | Read automatically from your Spotify library |
 
 ### Manual setup (if you prefer doing it yourself)
 
@@ -77,8 +109,7 @@ its Client ID, sign in, optionally index your library - about 3 minutes in one w
 2. **Create a Spotify app** at <https://developer.spotify.com/dashboard> ->
    *Create app*. Add the redirect URI `http://127.0.0.1:8888/callback` (exact string -
    `localhost` is rejected by Spotify), tick **Web API**, save, then copy the
-   **Client ID** (no client secret needed). The account that owns the app needs
-   **Premium** for playback control.
+   **Client ID** (no client secret needed).
 
 3. **Make your config**
 
@@ -108,81 +139,227 @@ its Client ID, sign in, optionally index your library - about 3 minutes in one w
    py -3 curator\curator_gui.py
    ```
 
-   (Or create a shortcut to `pythonw.exe` with `curator_gui.py` as the argument.)
+   (Or use the CLI: `py -3 curator\curator.py --help`.)
 
-   Or use the CLI: `py -3 curator\curator.py --help`.
+### Where everything lives
 
-## Talking to it
+Every piece of information Curator can ask for, where you get it, where it is kept,
+and how to check it. Everything marked *optional* has a working default.
 
-| Do this | Result |
+| What | Where you get it | Where it lives | Check it with |
+| --- | --- | --- | --- |
+| **Spotify Client ID** (required) | <https://developer.spotify.com/dashboard> -> your app -> *Client ID* | `curator/config.json` -> `"client_id"`, the wizard's step 2, or the environment variable `CURATOR_CLIENT_ID` | `py -3 curator.py doctor` -> `spotify login` |
+| **Redirect URI** | Fixed: `http://127.0.0.1:8888/callback` (Copy button in the wizard) | Pasted into your Spotify app's settings (dashboard) | - |
+| **Spotify login** | Approve once in the browser (`login`, or wizard step 3) | `curator/.curator_token.json` (git-ignored; refresh token lasts 180 days - run `login` again when it expires) | `py -3 curator.py doctor` |
+| **Library index** (optional, recommended) | Built automatically (`collect`, or wizard step 4) | `curator/snapshots/collection.json` | `py -3 curator.py collect` |
+| **Microphone, hold key, wake level, pauses** (optional) | The **Setup** panel in the app | `curator/config.json` (written by Apply) | - |
+| **Theme, background, window, clock, accessibility** (optional) | The **Theme** panel in the app | `curator/appearance.json` | - |
+| **stats.fm username** (optional) | Your profile URL: `stats.fm/<username>` | `curator/config.json` -> `"statsfm_user"` | `py -3 curator.py now` |
+| **Cloud speech key** (optional) | <https://platform.openai.com> -> API keys | `curator/config.json` -> `"cloud_stt": {"api_key": "..."}` | leave empty to keep everything local |
+| **Update token** (optional) | A GitHub token with read-only repo access | `curator/config.json` -> `"github_token"` | only needed while the repo is private |
+
+**Never committed** (git-ignored, stay on your PC): `curator/config.json`,
+`.curator_token.json`, `snapshots/` (play history, library index, logs),
+`backups/`, personal launcher scripts. See [SETUP.md](SETUP.md) for the full table.
+
+---
+
+## Customization Options
+
+### Theme editor (`Theme` button)
+
+![Theme editor - Theme tab](docs/theme-editor.png)
+
+Opens to the right of the Curator window, top edges in line, and stays in line on
+every tab. Five tabs; unsaved edits stay while you switch tabs, **Apply** saves and
+redraws the window (the panel stays open so you can test back to back), **Close**
+discards. Every setting name has a hover tooltip. **Preview changes live** (checkbox
+above Apply) shows edits instantly without saving - untick it or close the panel to
+put the saved theme back. Saved to `curator/appearance.json`.
+
+| Tab | What you can change |
 | --- | --- |
-| Hold **Numpad Enter**, speak, release | that clip is recognised and run |
-| Say **`system command`** or **`hey spotify`** (or type either) | activates hands-free input for 15 s: the next thing you say is the request; it closes on its own. **Mic** = voice activation off/on. Both phrases are interchangeable |
-| Type in the box and press Enter | same commands, no microphone |
+| **Theme** | 6 presets - **Nebula Glass** (default), **Velvet Silk** (purple), **Aurora Drift**, **Solar Bloom**, **Ocean Tide**, **Mono Contrast** - plus a colour grid to fine-tune any of the 14 colours |
+| **Background** | Backdrop style (Silk, Aurora, Bloom, Waves, Nebula, Gradient); glow colours from Album art / Preset / Custom hue; sliders for Glass opacity, Backdrop dim, Blur, Grain, Brightness, Saturation, Contrast, Vignette, Pattern size, Particles; Pattern direction; Motion off/subtle/full; a custom background picture |
+| **Player** | Window size (type it, or **Standard** 600x360 / **Compact** 500x284); Position (Center, the four corners, or Last spot); Always on top; Vinyl deck (a static record beside the cover) |
+| **General** | Show clock, Show date, Clock size (Small / Medium / Large), Motion frame rate (10 / 15 / 30 fps) |
+| **Access** | Text scale 100 / 115 / 130 / 150%; High contrast (Mono Contrast); Reduced motion; Larger buttons; Strong focus ring; Colour-blind-safe status colours; Extended tooltips; Log rows 5 / 10 / 99; **Keyboard shortcuts...** |
 
-Examples (`[SONG]` = song title, `[ARTIST]` = artist, `[PLAYLIST]` = playlist):
-`play [SONG]`, `play liked songs`, `queue artist [ARTIST]`, `volume 40`,
-`skip ahead 30`, `like this`, `mix 12 [SONG]`, `replay` (the last song again),
-`what did i play`, `undo`, `clear queue`, `commands` (shows every command).
+![Theme editor - Background tab](docs/theme-background.png)
+![Theme editor - Access tab](docs/theme-access.png)
 
-Full reference: **[GUIDE.md](GUIDE.md)** (usage, settings, troubleshooting) and
-**[COMMANDS.md](COMMANDS.md)** (every CLI flag and command).
+### Setup panel (`Setup` button)
 
-## Settings
+Input device (enumerated from Windows), hold key (Numpad Enter / Right Ctrl / F9 /
+Insert / Scroll Lock), "works from any app", whisper model, wake level, pause
+length, **Debug on Startup**, **Auto-Update**, **Headless**. **Apply** writes
+`config.json` and restarts the listener. Every setting has a hover tooltip.
 
-Click **Setup** in the app: input device (enumerated from Windows), hold key
-(Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), "works from any app",
-whisper model, wake level, pause length, Debug on Startup (open the live debug
-log on every launch), auto-update (download a newer version in the background at
-launch) and headless (tray only - voice commands, no window). Every setting has a
-hover tooltip. **Apply** writes `config.json` and restarts the listener.
-
-| Model | Size | Speed | Use |
+| Whisper model | Size | Speed | Use |
 | --- | --- | --- | --- |
 | `tiny.en` | ~75 MB | fastest (~0.3 s) | default |
 | `base.en` | ~145 MB | ~2x slower | better with noise and names |
 | `small.en` | ~480 MB | ~4x slower | most accurate, heavy for short commands |
 
-## Headless (tray only) and updates
+### Voice behaviour
 
-- **Tray-only mode:** tick **headless** in Settings (or start
-  `curator_gui.py --headless`). Curator starts with **no window at all** - just its
-  icon in the system tray (the same logo). Voice commands keep working (`system
-  command` hands-free; the hold key works from any app). Right-click the tray
-  icon -> **Exit** closes it. Set `headless` back to `false` for the window again.
-- **Auto-update:** tick **auto-update** in Settings, or run
-  `py -3 curator\curator.py update` (`--check` only reports). The update downloads
-  the newest code from GitHub and installs it ready for the next launch. It never
-  overwrites `config.json`, the login token, `appearance.json` (the theme),
-  `snapshots/`, `backups/` or your personal edit recipes - only code and docs.
-  With no connection at launch the check is skipped quietly and Curator starts
-  normally - auto-update can never block the app.
+- **Hold key** (default Numpad Enter): hold, speak, release - that clip is
+  recognised and run. Can be made to work from any app.
+- **Hands-free activation**: `system command` or `hey spotify` opens a 15 s
+  request window; one-breath requests (`hey spotify next`) run straight away.
+- **Mic** button: voice activation off/on (amber = push-to-talk only).
 
-## Known limitations
+### Headless (tray only)
+
+Tick **headless** in Setup (or start `curator_gui.py --headless`). Curator starts
+with **no window at all** - just its icon in the system tray. Voice commands keep
+working (`system command` hands-free; the hold key works from any app).
+Right-click the tray icon -> **Exit** closes it. Set `headless` back to `false`
+for the window again.
+
+### Auto-update
+
+Tick **Auto-Update** in Setup, or run `py -3 curator.py update` (`--check` only
+reports). It downloads the newest code from GitHub and installs it ready for the
+next launch. It never overwrites `config.json`, the login token, `appearance.json`
+(the theme), `snapshots/`, `backups/` or personal edit recipes - only code and docs.
+With no connection at launch the check is skipped quietly; auto-update can never
+block the app.
+
+### Settings file (`config.json`)
+
+Everything the Setup panel writes lives in `curator/config.json` (start from
+`curator/config.example.json`). Keys: `client_id`, `redirect_port` (8888),
+`description_prefix`, `statsfm_user`, `mic_device`, `voice_threshold`,
+`voice_silence_ms`, `voice_min_speech_ms`, `voice_buffer_seconds`, `idle_seconds`,
+`confirm_destructive`, `auto_update`, `headless`, `hold_key`, `hold_key_global`,
+`local_stt` (`enabled`, `model`), `cloud_stt` (`api_key`, `model`), `github_token`.
+Full reference with defaults: [GUIDE.md §6](GUIDE.md#6-maintenance).
+
+---
+
+## Commands
+
+Everything below works the same way **spoken** (hold the key, or inside the hands-free
+window) and **typed** in the input box. `[SONG]` = song title, `[ARTIST]` = artist,
+`[PLAYLIST]` = playlist name, `<n>` = a number. Press **Cmds** (or say
+`commands`) for this list in the app.
+
+![Commands window](docs/commands.png)
+
+### Voice / typed commands
+
+| Group | Command | What it does |
+| --- | --- | --- |
+| **Playback** | `play` · `resume` | Resume Spotify's current context; with nothing to resume, starts Liked Songs |
+| | `pause` · `stop music` · `stop the music` · `stop playback` | Pause the song |
+| | `next` · `skip` | Spotify's own next track |
+| | `back` | Spotify's own previous track |
+| | `replay` · `play last` · `play it again` | Replay the last song from its start (with no history: restarts the current song) |
+| **Playing music** | `play <playlist>` | Play one of your own playlists by name |
+| | `play liked songs` | Play your Liked Songs |
+| | `play song <title>` | Play a song by title (Spotify catalog search) |
+| | `play <song>` (or just say the title) | Play a song from your own library |
+| | `play album <name>` | Play an album |
+| | `play artist <name>` | Play an artist |
+| **Queue** | `queue <song>` | Queue a song to play next (if nothing is playing, starts it) |
+| | `queue playlist <name>` | Queue the first 20 tracks of a playlist |
+| | `queue artist <name>` | Queue the first 20 tracks of an artist |
+| | `skip queued` | Skip the track Curator queued, once it is playing |
+| | `clear queue` | Empty the queue (skips through it - asks `confirm` first) |
+| **Mix** | `mix <n> <song>` | Queue n (default 20) songs near `<song>` from your library - `mix 12 [SONG]` |
+| | `mix <song> playlist` | Create a private playlist "Mix - <song>" instead (opt-in) |
+| **Undo** | `undo` | Reverse the last action; remembers the last 3 |
+| **Volume** | `volume <0-100>` | Set the volume, e.g. `volume 50` |
+| | `louder` · `volume up` · `quieter` · `volume down` | Nudge the volume ±10 |
+| | `mute` · `unmute` | Mute / restore |
+| **Position** | `skip ahead <n>` · `go back <n>` | Seek by n seconds |
+| | `restart` · `start over` | Back to the start of the song |
+| **Likes** | `like this` · `save this` · `unlike this` | Like / unlike the playing song |
+| **Repeat** | `repeat on` · `repeat off` · `repeat song` | Repeat the context / off / the one song |
+| **Shuffle** | `shuffle on` · `shuffle off` | Toggle shuffle |
+| **Info** | `what is playing` · `what did i play` · `history` | Current song · your last 8 logged plays |
+| **Mic** | `system command` · `hey spotify` | Activation voice command: opens the hands-free window for 15 s |
+| | `system command <request>` · `hey spotify <request>` | Activates and runs the request in one breath |
+| | `stop` · `stop listening` | Turn the mic off (voice activation off; never pauses the music) |
+| **App** | `commands` · `help` | Open the Commands window |
+| | `close` · `shut down` · `exit` | Close Curator (asks `confirm` first) |
+
+### Keyboard / mouse
+
+| Control | Action |
+| --- | --- |
+| **Hold Numpad Enter** (or your chosen hold key) | Talk: the clip is recognised on release |
+| **Enter** in the input box | Type and run a command |
+| **↑ / ↓** | Recall earlier commands and scroll the log |
+| Mouse wheel | Scroll the log back through the session |
+| **Mic** | Voice activation off/on |
+| **Cmds** | The command list (this chart) |
+| **Theme** | Appearance editor |
+| **Setup** | Settings panel |
+| **Debug** | Live debug log on/off |
+| **Log** | Expand the log to up to 99 entries |
+| **◀◀  ⏸/▶  ▶▶** | Back, play/pause, next |
+
+### CLI (`py -3 curator.py <command>`)
+
+| Group | Command | What it does |
+| --- | --- | --- |
+| **Playback** | `player` | What is playing now (track, progress, device, volume, shuffle) |
+| | `play` / `pause` / `next` / `prev` / `replay` | Transport |
+| | `like` / `like --remove` | Like or unlike the playing track |
+| | `volume --set 40` / `--down` | Set or nudge the volume |
+| | `shuffle on` / `off` | Toggle shuffle |
+| **Voice** | `voice` / `voice --typed` | Listen for spoken commands (offline speech engine) |
+| | `mic` | Name the input device and test whether audio reaches the recogniser |
+| **Your music** | `query "text" [--online]` | Search your own collection |
+| | `playlists` / `show NAME` | List playlists / print a playlist's tracks |
+| | `search QUERY` / `song QUERY` | Search the Spotify catalog / play a song by name |
+| **Edit playlists** | `create --file F` | Build a playlist from a recipe |
+| | `plan NAME --file F` / `apply NAME --file F --yes` | Preview an edit / apply it (backs up first) |
+| | `undo NAME --yes` | Restore a backup |
+| **Stats** | `now` / `sync` / `playstats` | stats.fm: now playing / append new plays / summarise |
+| | `collect` / `wrapped --top 100` | Build the library index / score an all-time top-N |
+| **Setup** | `launch` / `window` | Start Spotify, Toastify and voice / maximise Spotify on the second display |
+| | `login` / `me` | Authorise (or re-authorise) / account check |
+| | `selftest` / `update [--check]` | Offline engine tests / install the newest version |
+
+Every flag and format (edit plans, recipes, the wrapped score): **[COMMANDS.md](COMMANDS.md)**.
+
+---
+
+## Limitations, Privacy, Testing & Licensing
+
+### Limitations
 
 - **Windows 10+ only.** No macOS/Linux backend; older Windows exits with a clear message.
-- **Playlist restrictions.** Spotify lets this app create playlists and add
-  songs, but renaming/visibility/deleting are refused for many apps. `mix <song>`
+- **Playlist restrictions.** Spotify lets this app create playlists and add songs,
+  but renaming/visibility/deleting are refused for many apps. `mix <song>`
   therefore only *queues*; `mix <song> playlist` creates a real playlist that has
   to be deleted by hand in Spotify.
 - **No clear-queue API.** `clear queue` has to skip through the queue, which also
   moves playback forward.
-- **Autoplay recommendations are not in the API.** Curator never overrides
-  Spotify's queue or autoplay: `next` is only Spotify's own skip. If Spotify has
-  nothing next, Curator says so and changes nothing.
+- **Autoplay lives in the Spotify app.** Single songs play inside their album context
+  so Spotify continues after them; Spotify's own suggestions after a context ends
+  need **Settings ▸ Playback ▸ Autoplay** switched on in the Spotify app (the API
+  can't toggle it). Curator never picks what plays next: `next` / `back` are
+  Spotify's own skips. If Spotify has nothing next it says so and changes nothing.
 - **A device must be active.** Keep Spotify open on the machine for transport
   commands.
+- **First-run wizard, by design:** a Spotify app is in Spotify's personal tier -
+  the owner plus a few users. Each user makes their own free app; there is no
+  shared key.
 
-## Privacy
+### Privacy
 
-- Voice is transcribed **locally** with faster-whisper. Nothing is uploaded
-  unless you deliberately configure a cloud key.
-- `curator/config.json`, `.curator_token.json` and `snapshots/` (play
-  history, library index) stay on your machine and are git-ignored.
+- Voice is transcribed **locally** with faster-whisper. Nothing is uploaded unless
+  you deliberately configure a cloud key.
+- `curator/config.json`, `.curator_token.json` and `snapshots/` (play history,
+  library index) stay on your machine and are git-ignored.
 - `stats.fm` is optional: with `statsfm_user` empty, nothing is sent anywhere and the
   `now` / `sync` / `playstats` commands simply say there is no user set.
 
-## Tests
+### Testing
 
 ```
 py -3 curator\curator.py selftest
@@ -191,14 +368,34 @@ py -3 curator\tests\test_voice.py
 py -3 curator\tests\test_gui_smoke.py
 ```
 
-The GUI suite runs on a private hidden Windows desktop, so running the tests
-never shows a window, touches the taskbar or changes focus. CI runs lint
-(`ruff check .`), the selftest and all three suites on every push (see
-`.github/workflows/tests.yml`).
+- `selftest`: offline engine checks. `test_matcher` (28): command matching, queue,
+  playback, undo. `test_voice` (68): echo filter, endpoint, wake-phrase matching,
+  ring buffer, quota lock, whisper loading. `test_gui_smoke` (135): the real Tk
+  window, panels, editor, wizard, log rows.
+- The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
+  every window off-screen before it is first shown, so a test run never opens a
+  visible window, adds a taskbar button or changes focus.
+- CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs lint
+  (`ruff check .`), the selftest and all three suites on every push. The installer
+  build ([`installer.yml`](.github/workflows/installer.yml)) only runs by hand or on
+  a `v*` tag.
 
-## License
+### Licensing
 
-MIT - see [LICENSE](LICENSE). Current version: see the `VERSION` file at the top of the repo. Not affiliated with or endorsed by Spotify.
+- **MIT** - see [LICENSE](LICENSE). Current version: the `VERSION` file at the top of
+  the repo. Not affiliated with or endorsed by Spotify.
+- **Icon note:** `curator/branding/curator.ico` is a recoloured version of the
+  Toastify app's icon, included for personal, non-commercial use. Not an official
+  Toastify asset. The MIT license above covers the code; this icon note is the one
+  exception.
 
-**Icon:** `curator/branding/curator.ico` is a recoloured version of the Toastify app's
-icon, included for personal, non-commercial use. Not an official Toastify asset.
+---
+
+## More docs
+
+| Document | What it covers |
+| --- | --- |
+| [GUIDE.md](GUIDE.md) | Full user guide: the window, every button, the Theme editor, how it works, maintenance, troubleshooting, files |
+| [COMMANDS.md](COMMANDS.md) | Every CLI flag and command: playback, voice, playlists/recipes, stats, wrapped, conventions |
+| [SETUP.md](SETUP.md) | Complete setup checklist: every personal input, what is required vs optional, where it lives, what stays on your PC |
+| [config.example.json](curator/config.example.json) | Template for `curator/config.json` |

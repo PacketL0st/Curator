@@ -4510,14 +4510,24 @@ class CuratorApp:
         the command itself - so the raw "heard" row is replaced, not repeated.
         """
         phrase = " ".join(str(phrase).split())
-        if not phrase or (self.history and self.history[-1] == phrase):
+        if not phrase:
             self.hist_pos = len(self.history)
             return
-        self.history.append(phrase)
-        del self.history[:-50]                 # keep this session's last 50
-        self.hist_pos = len(self.history)
-        if self.feed and self.feed[-1][1] == "heard" and phrase in self.feed[-1][0]:
+        repeat = bool(self.history and self.history[-1] == phrase)
+
+        # The heard row was written sentence-cased ("  Next") while the phrase
+        # here is as recognised ("next"): compare them case- and space-blind,
+        # otherwise every lower-case voice command left both rows on screen.
+        def same(text: str) -> str:
+            return " ".join(str(text).split()).casefold()
+        if self.feed and self.feed[-1][1] == "heard" and \
+                same(self.feed[-1][0]) == same(sentence_case(phrase)):
             self.feed.pop()
+            self._feed_last = 0.0          # the same command again still counts
+        if not repeat:
+            self.history.append(phrase)
+            del self.history[:-50]             # keep this session's last 50
+        self.hist_pos = len(self.history)
         shown = phrase if len(phrase) <= 60 else phrase[:59] + "\u2026"
         self._feed_add("\u203a " + shown, "cmd")
         self.log.see("end")                # a new command jumps to the newest row

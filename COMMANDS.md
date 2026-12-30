@@ -328,7 +328,7 @@ verifies the finished playlist against the recipe afterwards.
 - Terminal colours: **cyan** headings, **green** success, **red** errors, **amber** warnings, **grey** labels, white values. `CURATOR_COLOR=1` forces colour when piped; `NO_COLOR=1` disables it.
 - Toastify lives at `%LOCALAPPDATA%\Programs\Toastify\Toastify.exe` (moved off Downloads 2026-12-29).
 - `py -3 curator.py --help` prints a grouped command list (playback · voice · your music · edit playlists · stats · setup).
-- **If voice hears nothing:** check for orphaned listeners (`Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object CommandLine -like '*listen.ps1*'`). They hold the microphone. Listeners are now job-bound and die with the app, so this should not recur. Launch failures are logged to `curator/snapshots/launch.log`.
+- **If voice hears nothing:** check for a stray listener holding the microphone: `Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object CommandLine -like '*listen_py.py*'`. The listener (`listen_py.py`) is job-bound so it dies with the app, it refuses to start twice (single-instance mutex), and a fresh Curator asks a stray one to stand down (`quit` control file) before starting its own. Launch failures are logged to `curator/snapshots/launch.log`.
 
 ---
 

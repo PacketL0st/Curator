@@ -2377,6 +2377,33 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(self.app.feed[-1][0].strip(),
                          "Settings saved - key, device and model applied")
 
+    def test_a_heard_command_leaves_one_log_row_not_two(self):
+        # Whisper writes commands in lower case; the raw "heard" row (which is
+        # shown sentence-cased) must be replaced by the "› command" row whatever
+        # its capitalisation, not left above it as a second message.
+        self.app._handle = lambda phrase: None
+        for phrase, shown in (("next", "› next"), ("Next", "› Next"),
+                              ("play worth it", "› play worth it")):
+            self.app.set_wake(True)             # hands-free window open
+            before = len(self.app.feed)
+            self.app.handle(phrase)
+            self.root.update(); self.app.pump(); self.root.update()
+            self.app.set_wake(False)
+            rows = [(text.strip(), tag) for text, tag in self.app.feed[before:]]
+            self.assertEqual(rows, [(shown, "cmd")], phrase)
+
+    def test_the_same_voice_command_twice_still_shows_both(self):
+        self.app._handle = lambda phrase: None
+        self.app.set_wake(True)
+        before = len(self.app.feed)
+        self.app.handle("next")
+        self.root.update(); self.app.pump(); self.root.update()
+        self.app.handle("next")
+        self.root.update(); self.app.pump(); self.root.update()
+        self.app.set_wake(False)
+        rows = [text.strip() for text, _tag in self.app.feed[before:]]
+        self.assertEqual(rows, ["› next", "› next"])
+
     def test_settings_and_editor_labels_are_title_case(self):
         self.app.open_editor()
         win = self.app.editor
