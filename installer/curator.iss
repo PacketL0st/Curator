@@ -84,3 +84,17 @@ Type: files; Name: "{app}\install.log"
 ; the bundled runtime (incl. runtime __pycache__ files) and app caches
 Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\curator\__pycache__"
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+  Cmd: String;
+begin
+  { stop a running Curator (window, tray or setup wizard) from this folder so
+    the old files (e.g. a previous .venv) can be replaced cleanly }
+  Cmd := '-NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like ''' +
+         ExpandConstant('{app}') + '\*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Cmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;
