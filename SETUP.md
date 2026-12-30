@@ -8,8 +8,9 @@ The **Owner status** column is for this PC: what `w0kes` already has configured.
 
 ## Fastest path
 
-- **Installer:** run `Curator-Setup-<version>.exe` from GitHub Releases (per-user install,
-  no admin prompt; sets up Python + the packages once).
+- **Installer:** run `Curator-Setup-<version>.exe` from GitHub Releases. Self-contained
+  (bundles Python 3.11 + the packages): per-user install, no admin prompt, no system
+  Python and no internet needed - the progress bar is the whole install.
 - **Or from the repo folder:** double-click `install.bat` (installs Python 3.12 with
   winget when missing, creates `.venv`, installs the packages, makes shortcuts).
 - Either way the app's **first-run wizard** opens by itself: it collects the Client ID

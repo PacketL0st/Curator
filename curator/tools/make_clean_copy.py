@@ -31,7 +31,7 @@ DEFAULT_OUT = Path.home() / "Curator-Clean"
 
 # Never copied (checked on the relative path, posix style).
 SKIP_DIR_NAMES = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", "theme-previews",
-                  "node_modules", "backups", "snapshots", ".venv"}
+                  "node_modules", "backups", "snapshots", ".venv", "build"}
 SKIP_DIR_PREFIXES = ("curator/tools", "installer/Output")
 SKIP_FILES = {
     "AGENT_NOTES.md",

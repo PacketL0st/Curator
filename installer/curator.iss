@@ -1,8 +1,11 @@
 ; Curator - Inno Setup installer script.
 ; Built by .github/workflows/installer.yml:
-;   ISCC.exe /DAppVersion=1.1.0 installer\curator.iss
+;   ISCC.exe /DAppVersion=1.1.1 installer\curator.iss
 ; Per-user install (no admin prompt) into %LocalAppData%\Programs\Curator.
-; Layout matches the repo (curator\ next to VERSION), so auto-update works.
+; Self-contained: ..\build\python is a portable Python 3.11 (python-build-standalone)
+; with Curator's packages already installed, so installing is only a file copy:
+; no system Python, no pip, no internet needed. Layout matches the repo
+; (curator\ next to VERSION), so auto-update works.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -53,7 +56,6 @@ Source: "..\curator\setup_wizard.py"; DestDir: "{app}\curator"; Flags: ignorever
 Source: "..\curator\config.example.json"; DestDir: "{app}\curator"; Flags: ignoreversion
 Source: "..\curator\mic-check.ps1"; DestDir: "{app}\curator"; Flags: ignoreversion
 Source: "..\curator\branding\*"; DestDir: "{app}\curator\branding"; Flags: ignoreversion recursesubdirs
-Source: "..\install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\SETUP.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\GUIDE.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -61,27 +63,24 @@ Source: "..\COMMANDS.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\VERSION"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
+; Ready-to-run Python + Curator's packages (built in CI, see installer.yml).
+Source: "..\build\python\*"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-; pythonw.exe inside .venv is created by install.ps1 right after the files are
-; copied; a shortcut may point at a target that does not exist yet.
-Name: "{group}\{#AppName}"; Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: """{app}\curator\curator_gui.py"""; WorkingDir: "{app}\curator"; IconFilename: "{app}\curator\branding\curator.ico"; Comment: "Curator - voice control for Spotify"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: """{app}\curator\curator_gui.py"""; WorkingDir: "{app}\curator"; IconFilename: "{app}\curator\branding\curator.ico"; Comment: "Curator - voice control for Spotify"; Tasks: desktopicon
+Name: "{group}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\curator\curator_gui.py"""; WorkingDir: "{app}\curator"; IconFilename: "{app}\curator\branding\curator.ico"; Comment: "Curator - voice control for Spotify"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\curator\curator_gui.py"""; WorkingDir: "{app}\curator"; IconFilename: "{app}\curator\branding\curator.ico"; Comment: "Curator - voice control for Spotify"; Tasks: desktopicon
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 
 [Run]
-; First-run preparation: Python + .venv + packages (silent installs skip it so
-; automated tests only copy files). Visible (minimised) so progress can be seen.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install.ps1"" -NoLaunch -NoShortcut -InInstaller"; StatusMsg: "Setting up Curator - installing Python packages (first time only, needs internet)..."; Flags: waituntilterminated runminimized; Check: ShouldSetup
-Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: """{app}\curator\curator_gui.py"""; WorkingDir: "{app}\curator"; Description: "Launch Curator (its setup wizard asks for your Spotify Client ID)"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\curator\curator_gui.py"""; WorkingDir: "{app}\curator"; Description: "Launch Curator (its setup wizard asks for your Spotify Client ID)"; Flags: postinstall nowait skipifsilent
+
+[InstallDelete]
+; clean up after older installers that created a .venv via install.ps1
+Type: filesandordirs; Name: "{app}\.venv"
+Type: files; Name: "{app}\install.ps1"
+Type: files; Name: "{app}\install.log"
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}\.venv"
+; the bundled runtime (incl. runtime __pycache__ files) and app caches
+Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\curator\__pycache__"
-
-[Code]
-function ShouldSetup(): Boolean;
-begin
-  { run the first-run preparation on interactive installs, never when silent }
-  Result := not WizardSilent;
-end;

@@ -124,14 +124,11 @@ if (-not (Test-Path $VenvPython)) {
     }
 }
 
-Say "Installing Curator's packages (the first time takes a few minutes)..."
-& $VenvPython -m pip install --disable-pip-version-check --no-deps "faster-whisper==1.2.1"
+Say "Installing Curator's packages (the first time takes about a minute)..."
+# one pip run for everything: --no-deps keeps faster-whisper's onnxruntime out
+& $VenvPython -m pip install --disable-pip-version-check --no-deps "faster-whisper==1.2.1" -r (Join-Path $Root "requirements.txt")
 if ($LASTEXITCODE -ne 0) {
-    Fail "Could not install faster-whisper. Check your internet connection and run install.bat again."
-}
-& $VenvPython -m pip install --disable-pip-version-check -r (Join-Path $Root "requirements.txt")
-if ($LASTEXITCODE -ne 0) {
-    Fail "Could not install the packages listed in requirements.txt. Check your internet connection and run install.bat again."
+    Fail "Could not install Curator's packages. Check your internet connection and run install.bat again."
 }
 
 # --- 3. config.json (defaults) ----------------------------------------------

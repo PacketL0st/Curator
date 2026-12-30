@@ -14,8 +14,10 @@ release. It also types, shows your library stats, and builds playlists.
 **Talk to it:** **hold numpad Enter**, speak, **release**.
 **Type to it:** click the `> ` box, type, press Enter.
 **First time:** run the installer (`Curator-Setup-<version>.exe` from Releases) or
-`install.bat` in the repo folder. Curator then opens its **setup wizard** by itself:
-create a Spotify app -> paste the Client ID -> sign in -> optional library index.
+`install.bat` in the repo folder. The installer is self-contained (its own Python, no
+internet needed); `install.bat` builds a private `.venv` from your PC's Python (needs
+internet once). Curator then opens its **setup wizard** by itself: create a Spotify
+app -> paste the Client ID -> sign in -> optional library index.
 
 ---
 

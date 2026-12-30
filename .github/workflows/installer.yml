@@ -1,8 +1,12 @@
 name: installer
 
-# Builds Curator-Setup-<version>.exe with Inno Setup.
+# Builds Curator-Setup-<version>.exe with Inno Setup. The installer is
+# self-contained: it bundles a portable Python 3.11 (python-build-standalone)
+# with Curator's packages already installed, so installing needs no system
+# Python, no pip and no internet - it is only a file copy (the progress bar is
+# the real install).
 #   - run by hand (Actions -> installer -> Run workflow): artifact only
-#   - push a tag like v1.1.0: artifact + attached to a GitHub Release
+#   - push a tag like v1.1.1: artifact + attached to a GitHub Release
 
 on:
   workflow_dispatch:
@@ -13,10 +17,14 @@ on:
 permissions:
   contents: write
 
+env:
+  # Bump this when moving the bundled Python (name carries the version).
+  PORTABLE_PYTHON_URL: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz
+
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -27,6 +35,37 @@ jobs:
           $v = (Get-Content VERSION -Raw).Trim()
           if (-not $v) { throw "VERSION file is empty" }
           "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Bundle Python + Curator's packages
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path build -Force | Out-Null
+          Invoke-WebRequest -Uri $env:PORTABLE_PYTHON_URL -OutFile build\python-portable.tar.gz -UseBasicParsing
+          tar.exe -xzf build\python-portable.tar.gz -C build
+          if (-not (Test-Path build\python\python.exe)) { throw "portable Python did not extract to build\python" }
+          & build\python\python.exe -m pip install --disable-pip-version-check --no-deps faster-whisper==1.2.1
+          if ($LASTEXITCODE -ne 0) { throw "pip install faster-whisper failed" }
+          & build\python\python.exe -m pip install --disable-pip-version-check -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install requirements failed" }
+
+      - name: Trim the bundle (debug symbols, pip, venv maker)
+        shell: pwsh
+        run: |
+          $py = "build\python"
+          Get-ChildItem $py -Recurse -File -Include *.pdb | Remove-Item -Force
+          foreach ($d in @("include", "libs", "Lib\venv", "Lib\ensurepip", "Lib\idlelib", "Scripts")) {
+            Remove-Item (Join-Path $py $d) -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          foreach ($d in @("pip", "setuptools", "pkg_resources")) {
+            Remove-Item (Join-Path $py "Lib\site-packages\$d") -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item (Join-Path $py "Lib\site-packages\$d-*.dist-info") -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $mb = [math]::Round(((Get-ChildItem $py -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB, 1)
+          Write-Host "bundled runtime: $mb MB"
+          & "$py\python.exe" -c "import tkinter, faster_whisper, PIL, pystray, numpy, av, tokenizers, huggingface_hub; print('bundle imports OK')"
+          if ($LASTEXITCODE -ne 0) { throw "the trimmed bundle is missing a module" }
+          & "$py\python.exe" curator\curator.py selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed with the bundled python" }
 
       - name: Build the installer (Inno Setup)
         shell: pwsh
@@ -43,25 +82,36 @@ jobs:
           if (-not $iscc) { throw "ISCC.exe (Inno Setup) not found" }
           & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "installer\curator.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
-          Get-ChildItem "installer\Output" | Select-Object Name, Length
+          Get-ChildItem "installer\Output" | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
 
-      - name: Smoke test - silent install, check files, silent uninstall
+      - name: Smoke test - silent install, run the bundled Python, silent uninstall
         shell: pwsh
         run: |
           $setup = "installer\Output\Curator-Setup-${{ steps.version.outputs.version }}.exe"
           $dir = Join-Path $env:RUNNER_TEMP "CuratorInstallTest"
+          $sw = [Diagnostics.Stopwatch]::StartNew()
           $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir"
+          $sw.Stop()
           if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
-          foreach ($f in @("curator\curator_gui.py", "curator\setup_wizard.py", "curator\config.example.json", "install.ps1", "VERSION")) {
+          Write-Host ("silent install took " + [math]::Round($sw.Elapsed.TotalSeconds, 1) + " s")
+          foreach ($f in @("curator\curator_gui.py", "curator\setup_wizard.py", "curator\config.example.json", "python\pythonw.exe", "python\Lib\site-packages\faster_whisper\__init__.py", "VERSION")) {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
           }
           if (Test-Path (Join-Path $dir "curator\config.json")) { throw "installer must not ship a config.json" }
+          Push-Location (Join-Path $dir "curator")
+          & (Join-Path $dir "python\python.exe") curator.py selftest
+          $code = $LASTEXITCODE
+          Pop-Location
+          if ($code -ne 0) { throw "the installed python could not run curator.py selftest" }
+          & (Join-Path $dir "python\python.exe") -c "import tkinter, faster_whisper, PIL, pystray; print('installed runtime imports OK')"
+          if ($LASTEXITCODE -ne 0) { throw "the installed runtime failed to import its modules" }
           $u = Start-Process -FilePath (Join-Path $dir "unins000.exe") -Wait -PassThru -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"
           if ($u.ExitCode -ne 0) { throw "uninstaller exited $($u.ExitCode)" }
-          for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $dir "curator\curator_gui.py")); $i++) {
+          for ($i = 0; $i -lt 60 -and (Test-Path (Join-Path $dir "curator\curator_gui.py")); $i++) {
             Start-Sleep -Milliseconds 500
           }
           if (Test-Path (Join-Path $dir "curator\curator_gui.py")) { throw "uninstall left app files behind" }
+          if (Test-Path (Join-Path $dir "python\pythonw.exe")) { throw "uninstall left the bundled runtime behind" }
 
       - name: Upload the installer artifact
         uses: actions/upload-artifact@v4

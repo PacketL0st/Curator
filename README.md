@@ -32,7 +32,7 @@ API keys for the voice part.
 ## Requirements
 
 - **Windows 10 or 11, 64-bit.** Windows 8.1 and older are not supported (audio capture, global hotkey and window code are Win32 only)
-- Python 3.10+ (developed and tested on 3.11)
+- Python 3.10+ (developed and tested on 3.11) - only for the manual / `install.bat` route; the installer brings its own
 - A microphone
 - A Spotify account. **Premium** is required by Spotify for playback control;
   reading and searching the library works without it.
@@ -48,9 +48,11 @@ your machine: **[SETUP.md](SETUP.md)**.
 ### Easiest way (no Python knowledge needed)
 
 - **Installer:** download `Curator-Setup-<version>.exe` from
-  [Releases](https://github.com/PacketL0st/Curator/releases) and run it. It installs
-  Curator for your user (no admin prompt), sets up Python + the packages once (needs
-  internet; about 2 minutes), makes Start Menu and desktop shortcuts and starts Curator.
+  [Releases](https://github.com/PacketL0st/Curator/releases) and run it. It is
+  self-contained - Python 3.11 and every package travel inside it (~100 MB download) -
+  so installing is a plain file copy: no admin prompt, no system Python, no internet,
+  and the progress bar is the whole install. It makes Start Menu and desktop shortcuts
+  and starts Curator.
 - **From the folder:** download the repo, then double-click **`install.bat`**. It does
   the same preparation in place (installs Python 3.12 with winget if one is missing),
   makes shortcuts and starts Curator. Re-running it is safe - it only updates.
