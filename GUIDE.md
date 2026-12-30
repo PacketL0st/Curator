@@ -56,14 +56,17 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | **`Log`** | expands the log from its compact rows (5 by default; 5 / 10 / 99 under **Theme ▸ Access ▸ log rows**) to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back in the spot the window grew from. Stays expanded through a Theme Apply |
 | **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row (drawn as `<<  ||  >>` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next always advances**: with an empty queue and no playlist it continues **Spotify's own album order** (starts the album as context at the next track) - never a curated pick. At the last track it says so instead |
 | **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued, with a small faded cover (`[cd]` in the map). Plain `Up Next...` when nothing is queued |
-| **log** | last commands + results. 5 rows at a time, or up to 99 with **Log**. Wheel scrolls back, `↑`/`↓` recall + scroll. Shares one continuous panel with the input box (no divider line); the lowest rows fade gently toward the panel (max 50%) as they approach the command line - no row is ever hidden |
+| **log** | last commands + results. 5 rows at a time, or up to 99 with **Log**. Wheel scrolls back, `↑`/`↓` recall + scroll. Shares one continuous panel with the input box (no divider line); the panel background fades from the log colour to the input colour across the gap between the two boxes, so they blend instead of meeting at a band, while the input area stays a touch lighter than the log so the two zones still read as separate; the lowest rows fade gently toward the panel (max 50%) as they approach the command line - no row is ever hidden |
 | **input** | type a command and press Enter. `↑`/`↓` walk this session |
 
 The six button boxes and the three transport boxes on the toolbar all share one
 height (20 px) with even 5 px gaps, so the row lines up top and bottom. The rounded
 panel corners and their 1 px rim are drawn 3x supersampled and scaled down, so the
 curves are smooth instead of pixel-stepped. A 5 px gap separates the player card
-panel from the log shell below it, so the two panels never touch.
+panel from the log shell below it, so the two panels never touch. Inside the
+shell, the gap between the log box and the input box is a short vertical fade
+from the log colour to the input colour (6 px tall in the default layout) - no
+line, no lighter band, and the contrast between the two zones is kept.
 
 Text follows one rule: standalone labels, buttons, placeholders and setting names
 are **Title Case** (`Nothing Playing`, `Queue Empty`, `Show Clock`), while feedback
@@ -232,7 +235,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (49),
-`test_matcher.py` (8), `test_gui_smoke.py` (86), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (8), `test_gui_smoke.py` (87), plus `py -3 curator\curator.py selftest`.
 The GUI tests park every window far off-screen before it is first shown, so a
 test run never flashes a window on the desktop (`CURATOR_SHOW_TEST_WINDOWS=1`
 puts them back on screen when working on visuals).

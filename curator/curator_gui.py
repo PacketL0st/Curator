@@ -981,14 +981,25 @@ def extract_palette(image) -> list:
     return lifted
 
 
-def _vgrad(size, top, bottom):
+def _vgrad(size, top, bottom, fade=(0.0, 1.0)):
+    """Vertical gradient strip resized to `size`.
+
+    `fade` is the slice of the height (0..1) over which `top` blends into
+    `bottom`; above it the strip is flat `top`, below it flat `bottom`. The
+    default fades over the whole height, as before. The merged shell uses this
+    to keep the log area flat, fade across the seam and stay flat on the input
+    area - so the seam reads as a soft fade, not a line or a lighter band.
+    """
     from PIL import Image  # noqa: PLC0415
     w, h = max(1, int(size[0])), max(1, int(size[1]))
     top_rgb, bot_rgb = _rgb(top), _rgb(bottom)
+    f0, f1 = fade
+    span = max(1e-6, f1 - f0)
     strip = Image.new("RGB", (1, h))
     for y in range(h):
         t = y / max(1, h - 1)
-        strip.putpixel((0, y), tuple(int(round(top_rgb[i] + (bot_rgb[i] - top_rgb[i]) * t))
+        k = 0.0 if t <= f0 else 1.0 if t >= f1 else (t - f0) / span
+        strip.putpixel((0, y), tuple(int(round(top_rgb[i] + (bot_rgb[i] - top_rgb[i]) * k))
                                      for i in range(3)))
     return strip.resize((w, h))
 
@@ -1229,12 +1240,22 @@ def draw_stage_panels(img, specs, theme: dict):
                 radius=radius * ss, fill=(0, 0, 0, 130))
             layer = Image.alpha_composite(layer,
                                           shadow.filter(ImageFilter.GaussianBlur(6 * ss)))
+        fade = spec.get("fade")
         if isinstance(fill, (tuple, list)) and len(fill) == 2:
-            # vertical gradient panel (the merged log + command shell: top -> bottom)
+            # vertical gradient panel (the merged log + command shell: top -> bottom).
+            # With a "fade" (window-y range of the seam between log and input) the
+            # fill is flat fill[0] above it, blends across it and is flat fill[1]
+            # below it: the gap between the two boxes becomes a soft fade from the
+            # log colour to the input colour instead of a flat lighter band.
             mask = Image.new("L", (pw_s, ph_s), 0)
             ImageDraw.Draw(mask).rounded_rectangle((0, 0, pw_s - 1, ph_s - 1),
                                                    radius=radius * ss, fill=255)
-            panel = _vgrad((pw_s, ph_s), fill[0], fill[1]).convert("RGBA")
+            if fade:
+                t0 = max(0.0, min(1.0, (float(fade[0]) - y) / max(1, ph)))
+                t1 = max(0.0, min(1.0, (float(fade[1]) - y) / max(1, ph)))
+                panel = _vgrad((pw_s, ph_s), fill[0], fill[1], (t0, t1)).convert("RGBA")
+            else:
+                panel = _vgrad((pw_s, ph_s), fill[0], fill[1]).convert("RGBA")
             panel.putalpha(mask)
             grad_layer = Image.new("RGBA", size, (0, 0, 0, 0))
             grad_layer.paste(panel, (ox, oy))
@@ -1249,6 +1270,16 @@ def draw_stage_panels(img, specs, theme: dict):
             cw, ch = (pw - 2) * ss, (ph - 2) * ss
             grad = ImageOps.invert(Image.linear_gradient("L").resize((cw, ch), Image.BILINEAR))
             grad = grad.point(lambda v: int(v * 0.11))
+            if fade:
+                # the seam must be a pure blend of the two panel colours: the sheen
+                # (painted one pixel in from the panel edge) is cleared across it so
+                # no bright band reappears at the fade
+                a0 = max(0, int(round((float(fade[0]) - y - 1) * ss)))
+                a1 = min(ch, int(round((float(fade[1]) - y - 1) * ss)))
+                if a1 > a0:
+                    keep = Image.new("L", (cw, ch), 255)
+                    ImageDraw.Draw(keep).rectangle((0, a0, cw, a1 - 1), fill=0)
+                    grad = ImageChops.multiply(grad, keep)
             sheen = Image.new("RGBA", (cw, ch), (255, 255, 255, 255))
             sheen.putalpha(grad)
             mask = Image.new("L", (cw, ch), 0)
@@ -2192,8 +2223,9 @@ class CuratorApp:
         """Rects + fills of the rounded glass panels, measured from the real layout.
 
         Two panels only: the player card, and ONE merged shell behind the log
-        and the command box (gradient from the log colour down to the command
-        colour). There is no divider line between log and input any more.
+        and the command box. The shell's fill is flat log colour, fades across
+        the gap between the log and the input row, then stays flat input colour
+        - so that gap is a soft fade, not a divider line or a lighter band.
         """
         specs = []
         solid = str(self.theme.get("preset")) == "mono" or str(self.theme.get("bg_style")) == "mono"
@@ -2222,9 +2254,21 @@ class CuratorApp:
             y0 = min(p[1] for p in parts)
             x1 = max(p[2] for p in parts)
             y1 = max(p[3] for p in parts)
-            specs.append({"rect": (x0, y0, x1 - x0, y1 - y0), "radius": 14,
-                          "fill": (LOG_BG, ENTRY_BG), "border": border,
-                          "border_alpha": focus_alpha})
+            shell = {"rect": (x0, y0, x1 - x0, y1 - y0), "radius": 14,
+                     "fill": (LOG_BG, ENTRY_BG), "border": border,
+                     "border_alpha": focus_alpha}
+            # The seam between the log box and the input box is the gap where the
+            # backdrop showed through (sheen + gradient) as a flat, lighter band
+            # that read as a solid line. Handing the gap to the shell as a fade
+            # range makes the fill blend from the log colour to the input colour
+            # right across it, with no band of its own.
+            if (log_wrap is not None and entry_row is not None
+                    and log_wrap.winfo_exists() and entry_row.winfo_exists()):
+                seam_top = log_wrap.winfo_y() + log_wrap.winfo_height()
+                seam_bottom = entry_row.winfo_y()
+                if seam_bottom > seam_top:
+                    shell["fade"] = (float(seam_top), float(seam_bottom))
+            specs.append(shell)
         return specs
 
     _STAGE_KEYS = ("preset", "bg_style", "bg", "accent", "accent2", "palette_source",
@@ -2241,7 +2285,8 @@ class CuratorApp:
             parts.append(tuple(value) if isinstance(value, list) else value)
         for spec in specs:
             parts.append((tuple(spec["rect"]), spec["fill"], spec["border"],
-                          spec.get("border_alpha"), spec.get("radius")))
+                          spec.get("border_alpha"), spec.get("radius"),
+                          spec.get("fade")))
         return tuple(parts)
 
     def _refresh_stage(self) -> None:

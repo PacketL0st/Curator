@@ -1312,6 +1312,42 @@ class WindowSmokeTests(unittest.TestCase):
             self.assertNotEqual(spec["fill"], gui.ENTRY_BG,
                                 "no separate command-line panel with its own outline")
 
+    def test_log_input_seam_is_a_fade_not_a_band(self):
+        # The gap between the log box and the input box shows the shell fill. It used
+        # to show the backdrop (shell gradient + sheen) as a flat, lighter band that
+        # read as a solid line. Now the shell fill is flat log colour above the gap,
+        # blends across it and is flat input colour below it.
+        self.root.update()
+        shell = next(s for s in self.app._panel_specs() if isinstance(s["fill"], tuple))
+        self.assertIn("fade", shell, "the merged shell carries the log/input seam")
+        top, bottom = shell["fade"]
+        self.assertEqual(top, self.app.log_wrap.winfo_y() + self.app.log_wrap.winfo_height())
+        self.assertEqual(bottom, self.app.entry_row.winfo_y())
+        self.assertGreater(bottom, top, "there is a gap between the log box and the input")
+        from PIL import Image
+        fill_top, fill_bot = (0x10, 0x10, 0x20), (0x30, 0x30, 0x60)
+        spec = {"rect": (0, 0, 120, 100), "radius": 2, "fill": ("#101020", "#303060"),
+                "border": "#000000", "border_alpha": 0, "fade": (45.0, 55.0)}
+        for theme in ({"preset": "mono"}, {"preset": "nebula"}):
+            out = gui.draw_stage_panels(Image.new("RGB", (120, 100), (0, 0, 0)),
+                                        [dict(spec)], theme)
+            col = [out.getpixel((60, y)) for y in range(100)]
+            band = col[45:55]                 # the fade rows (t < 1)
+            self.assertGreater(sum(band[-1]), sum(band[0]),
+                               "the gap blends from the log colour to the input colour")
+            for a, b in zip(band, band[1:]):
+                self.assertLessEqual(sum(a), sum(b) + 1, f"the fade stepped back: {a} -> {b}")
+            for row in band:
+                self.assertTrue(all(x <= y + 1 for x, y in zip(row, fill_bot)),
+                                f"no row in the gap is brighter than the input colour: {row}")
+            if theme["preset"] == "mono":      # no sheen: the flats are exact
+                self.assertEqual(len(set(col[40:44])), 1, "flat log colour above the gap")
+                self.assertEqual(len(set(col[56:60])), 1, "flat input colour below the gap")
+                for row in col[40:44]:
+                    self.assertTrue(all(abs(a - b) <= 2 for a, b in zip(row, fill_top)), row)
+                for row in col[56:60]:
+                    self.assertTrue(all(abs(a - b) <= 2 for a, b in zip(row, fill_bot)), row)
+
     def test_log_rows_fade_gently_near_the_command_box(self):
         for index in range(14):
             self.app._feed_add(f"row {index} with a little extra text",
