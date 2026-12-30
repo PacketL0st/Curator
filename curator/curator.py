@@ -31,6 +31,7 @@ import datetime
 import difflib
 import html
 import hashlib
+import http.client
 import http.server
 import io
 import json
@@ -53,6 +54,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 API = "https://api.spotify.com/v1"
+API_HOST = urllib.parse.urlsplit(API).netloc
 ACCOUNTS = "https://accounts.spotify.com"
 
 SCOPES = " ".join(
@@ -452,6 +454,8 @@ class Session:
         self.token = token or load_token()
         self.quota_until = 0.0      # monotonic: a long 429 lock - send nothing until then
         self._token_lock = threading.Lock()   # one refresh at a time (poller + worker)
+        self._pool: list = []                 # idle kept-alive HTTPSConnections to API_HOST
+        self._pool_lock = threading.Lock()
 
     # -- tokens ------------------------------------------------------------
     def access_token(self) -> str:
@@ -501,76 +505,133 @@ class Session:
             headers["Content-Type"] = "application/json"
 
         for attempt in range(4):
-            req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
-                with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-                    raw = resp.read()
-                    if not raw:
-                        return {}
-                    try:
-                        return json.loads(raw.decode("utf-8"))
-                    except json.JSONDecodeError:
-                        # Player endpoints can answer 2xx with a plain-text body.
-                        return {"_raw": raw.decode("utf-8", "replace")[:200]}
-            except urllib.error.HTTPError as exc:
-                payload = _read_error(exc)
-                if exc.code == 401 and _retry_auth:
-                    self.refresh()
-                    return self.request(method, path, params, body, _retry_auth=False)
-                if exc.code == 429:
-                    wait = _retry_after(exc)
-                    if wait > QUOTA_RIDE_OUT:
-                        # a real quota lock (Retry-After in the hours): sleeping
-                        # inside it - or letting a 15 s clamp retry forever - just
-                        # hammers the API. Remember it and fail fast with the wait.
-                        self.quota_until = time.monotonic() + wait
-                        raise SpotifyError(self._quota_message(wait), 429, payload) from exc
-                    print(f"  rate limited; waiting {wait}s…", file=sys.stderr)
-                    time.sleep(wait)
-                    continue
-                if 500 <= exc.code < 600 and attempt < 2:
-                    time.sleep(1 + attempt)
-                    continue
-                raise SpotifyError(_format_api_error(method, path, exc.code, payload), exc.code, payload) from exc
-            except urllib.error.URLError as exc:
-                reason = getattr(exc, "reason", exc)
+                status, resp_headers, raw = self._send(method, url, headers, data)
+            except socket.gaierror as exc:
                 # A DNS failure means there is no connection at all: retrying
                 # only delays the error. Spotify still plays downloaded songs
                 # offline; Curator just cannot reach its API until it is back.
-                if isinstance(reason, socket.gaierror) or attempt >= 2:
-                    raise SpotifyError(f"Network error talking to Spotify: {reason}") from exc
+                raise SpotifyError(f"Network error talking to Spotify: {exc}") from exc
+            except (OSError, http.client.HTTPException) as exc:
+                if attempt >= 2:
+                    raise SpotifyError(f"Network error talking to Spotify: {exc}") from exc
                 time.sleep(1 + attempt)
                 continue
+
+            if status < 400:
+                if not raw:
+                    return {}
+                try:
+                    return json.loads(raw.decode("utf-8"))
+                except json.JSONDecodeError:
+                    # Player endpoints can answer 2xx with a plain-text body.
+                    return {"_raw": raw.decode("utf-8", "replace")[:200]}
+
+            payload = _parse_error(raw)
+            if status == 401 and _retry_auth:
+                self.refresh()
+                return self.request(method, path, params, body, _retry_auth=False)
+            if status == 429:
+                wait = _retry_after(resp_headers)
+                if wait > QUOTA_RIDE_OUT:
+                    # a real quota lock (Retry-After in the hours): sleeping
+                    # inside it - or letting a 15 s clamp retry forever - just
+                    # hammers the API. Remember it and fail fast with the wait.
+                    self.quota_until = time.monotonic() + wait
+                    raise SpotifyError(self._quota_message(wait), 429, payload)
+                print(f"  rate limited; waiting {wait}s…", file=sys.stderr)
+                time.sleep(wait)
+                continue
+            if 500 <= status < 600 and attempt < 2:
+                time.sleep(1 + attempt)
+                continue
+            raise SpotifyError(_format_api_error(method, path, status, payload), status, payload)
         raise SpotifyError(f"{method} {path} kept failing after retries")
+
+    def _send(self, method: str, url: str, headers: dict, data: Optional[bytes]):
+        """One HTTP call -> (status, headers, body), reusing kept-alive sockets.
+
+        urllib opens a fresh TCP+TLS connection for every call (~200 ms here);
+        one pooled HTTPSConnection cuts that to ~65 ms per API call.
+        """
+        parts = urllib.parse.urlsplit(url)
+        if parts.netloc != API_HOST:
+            # Not the Spotify API: plain urllib, same behaviour as before.
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+                    return resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as exc:
+                return exc.code, exc.headers, exc.read()
+
+        target = parts.path + (f"?{parts.query}" if parts.query else "")
+        for attempt in range(2):
+            conn, reused = self._pool_get()
+            try:
+                conn.request(method, target, body=data, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status, resp_headers = resp.status, resp.headers
+                closed = resp.will_close or (resp.getheader("Connection") or "").lower() == "close"
+            except (OSError, http.client.HTTPException):
+                _close_quietly(conn)
+                if reused and attempt == 0:
+                    continue    # stale kept-alive socket: retry once on a fresh one
+                raise
+            if closed:
+                _close_quietly(conn)
+            else:
+                self._pool_put(conn)
+            return status, resp_headers, raw
+        raise SpotifyError(f"{method} {url} kept failing")
+
+    def _pool_get(self):
+        with self._pool_lock:
+            if self._pool:
+                return self._pool.pop(), True
+        return http.client.HTTPSConnection(API_HOST, timeout=REQUEST_TIMEOUT), False
+
+    def _pool_put(self, conn) -> None:
+        with self._pool_lock:
+            if len(self._pool) < 4:
+                self._pool.append(conn)
+                return
+        _close_quietly(conn)
 
     def _quota_message(self, seconds: float) -> str:
         return f"Spotify rate limit: too many requests - try again in {_wait_text(seconds)}"
 
 
-def _read_error(exc: urllib.error.HTTPError) -> Any:
+def _close_quietly(conn) -> None:
     try:
-        raw = exc.read().decode("utf-8", "replace")
+        conn.close()
     except Exception:  # noqa: BLE001
-        return {}
+        pass
+
+
+def _parse_error(raw: bytes) -> Any:
+    text = raw.decode("utf-8", "replace") if raw else ""
     try:
-        return json.loads(raw)
+        return json.loads(text)
     except json.JSONDecodeError:
-        return {"raw": raw}
+        return {"raw": text}
 
 
 QUOTA_RIDE_OUT = 30   # s: a 429 wait longer than this is a lock, not a blip
 REQUEST_TIMEOUT = 10  # s per API call: normal calls take ~0.3 s, offline errors land fast
 
 
-def _retry_after(exc: urllib.error.HTTPError) -> int:
+def _retry_after(exc_or_headers: Any) -> int:
     """Seconds the server asked us to wait (Retry-After), not clamped to 15.
 
-    Spotify's quota lock answers with hours (e.g. 26832 s). The old 15 s clamp
-    retried inside the lock forever, so every command sat in a retry loop.
+    Accepts an HTTPError or a response headers mapping. Spotify's quota lock
+    answers with hours (e.g. 26832 s). The old 15 s clamp retried inside the
+    lock forever, so every command sat in a retry loop.
     """
     try:
-        return max(1, min(int(exc.headers.get("Retry-After") or 1), 24 * 3600))
-    except (TypeError, ValueError):
+        headers = getattr(exc_or_headers, "headers", exc_or_headers)
+        return max(1, min(int(headers.get("Retry-After") or 1), 24 * 3600))
+    except (TypeError, ValueError, AttributeError):
         return 2
 
 

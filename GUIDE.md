@@ -213,7 +213,7 @@ app, so it uses your listening history instead.
 
 ```
 numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify API
-                         140 ms ready      ~0.3 s           <1 ms      ~0.2 s
+                         140 ms ready      ~0.3 s           <1 ms      ~0.06 s
 ```
 
 - **Listener**: `listen_py.py`, Python + winmm. Reaches ready in **140 ms**
@@ -225,6 +225,11 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 - **Matching**: `_match_phrase` finds the intent anywhere in the sentence, and for
   explicit `play/queue` requests falls back to the nearest library title
   ("[MISHEARD SONG]" -> *[SONG]*).
+- **API connection**: one kept-alive HTTPS connection to Spotify is reused for
+  every call (~62 ms measured, against ~200 ms for a fresh TLS handshake each
+  time); commands and polls both got faster. A pooled socket the server has
+  since closed is retried once on a fresh connection. Up to 4 idle sockets are
+  kept for the poller and the command worker.
 - **Polling (adaptive, backs off when idle)**: a command, a player button, a track
   change or the launch opens a **30 s fast window** (0.8 s while playing, 2 s
   paused); once it lapses the poller settles to **2.5 s** while a track plays on
@@ -259,7 +264,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (59),
+**Tests:** `py -3 curator\tests\test_voice.py` (61),
 `test_matcher.py` (17), `test_gui_smoke.py` (126), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens

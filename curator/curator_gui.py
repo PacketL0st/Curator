@@ -514,6 +514,7 @@ OFFLINE_NOTE = ("Offline - no internet connection. Spotify can still play downlo
 FEED_LINES = 5         # rows visible in the merged activity list
 FEED_EXPANDED = 99     # rows shown after pressing the Log button
 FEED_HISTORY = 500     # rows kept, so the log can be scrolled back through
+PUMP_MS = 40           # ms between UI event-pump ticks (was 100: ring + rows lagged)
 NEXT_ART = 26          # cover size of the "up next" preview on the right of the card
 BAR_H = 20             # bar row: the playhead's time sits above the track inside it
 WHITE = "#ffffff"
@@ -2102,7 +2103,7 @@ class CuratorApp:
         # 15k library titles normalized once in the background: the first
         # "play [SONG]" then searches in ~30 ms instead of ~300-750 ms.
         threading.Thread(target=sc.warm_collection_index, daemon=True).start()
-        root.after(100, self.pump)
+        root.after(PUMP_MS, self.pump)
         root.after(500, self._tick_progress)
         root.after(900, self._tick_mic)
         root.after(250, self._debug_on_startup)     # Settings > Debug on Startup
@@ -5566,7 +5567,7 @@ class CuratorApp:
     def pump(self) -> None:
         # Reschedule BEFORE handling anything: if one event raises, the pump used
         # to die with it, which froze every update in the window from then on.
-        self._pump_id = self.root.after(100, self.pump)
+        self._pump_id = self.root.after(PUMP_MS, self.pump)
         try:
             while True:
                 kind, payload = self.events.get_nowait()

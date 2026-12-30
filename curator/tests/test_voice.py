@@ -230,33 +230,104 @@ class QuotaLockTests(unittest.TestCase):
 
     def test_quota_lock_fails_fast_and_remembers_the_wait(self):
         calls = []
-        original = sc.urllib.request.urlopen
         session = self.make_session()
+        body = (b'{"error": {"status": 429, "message": "Too many requests", '
+                b'"reason": "QUOTA_EXCEEDED"}}')
 
-        def fake_urlopen(req, timeout=30):
-            calls.append(req.full_url)
-            raise self.fake_429(26832)
+        def fake_send(method, url, headers, data):
+            calls.append(url)
+            return 429, {"Retry-After": "26832"}, body
 
-        sc.urllib.request.urlopen = fake_urlopen
-        try:
-            started = time.monotonic()
-            with self.assertRaises(sc.SpotifyError) as caught:
-                session.request("PUT", "/me/player/play", body={})
-            self.assertLess(time.monotonic() - started, 1.0,
-                            "must not sleep inside a quota lock")
-            self.assertIn("rate limit", str(caught.exception).lower())
-            self.assertIn("try again in", str(caught.exception))
-            # every later call fails immediately without touching the API again
-            with self.assertRaises(sc.SpotifyError):
-                session.request("GET", "/me/player")
-            self.assertEqual(len(calls), 1)
-        finally:
-            sc.urllib.request.urlopen = original
+        session._send = fake_send
+        started = time.monotonic()
+        with self.assertRaises(sc.SpotifyError) as caught:
+            session.request("PUT", "/me/player/play", body={})
+        self.assertLess(time.monotonic() - started, 1.0,
+                        "must not sleep inside a quota lock")
+        self.assertIn("rate limit", str(caught.exception).lower())
+        self.assertIn("try again in", str(caught.exception))
+        # every later call fails immediately without touching the API again
+        with self.assertRaises(sc.SpotifyError):
+            session.request("GET", "/me/player")
+        self.assertEqual(len(calls), 1)
 
     def test_wait_text_reads_naturally(self):
         self.assertEqual(sc._wait_text(45), "45 s")
         self.assertEqual(sc._wait_text(600), "10 min")
         self.assertEqual(sc._wait_text(26832), "7 h 27 min")
+
+
+class KeepAliveTests(unittest.TestCase):
+    """Session reuses one HTTPS connection to Spotify instead of a new TLS
+    handshake per call (~200 ms -> ~65 ms per API call on this PC)."""
+
+    def make_session(self):
+        return sc.Session({"client_id": "x"},
+                          {"access_token": "t", "refresh_token": "r",
+                           "expires_at": time.time() + 3600})
+
+    @staticmethod
+    def fake_connection_class(made, fail_on_call=None):
+        class FakeResp:
+            status = 200
+            will_close = False
+            headers = {"Content-Type": "application/json"}
+
+            def getheader(self, name, default=None):
+                return default
+
+            def read(self):
+                return b'{"ok": true}'
+
+        class FakeConn:
+            def __init__(self, host, timeout=None):
+                self.host = host
+                self.sent = []
+                self.closed = False
+                made.append(self)
+
+            def request(self, method, target, body=None, headers=None):
+                self.sent.append((method, target))
+                if fail_on_call and len(made) == 1 and len(self.sent) == fail_on_call:
+                    raise ConnectionResetError("stale keep-alive socket")
+
+            def getresponse(self):
+                return FakeResp()
+
+            def close(self):
+                self.closed = True
+
+        return FakeConn
+
+    def test_second_call_reuses_the_pooled_connection(self):
+        made = []
+        original = sc.http.client.HTTPSConnection
+        sc.http.client.HTTPSConnection = self.fake_connection_class(made)
+        try:
+            session = self.make_session()
+            first = session.request("GET", "/me/player")
+            second = session.request("GET", "/me/player")
+        finally:
+            sc.http.client.HTTPSConnection = original
+        self.assertEqual(first, {"ok": True})
+        self.assertEqual(second, {"ok": True})
+        self.assertEqual(len(made), 1, "second call must reuse the pooled connection")
+        self.assertEqual(made[0].host, "api.spotify.com")
+        self.assertEqual(made[0].sent, [("GET", "/v1/me/player"), ("GET", "/v1/me/player")])
+        self.assertFalse(made[0].closed)
+
+    def test_stale_pooled_connection_is_retried_once_on_a_fresh_one(self):
+        made = []
+        original = sc.http.client.HTTPSConnection
+        sc.http.client.HTTPSConnection = self.fake_connection_class(made, fail_on_call=2)
+        try:
+            session = self.make_session()
+            self.assertEqual(session.request("GET", "/me/player"), {"ok": True})
+            self.assertEqual(session.request("GET", "/me/player"), {"ok": True})
+        finally:
+            sc.http.client.HTTPSConnection = original
+        self.assertEqual(len(made), 2, "one stale socket, then one fresh connection")
+        self.assertTrue(made[0].closed, "the dead socket must not go back in the pool")
 
 
 class TokenLockTests(unittest.TestCase):

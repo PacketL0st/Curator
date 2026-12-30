@@ -175,15 +175,21 @@ class OfflineTests(unittest.TestCase):
 
     def setUp(self):
         self._urlopen = sc.urllib.request.urlopen
+        self._send = sc.Session._send
 
         def offline(*_a, **_k):
             raise sc.urllib.error.URLError(
                 socket.gaierror(11001, "getaddrinfo failed"))
 
+        def offline_send(*_a, **_k):
+            raise socket.gaierror(11001, "getaddrinfo failed")
+
         sc.urllib.request.urlopen = offline
+        sc.Session._send = offline_send
 
     def tearDown(self):
         sc.urllib.request.urlopen = self._urlopen
+        sc.Session._send = self._send
 
     @staticmethod
     def session(expired=False):
