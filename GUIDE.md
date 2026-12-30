@@ -185,9 +185,10 @@ and the Commands card, the Mic tooltip and `voice --help` show the phrases in fo
 - Saying `system command` or `hey spotify` again inside the window just resets the 15 s. It never
   opens the Commands card (that is the **Cmds** button, or `commands` / `help`).
 - **Mic** turns voice activation off (Mic amber - push-to-talk only) or back on;
-  inside the input window `stop` (or `stop listening`) turns it off too. Every
-  launch starts with it on, and there is no `wake on` / `wake off` command any
-  more. `stop` only stops the mic, never the music - use `pause` for playback.
+  inside the input window `stop listening` turns it off too. Every launch starts
+  with it on, and there is no `wake on` / `wake off` command any more.
+  `stop listening` only stops the mic, never the music; `stop` on its own pauses
+  the song like `pause` and never turns the mic off.
 - Typed or held input may start with a catchphrase too - `system command next` /
   `hey spotify next` runs `next`; only a phrase that *starts* with one is
   stripped, so `play system command` or `play hey spotify` still searches for
@@ -211,7 +212,8 @@ and the Commands card, the Mic tooltip and `voice --help` show the phrases in fo
 ## 4. What you can say
 
 **Playback** - `play` · `pause` · `resume` · `next` · `back` · `replay` · `skip`
-(`pause` pauses the song; `stop music` / `stop the music` / `stop playback` pause too)
+(`pause` and `stop` pause the song - `stop music` / `stop the music` / `stop playback`
+too; `skip` / `skip it` / `skip this song` / `next song` play Spotify's own next track)
 
 **Music** - `play <playlist>` · `play liked songs` · `play song <title>` ·
 `play album <name>` · `play artist <name>`
@@ -228,7 +230,7 @@ and the Commands card, the Mic tooltip and `voice --help` show the phrases in fo
 
 **Other** - `repeat on|off|song` · `like this` · `unlike this` ·
 `shuffle on|off` · `what is playing` · `system command` / `hey spotify` (opens the mic) ·
-`stop` / `stop listening` (turns the mic off - not the music) · `commands` · `close`
+`stop listening` (turns the mic off - not the music) · `commands` · `close`
 
 ### How playback and the queue behave
 
@@ -340,7 +342,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (80),
-`test_matcher.py` (49), `test_gui_smoke.py` (145), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (49), `test_gui_smoke.py` (148), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly

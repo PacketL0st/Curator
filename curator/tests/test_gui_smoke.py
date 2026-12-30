@@ -812,7 +812,8 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertFalse(self.app._wake)
         self.assertEqual(self.controls[-1], "idle")
 
-    def test_stop_turns_the_mic_off_while_pause_only_pauses_the_song(self):
+    def test_stop_and_pause_pause_the_song_and_never_touch_the_mic(self):
+        """`pause` and `stop` both pause the song; only `stop listening` mutes the mic."""
         calls: list[tuple] = []
         original = self.app.session.request
         self.app.session.request = lambda method, path, **kw: (
@@ -824,19 +825,32 @@ class WindowSmokeTests(unittest.TestCase):
             self.assertIn(("PUT", "/me/player/pause"), calls)
             self.assertTrue(self.app._voice_on, "pause must not touch the mic")
             self.assertEqual(self.controls, [], "pause must not touch the mic")
-            # stop (hands-free window open) is the microphone: it stops listening
-            self.app.set_wake(True)
+            # stop pauses the song too - it must NOT stop listening
+            calls.clear()
+            self.app.set_wake(True)              # hands-free window open
+            self.controls.clear()
             self.app.handle("stop")
             self.root.update(); self.app.pump(); self.root.update()
-            self.assertFalse(self.app._voice_on)
-            self.assertFalse(self.app._wake)
-            self.assertEqual(self.controls[-1], "idle")
-            # stop from a push-to-talk clip does the same
-            self.app.set_voice(True)
+            self.assertIn(("PUT", "/me/player/pause"), calls,
+                          "stop pauses the song like pause")
+            self.assertTrue(self.app._voice_on, "stop must not turn voice activation off")
+            self.assertTrue(self.app._wake, "stop must not close the listening window")
+            self.assertEqual(self.controls, [], "stop must not touch the mic")
+            # ...and the same from a push-to-talk clip
+            calls.clear()
+            self.app.set_wake(False)
             self.app.handle("stop", explicit=True)
             self.root.update(); self.app.pump(); self.root.update()
-            self.assertFalse(self.app._voice_on)
-            self.assertEqual(self.controls[-1], "idle")
+            self.assertIn(("PUT", "/me/player/pause"), calls)
+            self.assertTrue(self.app._voice_on)
+            # skip is next: it asks Spotify for its own next track
+            calls.clear()
+            self.app._playing = True
+            seen: list[str] = []
+            self.app.playback = seen.append          # don't touch Spotify in a test
+            self.app.handle("skip", explicit=True)
+            self.root.update(); self.app.pump(); self.root.update()
+            self.assertEqual(seen, ["next"], "'skip' runs the same next as the next button")
         finally:
             self.app.session.request = original
 

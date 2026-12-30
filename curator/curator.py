@@ -2029,10 +2029,11 @@ PLAYLIST_CACHE = HERE / "snapshots" / "playlists.json"
 VOICE_PHRASES_FILE = HERE / "snapshots" / "voice-phrases.txt"
 
 VOICE_HELP = [
-    ("playback", ["play", "pause", "next", "back", "replay", "skip", "play last"]),
+    ("playback", ["play", "pause", "stop", "next", "skip", "back", "replay",
+                  "play last"]),
     ("mic", [" / ".join(DEFAULT_WAKE_PHRASES)]
             + [f"{phrase} <request>" for phrase in DEFAULT_WAKE_PHRASES]
-            + ["stop", "stop listening"]),
+            + ["stop listening"]),
     ("music", ["play <playlist>", "play liked songs", "play song <title>",
                "play album <name>", "play artist <name>"]),
     ("mix", ["mix <n> <song>", "mix <song> playlist"]),
@@ -2062,7 +2063,7 @@ def voice_help() -> list:
         if group == "mic":
             examples = ([" / ".join(phrases)]
                         + [f"{phrase} <request>" for phrase in phrases]
-                        + ["stop", "stop listening"])
+                        + ["stop listening"])
         rows.append((group, examples))
     return rows
 
@@ -2070,15 +2071,25 @@ VOICE_MAP = {
     "play": "play",
     "resume": "play",
     "pause": "pause",
-    # "stop" is the microphone, not the music: it turns voice activation off
-    # like "stop listening". Music-pause keeps "pause" (and the explicit forms
-    # below, which win over the shorter "stop" because longer phrases match first).
+    # "stop" pauses the song, exactly like "pause" (and its longer forms below).
+    # The microphone has its own phrase: "stop listening" (see below) - phrases
+    # match longest first, so the "stop" inside "stop listening" never fires
+    # pause; "stop" alone never turns voice activation off.
     "stop the music": "pause",
     "stop music": "pause",
     "stop playback": "pause",
-    "stop": "quit",
+    "stop": "pause",
     "next": "next",
+    # "skip" (and anything built round it: skip it / skip this song / skip to
+    # next) is Spotify's own next track. "skip ahead N" is caught earlier as a
+    # seek and "skip queued" is the longer phrase below, so they win.
     "skip": "next",
+    "next song": "next",
+    "next track": "next",
+    "skip it": "next",
+    "skip this": "next",
+    "skip this song": "next",
+    "skip to next": "next",
     "previous": "prev",
     "back": "prev",
     "like this": "like",

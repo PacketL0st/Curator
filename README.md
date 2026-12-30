@@ -278,8 +278,8 @@ window) and **typed** in the input box. `[SONG]` = song title, `[ARTIST]` = arti
 | Group | Command | What it does |
 | --- | --- | --- |
 | **Playback** | `play` · `resume` | Resume Spotify's current context; with nothing to resume, starts Liked Songs |
-| | `pause` · `stop music` · `stop the music` · `stop playback` | Pause the song |
-| | `next` · `skip` | Spotify's own next track |
+| | `pause` · `stop` · `stop music` · `stop the music` · `stop playback` | Pause the song (`stop` never turns the mic off) |
+| | `next` · `skip` · `skip it` · `skip this song` · `next song` | Spotify's own next track |
 | | `back` | Spotify's own previous track |
 | | `replay` · `play last` · `play it again` | Replay the last song from its start (with no history: restarts the current song) |
 | **Playing music** | `play <playlist>` | Play one of your own playlists by name |
@@ -307,7 +307,7 @@ window) and **typed** in the input box. `[SONG]` = song title, `[ARTIST]` = arti
 | **Info** | `what is playing` · `what did i play` · `history` | Current song · your last 8 logged plays |
 | **Mic** | `system command` · `hey spotify` (defaults; Setup ▸ Activation Phrases, up to 3) | Activation voice command: opens the hands-free window for 15 s |
 | | `system command <request>` · `hey spotify <request>` (or your own phrase) | Activates and runs the request in one breath |
-| | `stop` · `stop listening` | Turn the mic off (voice activation off; never pauses the music) |
+| | `stop listening` | Turn the mic off (voice activation off; never pauses the music - `stop` on its own pauses the song) |
 | **App** | `commands` · `help` | Open the Commands window |
 | | `close` · `shut down` · `exit` | Close Curator (asks `confirm` first) |
 
@@ -399,7 +399,7 @@ py -3 curator\tests\test_gui_smoke.py
   playback, undo, confirmed writes, like/unlike copies, the Spotifast client bridge.
   `test_voice` (80): echo filter, endpoint,
   wake-phrase matching and the configurable activation phrases, ring buffer,
-  quota lock, whisper loading. `test_gui_smoke` (145): the real Tk window, panels,
+  quota lock, whisper loading. `test_gui_smoke` (148): the real Tk window, panels,
   editor, wizard (incl. the voice-model step), log rows, the fade-in launch.
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
   every window off-screen before it is first shown, so a test run never opens a

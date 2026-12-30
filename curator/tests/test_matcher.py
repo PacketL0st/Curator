@@ -17,15 +17,26 @@ class PhraseTests(unittest.TestCase):
         # plain transport
         "next": "next",
         "skip": "next",
+        "skip it": "next",
+        "skip this": "next",
+        "skip this song": "next",
+        "skip to next": "next",
+        "next song": "next",
+        "next track": "next",
+        "can you skip": "next",
         "previous": "prev",
         "back": "prev",
         "pause": "pause",
-        # "stop" is the microphone (same as stop listening); music-pause keeps
-        # "pause" and the explicit "stop the music" forms.
-        "stop": "quit",
+        # "stop" pauses the song like "pause"; the microphone is "stop listening"
+        # only, and the longer "stop listening" wins over the "stop" inside it.
+        "stop": "pause",
+        "stop it": "pause",
+        "stop playing": "pause",
+        "stop the song": "pause",
         "stop music": "pause",
         "stop the music": "pause",
         "stop playback": "pause",
+        "stop listening now": "quit",
         "play stop": "play:stop",
         "play": "play",
         "resume": "play",
@@ -80,7 +91,7 @@ class PhraseTests(unittest.TestCase):
                 self.assertEqual(sc._match_phrase(phrase), expected)
 
     def test_no_match(self):
-        for phrase in ("", "   ", "the merits last", "blah blah"):
+        for phrase in ("", "   ", "the merits last", "blah blah", "skipping", "skipped"):
             with self.subTest(phrase=phrase):
                 self.assertIsNone(sc._match_phrase(phrase))
 
