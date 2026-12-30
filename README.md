@@ -18,6 +18,7 @@ first, no telemetry.
 - **Queue**: queue a song, a playlist or an artist; `skip queued` drops the last queued song; `clear queue` empties it. If nothing is playing, the first track is started so the rest has something to play after.
 - **Mixes**: `mix 12 [SONG]` queues 12 songs from the neighbourhood of a song in your own library (same artists, then artists you share playlists with). **Every song appears once**: copies of the same song collapse to the best-ranked one, and the seed song is never added back through another copy.
 - **Undo**: reverses the last action - remembers the last 3 (play/pause, like, volume, repeat, shuffle, seek, track changes, queued songs).
+- **Live card without polling (Windows media session)**: when Spotify is open, Windows' own media session (SMTC) supplies the title, artist, play state and position as *events* - the card updates the moment the player changes and Curator stops asking Spotify's API for that state (no API calls while nothing changes, none at all while minimised). The API is read only for the track link, cover art, volume, shuffle/repeat and the queue. No session or no `winrt` package (`"smtc": false` turns it off): the API poller takes over automatically.
 - **Playlist tools (CLI)**: edit plans to reorder / add / remove tracks with a preview and automatic backup first, plus recipe-based playlist creation and a one-command restore.
 - **All-time ranking**: `alltime --top 100` scores your library from Liked Songs, playlist membership and Spotify's long-term affinity ranking.
 - **UI**: borderless window with a rendered glass backdrop and rounded panels, a top-left clock + date callout with the volume readout and **M** mute button beside it, a live now-playing card (cover, title, up-next with queue position, progress bar with a moving time ticker), a **toolbar bar** underneath (shuffle, back, play/pause, next, repeat, plus the Settings cog), **Cmds** (every command), **Theme** (appearance editor), a live **Debug** log and a **Log** button that expands the log from 5 rows to up to 99 entries.
@@ -199,7 +200,8 @@ block the app.
 Everything Curator reads lives in `curator/config.json` (start from
 `curator/config.example.json`). Keys: `client_id`, `redirect_port` (8888),
 `description_prefix`, `confirm_destructive`, `debug_on_startup`, `auto_update`,
-`headless`, `github_token` (only while a repo is private). Full reference with
+`headless`, `smtc` (`true` = use the Windows media session for now-playing state;
+`false` = always poll the API), `github_token` (only while a repo is private). Full reference with
 defaults: [GUIDE.md §6](GUIDE.md#6-maintenance).
 
 ---
@@ -341,8 +343,9 @@ py -3 curator\tests\test_gui_smoke.py
 - `selftest`: offline engine checks. `test_matcher` (46): command matching, playback
   parsing, queue, mix dedupe, undo, confirmed writes, like/unlike copies.
   `test_engine` (37): library cache, backup pruning, update/token handling, privacy
-  and the command reference. `test_gui_smoke` (110): the real Tk window, panels,
-  editor, wizard, log rows, the fade-in launch and the tray.
+  and the command reference. `test_gui_smoke` (128): the real Tk window, panels,
+  editor, wizard, log rows, the fade-in launch, the tray and the Windows media
+  session (SMTC) source + poller path (fake session, no player needed).
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
   every window off-screen before it is first shown, so a test run never opens a
   visible window, adds a taskbar button or changes focus.

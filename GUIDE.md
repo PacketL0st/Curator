@@ -198,6 +198,19 @@ typed command -> matcher -> Spotify Web API (kept-alive HTTPS connection)
   card updates in under a second; 5 s after an error. Confirmations read Spotify
   back at most twice (`VERIFY_TRIES = 2`), `what is playing` polls once, and the
   playlist-name cache is refreshed once in the background at launch.
+- **Windows media session (SMTC) - the event-driven source** (v1.3.0): when
+  Spotify (or a supported player) publishes a media session, now-playing state
+  comes from Windows instead of the API (`curator/smtc.py`,
+  `winrt-Windows.Media.Control`): title, artist, play state and position arrive
+  as **events** (the card updates the moment the player changes) at **zero
+  Spotify API calls**. The API is then read only for what the session cannot
+  carry - track URI (link-back, undo), cover URL, volume, shuffle/repeat and
+  skip flags (`_api_enrich`) - once per track change while visible, on a slow
+  refresh (60 s playing / 180 s paused), after a command or a window restore,
+  plus the queue at its usual cadence. Minimised or tray-only: **no API calls
+  at all**. No session (winrt missing, player closed, or `"smtc": false` in
+  `config.json`) = the API poller below runs exactly as before. Visible and
+  idle: about 120-180 calls/hour instead of ~660.
 - **Quota lock**: a 429 asking for more than 30 s (`Retry-After`, Spotify's
   `QUOTA_EXCEEDED`) is stored as a deadline and not retried - every request fails
   at once with `Spotify rate limit: too many requests - try again in ...` until

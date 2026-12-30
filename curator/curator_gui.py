@@ -48,6 +48,7 @@ from tkinter import messagebox  # noqa: E402
 
 import curator as sc  # noqa: E402
 import setup_wizard  # noqa: E402
+import smtc as sc_smtc  # noqa: E402
 
 
 
@@ -427,6 +428,21 @@ POLL_FAST_WINDOW = 5.0           # a command / button press stays fast this long
 POLL_BACKOFF = 5.0               # ...after an error (offline / rate limited)
 POLL_QUEUE = 60.0                # up-next refresh cadence while playing (one extra call each)
 POLL_QUEUE_PAUSED = 180.0        # ...while paused: only an action here can change it
+# --- Windows media session (SMTC): the event-driven now-playing source ------
+# When a Spotify-family media session is published (Spotify, Spotifast,
+# Mystify), Windows tells Curator the moment the track, play state or position
+# changes, so the card no longer asks /me/player on a timer: the state comes
+# from the local session at ZERO Spotify API calls. The API is read only for
+# what the session cannot carry (track URI, cover URL, volume, shuffle/repeat,
+# skip flags - see _api_enrich): on a track change while visible, on a slow
+# refresh and after a command. Without a session the API poller above runs
+# exactly as before (the automatic fallback).
+SMTC_ENABLED = True              # module switch; tests turn it off (no live session in CI)
+SMTC_TICK = 5.0                  # s: backstop re-read of the session between events (local only)
+SMTC_REFRESH_PLAYING = 60.0      # s: API enrich while visible + playing (volume/shuffle/cover stay fresh)
+SMTC_REFRESH_PAUSED = 180.0      # s: ...while visible + paused
+SMTC_SETTLE = 1.0                # s: queue re-check spacing inside a command's settle window
+SMTC_EMPTY_GRACE = 2.0           # s: a blank title this short is the gap between two tracks
 QUEUE_SETTLE = 3.0               # after a queue/play command, re-read the queue this long
 UNDO_STEPS = 3                   # how many actions `undo` remembers
 # Commands that can change the up-next list: only these re-read the queue after
@@ -2027,6 +2043,14 @@ class CuratorApp:
         self._queue_dirty = 0.0      # re-fetch the queue every poll until this time
         self._poll_now = threading.Event()   # wake the poller after a command
         self._fast_until = 0.0       # no fast window at launch (it saved nothing)
+        # Windows media session (SMTC) path, see _start_smtc / _poll_smtc
+        self._smtc = None            # smtc.SmtcSource when a player session drives the card
+        self._smtc_ver = None        # snapshot version last put on the card
+        self._smtc_key = None        # track key of the last card update (SMTC path)
+        self._smtc_empty_at = None   # monotonic: when a blank title was first seen
+        self._api_extra = None       # last /me/player extras (uri, cover url, volume, ...)
+        self._api_due = False        # a command / restore asked for an immediate API refresh
+        self._api_next = 0.0         # monotonic: next slow API refresh while SMTC drives
         # No card on screen: minimised (updated by _sync_visibility on the Tk
         # thread) or tray-only (never visible). Read from the poller thread.
         self._hidden = self.headless
@@ -2089,6 +2113,7 @@ class CuratorApp:
         self._build()
         root.bind("<Configure>", self._on_root_configure, add="+")
         root.protocol("WM_DELETE_WINDOW", self.quit)
+        self._start_smtc()                          # event-driven now-playing if available
         threading.Thread(target=self.poll_player, daemon=True).start()
         # 15k library titles normalized once in the background: the first
         # "play [SONG]" then searches in ~30 ms instead of ~300-750 ms.
@@ -5114,6 +5139,7 @@ class CuratorApp:
         that saw the change already carries the new track.
         """
         self._fast_until = time.monotonic() + POLL_FAST_WINDOW
+        self._api_due = True              # SMTC path: refresh the API-only extras now
         if queue:
             self._queue_at = 0.0          # re-fetch the up-next preview now...
             self._queue_dirty = time.monotonic() + QUEUE_SETTLE  # ...and for a bit
@@ -5149,68 +5175,53 @@ class CuratorApp:
             return POLL_IDLE
         return POLL_SLOW
 
+    def _start_smtc(self) -> None:
+        """Start the Windows media-session watcher (smtc.py) when it can run.
+
+        Off with SMTC_ENABLED (tests) or config "smtc": false. Any failure is
+        harmless: self._smtc stays None and the API poller runs as before.
+        """
+        if not SMTC_ENABLED or self.session.config.get("smtc") is False:
+            return
+        try:
+            source = sc_smtc.SmtcSource()
+            if not source.start(on_change=self._poll_now.set):
+                self.debug(f"smtc: not used ({source.status()}) - polling the API as before")
+                return
+        except Exception as exc:  # noqa: BLE001 - the fallback must never break launch
+            self.debug(f"smtc: not started ({type(exc).__name__}: {exc})")
+            return
+        self._smtc = source
+        self.debug("smtc: watcher started")
+
     def poll_player(self, once: bool = False) -> None:
+        """The player loop: a media session drives the card, the API is the fallback.
+
+        With a Spotify-family Windows media session available (smtc.py) the
+        card's state comes from it: Windows wakes this loop the moment the
+        track, play state or position changes (the same self._poll_now event a
+        command sets), and it re-reads locally every SMTC_TICK seconds as a
+        backstop. The Spotify API is then called only for the queue and for the
+        values the session cannot carry (_api_enrich): on a track change while
+        visible, on a slow refresh and after a command. Without a session
+        (winrt missing, player closed, SMTC disabled) _poll_api runs exactly
+        the timer-based loop this always was.
+        """
         while True:
             started = time.monotonic()
+            self._poll_now.clear()          # a signal during the work stays set
             interval = POLL_SLOW
             fast = False
+            mode = "api"
             try:
-                state = self.session.request("GET", "/me/player") or {}
-                item = state.get("item") or {}
-                self.debug(f"poll ok ({time.monotonic() - started:.2f} s): "
-                           f"{(item.get('name') or 'nothing playing')!r} "
-                           f"playing={bool(state.get('is_playing'))} "
-                           f"{int(state.get('progress_ms') or 0) // 1000}s/"
-                           f"{int(item.get('duration_ms') or 0) // 1000}s")
-                images = ((item.get("album") or {}).get("images")) or []
-                self.events.put(("now", {
-                    "title": item.get("name") or "nothing playing",
-                    "artists": ", ".join(a.get("name", "") for a in (item.get("artists") or [])),
-                    "progress": int(state.get("progress_ms") or 0),
-                    "total": int(item.get("duration_ms") or 0),
-                    "playing": bool(state.get("is_playing")),
-                    "allow_prev": not bool((state.get("actions") or {})
-                                           .get("disallows", {}).get("skipping_prev")),
-                    "allow_next": not bool((state.get("actions") or {})
-                                           .get("disallows", {}).get("skipping_next")),
-                    "uri": item.get("uri") or "",
-                    "art": best_art(images, self._art_px),
-                    # kept so `undo` can put the old value back
-                    "volume": (state.get("device") or {}).get("volume_percent"),
-                    "repeat": state.get("repeat_state") or "off",
-                    "shuffle": bool(state.get("shuffle_state")),
-                }))
-                # Up next costs one extra call per POLL_QUEUE (or a track change),
-                # not one per poll - /me/player itself does not carry the queue.
-                track_id = item.get("id")
-                # paused: the queue can only change by an action here, which sets
-                # _queue_dirty and opens the fast window - so read it far less often
-                every = POLL_QUEUE if self._playing else POLL_QUEUE_PAUSED
-                stale = (time.monotonic() - self._queue_at > every
-                         or time.monotonic() < self._queue_dirty)
-                # Up next is only ever painted on the card: a hidden card skips
-                # the read (restoring it calls refresh_now), and with no track
-                # playing there is no queue to preview.
-                if not item:
-                    self._queue_track = None
-                elif not self._hidden and (stale or track_id != self._queue_track):
-                    self._queue_at = time.monotonic()
-                    self._queue_track = track_id
-                    queue_state = self.session.request("GET", "/me/player/queue") or {}
-                    upcoming = (queue_state.get("queue") or [{}])
-                    upcoming = upcoming[0] if upcoming else {}
-                    self.debug(f"queue: {len(queue_state.get('queue') or [])} upcoming, "
-                               f"next {(upcoming.get('name') or 'queue empty')!r}")
-                    self.events.put(("next", {
-                        "position": 1,
-                        "total": len(queue_state.get("queue") or []),
-                        "title": upcoming.get("name") or "",
-                        "artists": ", ".join(a.get("name", "")
-                                             for a in (upcoming.get("artists") or [])),
-                        "art": best_art(((upcoming.get("album") or {}).get("images")) or [], NEXT_ART),
-                    }))
-                fast = time.monotonic() < self._fast_until
-                interval = self.poll_interval()
+                if self._smtc is not None:
+                    self._smtc.wait_ready(1.0)     # first probe: no API poll meanwhile
+                snap = self._smtc.latest() if self._smtc is not None else None
+                if snap is not None:
+                    mode = "smtc"
+                    interval, fast = self._poll_smtc(snap, once=once)
+                else:
+                    interval, fast = self._poll_api(once=once)
             except Exception as exc:  # noqa: BLE001 - offline, no device, rate limit
                 interval = POLL_BACKOFF
                 self.debug(f"poll failed: {type(exc).__name__}: {exc}")
@@ -5219,10 +5230,200 @@ class CuratorApp:
             # Wait for the next tick, minus however long the request itself took,
             # and wake early when a command needs the screen to catch up.
             wait = max(0.05, interval - (time.monotonic() - started))
-            self.debug(f"next poll in {wait:.2f} s (interval {interval:.1f} s"
+            self.debug(f"next poll in {wait:.2f} s ({mode}, interval {interval:.1f} s"
                        f"{', fast window' if fast else ''})")
             self._poll_now.wait(wait)
-            self._poll_now.clear()
+
+    def _poll_api(self, once: bool = False) -> "tuple[float, bool]":
+        """One timer-based poll: GET /me/player + the queue (the fallback path)."""
+        started = time.monotonic()
+        state = self.session.request("GET", "/me/player") or {}
+        item = state.get("item") or {}
+        self.debug(f"poll ok ({time.monotonic() - started:.2f} s): "
+                   f"{(item.get('name') or 'nothing playing')!r} "
+                   f"playing={bool(state.get('is_playing'))} "
+                   f"{int(state.get('progress_ms') or 0) // 1000}s/"
+                   f"{int(item.get('duration_ms') or 0) // 1000}s")
+        extras = self._extras_from(state, item)
+        self._api_extra = extras
+        self.events.put(("now", {
+            "title": item.get("name") or "nothing playing",
+            "artists": ", ".join(a.get("name", "") for a in (item.get("artists") or [])),
+            "progress": int(state.get("progress_ms") or 0),
+            "total": int(item.get("duration_ms") or 0),
+            "playing": bool(state.get("is_playing")),
+            "allow_prev": extras["allow_prev"],
+            "allow_next": extras["allow_next"],
+            "uri": extras["uri"],
+            "art": extras["art"],
+            # kept so `undo` can put the old value back
+            "volume": extras["volume"],
+            "repeat": extras["repeat"],
+            "shuffle": extras["shuffle"],
+        }))
+        self._poll_queue((item.get("id") or item.get("uri")) if item else None)
+        fast = time.monotonic() < self._fast_until
+        return self.poll_interval(), fast
+
+    def _extras_from(self, state: dict, item: dict) -> dict:
+        """The API-only values a media session cannot carry (see _api_enrich)."""
+        images = ((item.get("album") or {}).get("images")) or []
+        disallows = (state.get("actions") or {}).get("disallows") or {}
+        return {
+            "uri": item.get("uri") or "",
+            "art": best_art(images, self._art_px),
+            "volume": (state.get("device") or {}).get("volume_percent"),
+            "repeat": state.get("repeat_state") or "off",
+            "shuffle": bool(state.get("shuffle_state")),
+            "allow_prev": not bool(disallows.get("skipping_prev")),
+            "allow_next": not bool(disallows.get("skipping_next")),
+            "key": None,
+        }
+
+    def _api_enrich(self, key) -> "dict | None":
+        """One GET /me/player for the values the media session cannot give.
+
+        Title, artist, play state and position come from the session; the track
+        URI (cover link-back, undo), the cover URL, the volume, shuffle/repeat
+        and Spotify's skip restrictions exist only in the API. Called on a track
+        change while visible, on the slow refresh, after a command or a restore
+        - never on a timer while nothing happens. A failure returns None: the
+        card keeps the last extras and the session state still updates.
+        """
+        started = time.monotonic()
+        try:
+            state = self.session.request("GET", "/me/player") or {}
+        except Exception as exc:  # noqa: BLE001 - the session state still works
+            self.debug(f"enrich failed ({type(exc).__name__}: {exc})")
+            return None
+        item = state.get("item") or {}
+        extras = self._extras_from(state, item)
+        extras["key"] = key
+        self._api_extra = extras
+        self.debug(f"enrich ok ({time.monotonic() - started:.2f} s): "
+                   f"volume={extras['volume']} repeat={extras['repeat']} "
+                   f"shuffle={extras['shuffle']} uri={'yes' if extras['uri'] else 'no'}")
+        return extras
+
+    def _poll_smtc(self, snap: dict, once: bool = False) -> "tuple[float, bool]":
+        """One event-driven iteration: the card's state comes from the session.
+
+        Returns (seconds until the next wake, fast-window flag). The API is
+        read only when it is due: the first time, a track change while visible,
+        the slow refresh (SMTC_REFRESH_*), a pending undo-skip, a command's
+        refresh_now or the `player` command (once=True). A blank title within
+        SMTC_EMPTY_GRACE of the last track is the gap between two tracks and is
+        not painted as "nothing playing".
+        """
+        now = time.monotonic()
+        key = snap["key"]
+        title = snap["title"]
+        if not title:
+            if self._smtc_key not in (None, ("", "", "")):
+                if self._smtc_empty_at is None:
+                    self._smtc_empty_at = now
+                if now - self._smtc_empty_at < SMTC_EMPTY_GRACE:
+                    return self._smtc_wait(False), False
+        else:
+            self._smtc_empty_at = None
+        changed = snap["version"] != self._smtc_ver
+        playing = bool(snap["playing"]) and bool(title)
+        new_track = key != self._smtc_key
+        due = (self._api_due or once
+               or (not self._hidden and (now >= self._api_next or new_track))
+               or (bool(self._cancel_on_play) and new_track))
+        extras = self._api_extra
+        if due:
+            self._api_due = False
+            self._api_next = now + (SMTC_REFRESH_PLAYING if playing else SMTC_REFRESH_PAUSED)
+            got = self._api_enrich(key)
+            if got is not None:
+                extras = got
+            changed = True
+        if extras is not None and extras.get("key") != key:
+            extras = None                 # the cached extras belong to an earlier track
+        if changed:
+            self.events.put(("now", self._now_payload(snap, extras)))
+            self._smtc_ver = snap["version"]
+            self._smtc_key = key
+        self._poll_queue(key if title else None)
+        return self._smtc_wait(playing), False
+
+    def _smtc_wait(self, playing: bool) -> float:
+        """Seconds until the SMTC loop should look again (session events wake it sooner)."""
+        now = time.monotonic()
+        wait = SMTC_TICK
+        if not self._hidden:
+            wait = min(wait, max(0.05, self._api_next - now))
+            if self._queue_dirty > now:
+                wait = min(wait, SMTC_SETTLE)       # command settle: re-read the queue soon
+            else:
+                every = POLL_QUEUE if playing else POLL_QUEUE_PAUSED
+                wait = min(wait, max(0.05, self._queue_at + every - now))
+        return max(0.05, wait)
+
+    def _now_payload(self, snap: dict, extras: "dict | None") -> dict:
+        """The update_now payload: state from the session, extras from the API."""
+        title = snap["title"] or NO_TRACK
+        extras = extras or {}
+        uri = extras.get("uri") or ""
+        if title != NO_TRACK and not uri:
+            # no API call was made for this track (it changed while hidden):
+            # resolve the URI from the local library index instead, if present
+            lookup = getattr(sc, "_collection_lookup", None)
+            try:
+                found = lookup(f"{title} {snap['artists']}".strip()) if lookup else None
+            except Exception:  # noqa: BLE001 - best effort
+                found = None
+            uri = found[0] if found else ""
+        return {
+            "title": title,
+            "artists": snap["artists"] if title != NO_TRACK else "",
+            "progress": int(snap["progress_ms"]),
+            "total": int(snap["total_ms"]),
+            "playing": bool(snap["playing"]) and title != NO_TRACK,
+            "allow_prev": bool(extras.get("allow_prev", snap.get("can_prev", True))),
+            "allow_next": bool(extras.get("allow_next", snap.get("can_next", True))),
+            "uri": uri if title != NO_TRACK else "",
+            "art": extras.get("art"),
+            "volume": extras.get("volume"),
+            "repeat": extras.get("repeat"),
+            "shuffle": extras.get("shuffle"),
+        }
+
+    def _poll_queue(self, track_identity) -> None:
+        """Up-next read, shared by the API and the SMTC paths.
+
+        Costs one extra call per POLL_QUEUE (or a track change), not one per
+        poll - /me/player itself does not carry the queue. Paused, the queue
+        can only change by an action here, which sets _queue_dirty and opens
+        the settle window - so it is read far less often. A hidden card skips
+        the read (restoring it calls refresh_now), and with no track playing
+        there is no queue to preview.
+        """
+        if track_identity is None:
+            self._queue_track = None
+            return
+        every = POLL_QUEUE if self._playing else POLL_QUEUE_PAUSED
+        stale = (time.monotonic() - self._queue_at > every
+                 or time.monotonic() < self._queue_dirty)
+        if self._hidden or not (stale or track_identity != self._queue_track):
+            return
+        self._queue_at = time.monotonic()
+        self._queue_track = track_identity
+        queue_state = self.session.request("GET", "/me/player/queue") or {}
+        upcoming = (queue_state.get("queue") or [{}])
+        upcoming = upcoming[0] if upcoming else {}
+        self.debug(f"queue: {len(queue_state.get('queue') or [])} upcoming, "
+                   f"next {(upcoming.get('name') or 'queue empty')!r}")
+        self.events.put(("next", {
+            "position": 1,
+            "total": len(queue_state.get("queue") or []),
+            "title": upcoming.get("name") or "",
+            "artists": ", ".join(a.get("name", "")
+                                 for a in (upcoming.get("artists") or [])),
+            "art": best_art(((upcoming.get("album") or {}).get("images")) or [], NEXT_ART),
+        }))
 
     # ----------------------------------------------------------------- pump
     def pump(self) -> None:
@@ -5540,6 +5741,12 @@ class CuratorApp:
         if tray is not None:
             try:
                 tray.stop()
+            except Exception:  # noqa: BLE001 - shutdown must never fail
+                pass
+        media, self._smtc = getattr(self, "_smtc", None), None
+        if media is not None:
+            try:
+                media.stop()          # the Windows media-session watcher thread
             except Exception:  # noqa: BLE001 - shutdown must never fail
                 pass
         # Every recurring tick (pump, progress, clock, borderless...)

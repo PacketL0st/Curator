@@ -4,5 +4,6 @@
   "description_prefix": "Another banger...",
   "confirm_destructive": true,
   "auto_update": false,
+  "smtc": true,
   "headless": false
 }

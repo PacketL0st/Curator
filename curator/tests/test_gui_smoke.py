@@ -79,6 +79,11 @@ class WindowSmokeTests(unittest.TestCase):
         cls._original_config = gui.sc.load_config
         cls._original_session = gui.sc.Session
         cls._original_stale = gui.CuratorApp._refresh_library_if_stale
+        # No live Windows media session in tests: the suite exercises the API
+        # poller deterministically; the SMTC path is driven through _FakeSmtc
+        # and the smtc.py unit tests further down.
+        cls._original_smtc = gui.SMTC_ENABLED
+        gui.SMTC_ENABLED = False
         gui.sc.load_config = lambda: {"client_id": "test", "redirect_port": 8888,
                                       "description_prefix": "Another banger..."}
         gui.sc.Session = _SilentSession
@@ -89,6 +94,7 @@ class WindowSmokeTests(unittest.TestCase):
         gui.CuratorApp._refresh_library_if_stale = cls._original_stale
         gui.sc.load_config = cls._original_config
         gui.sc.Session = cls._original_session
+        gui.SMTC_ENABLED = cls._original_smtc
 
     def setUp(self):
         try:
@@ -2346,6 +2352,153 @@ class WindowSmokeTests(unittest.TestCase):
             self.assertIn(wanted, labels)
         self.app.close_editor()
 
+    # --- Windows media session (SMTC): the event-driven path ------------------
+    def _drain(self, kind: str) -> list:
+        found = []
+        while True:
+            try:
+                got_kind, value = self.app.events.get_nowait()
+            except queue.Empty:
+                break
+            if got_kind == kind:
+                found.append(value)
+        return found
+
+    def _fake_api(self, calls: list) -> None:
+        """An API that counts calls: /me/player enrich + queue reads only."""
+        api = {"item": {"id": "t1", "uri": "spotify:track:t1", "name": "API Name",
+                        "duration_ms": 200000, "artists": [{"name": "API Artist"}],
+                        "album": {"images": []}},
+               "progress_ms": 1000, "is_playing": True,
+               "device": {"volume_percent": 42}, "repeat_state": "off",
+               "shuffle_state": False, "actions": {"disallows": {}}}
+
+        def request(method, path, **kw):
+            calls.append(path)
+            return api if path == "/me/player" else {"queue": []}
+
+        self.app.session.request = request
+
+    @staticmethod
+    def _smtc_snap(title="Session Song", artists="Session Artist", playing=True,
+                   pos=10_000, total=200_000, version=1):
+        return {"aumid": "spotifast.exe", "title": title, "artists": artists,
+                "album": "", "playing": playing, "progress_ms": pos,
+                "total_ms": total, "can_prev": True, "can_next": True,
+                "key": (title, artists, ""), "version": version}
+
+    def test_smtc_session_drives_the_card_and_idle_costs_no_api_calls(self):
+        calls: list = []
+        self._fake_api(calls)
+        self.app._smtc = _FakeSmtc(self._smtc_snap())
+        self.app._queue_at = 0.0
+        self.app.poll_player(once=True)
+        painted = self._drain("now")
+        self.assertTrue(painted, "the session state was painted")
+        payload = painted[-1]
+        self.assertEqual(payload["title"], "Session Song", "title comes from the session")
+        self.assertEqual(payload["artists"], "Session Artist")
+        self.assertTrue(payload["playing"])
+        self.assertEqual(payload["progress"], 10_000)
+        self.assertEqual(payload["total"], 200_000)
+        self.assertEqual(payload["uri"], "spotify:track:t1",
+                         "the URI comes from the single API enrich")
+        self.assertEqual(payload["volume"], 42)
+        self.assertEqual(calls.count("/me/player"), 1, "one enrich, not a poll loop")
+        self.assertEqual(calls.count("/me/player/queue"), 1)
+
+        # Nothing changed: the loop re-checks the session locally, calls nothing,
+        # and paints nothing.
+        calls.clear()
+        self.app._poll_smtc(self.app._smtc.latest())
+        self.assertEqual(calls, [], "no API call while the session state is unchanged")
+        self.assertEqual(self._drain("now"), [])
+
+    def test_smtc_track_change_enriches_once_and_refreshes_the_queue(self):
+        calls: list = []
+        self._fake_api(calls)
+        self.app._smtc = _FakeSmtc(self._smtc_snap())
+        self.app._queue_at = 0.0
+        self.app.poll_player(once=True)
+        self._drain("now")
+        calls.clear()
+        self.app._smtc.snap = self._smtc_snap(title="Second Song", version=2)
+        self.app._poll_smtc(self.app._smtc.latest())
+        painted = self._drain("now")
+        self.assertEqual(painted[-1]["title"], "Second Song")
+        self.assertEqual(calls.count("/me/player"), 1, "one enrich for the new track")
+        self.assertEqual(calls.count("/me/player/queue"), 1,
+                         "the up-next list is re-read on a track change")
+
+    def test_smtc_hidden_track_change_uses_no_api_calls(self):
+        calls: list = []
+        self._fake_api(calls)
+        original = getattr(gui.sc, "_collection_lookup", None)
+        gui.sc._collection_lookup = lambda text: ("spotify:track:lib", "label")
+        self.addCleanup(lambda: setattr(gui.sc, "_collection_lookup", original)
+                        if original is not None
+                        else delattr(gui.sc, "_collection_lookup"))
+        self.app._smtc = _FakeSmtc(self._smtc_snap())
+        self.app._queue_at = 0.0
+        self.app.poll_player(once=True)
+        self._drain("now")
+        calls.clear()
+        self.app._hidden = True
+        self.app._smtc.snap = self._smtc_snap(title="Hidden Song", artists="H", version=2)
+        self.app._poll_smtc(self.app._smtc.latest())
+        painted = self._drain("now")
+        self.assertEqual(painted[-1]["title"], "Hidden Song")
+        self.assertEqual(calls, [], "a hidden track change stays local (0 API calls)")
+        self.assertEqual(painted[-1]["uri"], "spotify:track:lib",
+                         "the URI falls back to the local library index")
+
+    def test_smtc_pending_undo_skip_enriches_even_when_hidden(self):
+        calls: list = []
+        self._fake_api(calls)
+        self.app._smtc = _FakeSmtc(self._smtc_snap())
+        self.app._queue_at = 0.0
+        self.app.poll_player(once=True)
+        self._drain("now")
+        calls.clear()
+        self.app._hidden = True
+        self.app._cancel_on_play.add("spotify:track:queued")
+        self.app._smtc.snap = self._smtc_snap(title="Queued Song", version=2)
+        self.app._poll_smtc(self.app._smtc.latest())
+        self.assertEqual(calls.count("/me/player"), 1,
+                         "the undo-skip needs the exact URI, so it enriches")
+        self.assertEqual(calls.count("/me/player/queue"), 0, "but never the queue")
+
+    def test_smtc_blank_title_gap_is_not_painted_as_nothing_playing(self):
+        calls: list = []
+        self._fake_api(calls)
+        self.app._smtc = _FakeSmtc(self._smtc_snap())
+        self.app._queue_at = 0.0
+        self.app.poll_player(once=True)
+        self._drain("now")
+        calls.clear()
+        self.app._smtc.snap = self._smtc_snap(title="", artists="", version=2)
+        self.app._poll_smtc(self.app._smtc.latest())
+        self.assertEqual(self._drain("now"), [], "the gap between tracks is waited out")
+        self.app._smtc_empty_at = time.monotonic() - gui.SMTC_EMPTY_GRACE - 0.1
+        self.app._poll_smtc(self.app._smtc.latest())
+        painted = self._drain("now")
+        self.assertEqual(painted[-1]["title"], gui.NO_TRACK,
+                         "a lasting blank title does become nothing playing")
+
+    def test_smtc_can_be_turned_off_with_config(self):
+        self.assertIsNone(self.app._smtc, "off in the suite (SMTC_ENABLED False)")
+        gui.SMTC_ENABLED = True
+        self.addCleanup(setattr, gui, "SMTC_ENABLED", False)
+        self.app.session.config["smtc"] = False
+        self.app._start_smtc()
+        self.assertIsNone(self.app._smtc, "config smtc false keeps the API poller")
+
+    def test_quit_stops_the_smtc_watcher(self):
+        fake = _FakeSmtc(self._smtc_snap())
+        self.app._smtc = fake
+        self.app.quit()
+        self.assertTrue(fake.stopped)
+
 
 class SetupWizardTests(unittest.TestCase):
     """First-run wizard: Client ID validation/save, login gate, Finish gate."""
@@ -2464,6 +2617,218 @@ class SetupWizardTests(unittest.TestCase):
 
 
 
+
+
+class _FakeSmtc:
+    """Stands in for smtc.SmtcSource in the GUI tests (no WinRT, no session)."""
+
+    def __init__(self, snap=None):
+        self.snap = snap
+        self.stopped = False
+
+    def latest(self):
+        return dict(self.snap) if self.snap is not None else None
+
+    def wait_ready(self, timeout=1.0):
+        return None
+
+    def stop(self):
+        self.stopped = True
+
+    def status(self):
+        return "fake"
+
+
+class _FakeTimeline:
+    def __init__(self, pos_s: float, total_s: float):
+        self.position = datetime.timedelta(seconds=pos_s)
+        self.start_time = datetime.timedelta(0)
+        self.end_time = datetime.timedelta(seconds=total_s)
+
+
+class _FakeInfo:
+    def __init__(self, status: int):
+        self.playback_status = status
+        self.controls = None
+
+
+class _FakeProps:
+    def __init__(self, title: str, artist: str, album: str = ""):
+        self.title = title
+        self.artist = artist
+        self.album_title = album
+
+
+class _FakeMediaSession:
+    """Duck-typed Windows media session: just what smtc.SmtcSource reads."""
+
+    def __init__(self, aumid: str, status: int, title: str, artist: str,
+                 pos_s: float, total_s: float):
+        self.source_app_user_model_id = aumid
+        self.info = _FakeInfo(status)
+        self.props = _FakeProps(title, artist)
+        self.timeline = _FakeTimeline(pos_s, total_s)
+        self.handlers: list = []
+
+    def get_playback_info(self):
+        return self.info
+
+    def get_timeline_properties(self):
+        return self.timeline
+
+    async def try_get_media_properties_async(self):
+        return self.props
+
+    def add_media_properties_changed(self, handler):
+        self.handlers.append(handler)
+
+    def add_playback_info_changed(self, handler):
+        self.handlers.append(handler)
+
+    def add_timeline_properties_changed(self, handler):
+        self.handlers.append(handler)
+
+
+class _FakeManager:
+    def __init__(self, sessions):
+        self.sessions = list(sessions)
+        self.handlers: list = []
+
+    def get_sessions(self):
+        return list(self.sessions)
+
+    def get_current_session(self):
+        return self.sessions[0] if self.sessions else None
+
+    def add_current_session_changed(self, handler):
+        self.handlers.append(handler)
+
+    def add_sessions_changed(self, handler):
+        self.handlers.append(handler)
+
+
+class SmtcSourceTests(unittest.TestCase):
+    """smtc.py: session matching, the anchor/extrapolation and change detection."""
+
+    PLAY = 4
+    PAUSED = 5
+    CLOSED = 0
+
+    def _probe(self, source, manager):
+        import asyncio
+        asyncio.run(source._probe(manager))
+
+    def test_only_spotify_family_sessions_are_recognised(self):
+        kind = gui.sc_smtc.player_kind
+        self.assertEqual(kind("spotifast.exe"), "spotifast")
+        self.assertEqual(kind("Mystify.exe"), "mystify")
+        self.assertEqual(kind("Spotify.exe"), "spotify")
+        self.assertEqual(kind("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "spotify")
+        self.assertEqual(kind("OperaSoftware.OperaGXWebBrowser.1"), "")
+        self.assertEqual(kind(""), "")
+        self.assertEqual(kind(None), "")
+
+    def test_probe_reads_the_session_and_marks_a_new_track(self):
+        source = gui.sc_smtc.SmtcSource()
+        session = _FakeMediaSession("spotifast.exe", self.PLAY, "Track One", "Artist One",
+                                    30.0, 200.0)
+        self._probe(source, _FakeManager([session]))
+        snap = source.latest()
+        self.assertEqual(snap["title"], "Track One")
+        self.assertEqual(snap["artists"], "Artist One")
+        self.assertTrue(snap["playing"])
+        self.assertEqual(snap["total_ms"], 200000)
+        self.assertGreaterEqual(snap["progress_ms"], 30000)
+        self.assertLess(snap["progress_ms"], 33000)
+        self.assertEqual(snap["version"], 1)
+        self.assertEqual(source.status(), "bound: spotifast.exe")
+        self.assertTrue(session.handlers, "events were subscribed for instant updates")
+
+    def test_a_frozen_timeline_while_playing_extrapolates_without_a_version_bump(self):
+        source = gui.sc_smtc.SmtcSource()
+        session = _FakeMediaSession("spotifast.exe", self.PLAY, "T", "A", 30.0, 200.0)
+        manager = _FakeManager([session])
+        self._probe(source, manager)
+        source._anchor_at -= 3.0          # 3 s of playback went by...
+        source._shot_at -= 3.0            # ...since the last probe
+        self._probe(source, manager)
+        snap = source.latest()
+        self.assertEqual(snap["version"], 1, "a frozen timeline is not a seek")
+        self.assertGreaterEqual(snap["progress_ms"], 33000)
+        self.assertLess(snap["progress_ms"], 34000)
+
+    def test_pause_flip_resume_and_seek_each_bump_the_version(self):
+        source = gui.sc_smtc.SmtcSource()
+        session = _FakeMediaSession("spotifast.exe", self.PLAY, "T", "A", 30.0, 200.0)
+        manager = _FakeManager([session])
+        self._probe(source, manager)
+        self.assertEqual(source.latest()["version"], 1)
+        session.info = _FakeInfo(self.PAUSED)
+        session.timeline = _FakeTimeline(36.5, 200.0)
+        self._probe(source, manager)
+        snap = source.latest()
+        self.assertEqual(snap["version"], 2)
+        self.assertFalse(snap["playing"])
+        self.assertEqual(snap["progress_ms"], 36500)
+        session.info = _FakeInfo(self.PLAY)
+        self._probe(source, manager)
+        self.assertEqual(source.latest()["version"], 3, "the play/pause flip is a change")
+        self.assertTrue(source.latest()["playing"])
+        session.timeline = _FakeTimeline(100.0, 200.0)
+        self._probe(source, manager)
+        snap = source.latest()
+        self.assertEqual(snap["version"], 4)
+        self.assertGreaterEqual(snap["progress_ms"], 100000)
+        self.assertLess(snap["progress_ms"], 103000)
+
+    def test_no_player_session_clears_the_snapshot_and_wakes_the_caller(self):
+        source = gui.sc_smtc.SmtcSource()
+        hits: list = []
+        source._on_change = lambda: hits.append(1)
+        player = _FakeMediaSession("spotifast.exe", self.PLAY, "T", "A", 10.0, 100.0)
+        browser = _FakeMediaSession("OperaSoftware.OperaGXWebBrowser.1", self.PLAY,
+                                    "Video", "Channel", 5.0, 600.0)
+        self._probe(source, _FakeManager([browser]))
+        self.assertIsNone(source.latest(), "a browser session is not the player")
+        self._probe(source, _FakeManager([browser, player]))
+        self.assertIsNotNone(source.latest())
+        self.assertEqual(len(hits), 1)
+        self._probe(source, _FakeManager([browser]))
+        self.assertIsNone(source.latest(), "the player went away: API fallback takes over")
+        self.assertEqual(len(hits), 2, "and the poller was woken to notice")
+
+    def test_a_closed_session_clears_the_snapshot(self):
+        source = gui.sc_smtc.SmtcSource()
+        session = _FakeMediaSession("spotifast.exe", self.PLAY, "T", "A", 10.0, 100.0)
+        manager = _FakeManager([session])
+        self._probe(source, manager)
+        self.assertIsNotNone(source.latest())
+        session.info = _FakeInfo(self.CLOSED)
+        self._probe(source, manager)
+        self.assertIsNone(source.latest())
+
+    def test_a_playing_session_is_preferred_over_a_paused_one(self):
+        source = gui.sc_smtc.SmtcSource()
+        paused = _FakeMediaSession("Spotify.exe", self.PAUSED, "Old", "X", 10.0, 100.0)
+        playing = _FakeMediaSession("spotifast.exe", self.PLAY, "Live", "Y", 10.0, 100.0)
+        self._probe(source, _FakeManager([paused, playing]))
+        self.assertEqual(source.latest()["title"], "Live")
+
+    def test_available_reports_whether_winrt_imports(self):
+        self.assertIn(gui.sc_smtc.available(), (True, False))
+        import builtins
+        real_import = builtins.__import__
+
+        def no_winrt(name, *args, **kwargs):
+            if name.startswith("winrt"):
+                raise ImportError("no winrt here")
+            return real_import(name, *args, **kwargs)
+
+        builtins.__import__ = no_winrt
+        try:
+            self.assertFalse(gui.sc_smtc.available(), "missing winrt is detected, not raised")
+        finally:
+            builtins.__import__ = real_import
 
 
 if __name__ == "__main__":
