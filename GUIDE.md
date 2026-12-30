@@ -63,7 +63,7 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | **`-` / `x`** | header window controls: bare glyphs that blend into the header (no boxes) and brighten on hover. `-` minimises, `x` closes Curator |
 | **`Cmds`** | full command reference card (also by saying/typing `commands`, `show commands` or `help`) |
 | **`Theme`** | live appearance editor (Appearance) with five tabs: **Theme**, **Background**, **Player**, **General**, **Access** - see Appearance below |
-| **cog** | the gear icon between `Theme` and `Debug` (drawn like the transport icons): the Settings panel - input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, activation phrases (up to 3), wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
+| **cog** | the gear icon between `Theme` and `Debug` (drawn like the transport icons): the Settings panel - input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, activation phrases (up to 3), wake level, pause ms, Debug on Startup. Apply writes `config.json`; it restarts the listener only when a mic/recognition setting changed, and an open listening loop gets a fresh 15 s window after that restart - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
 | **`Debug`** | live debug log on/off - sits right **before `Log`**. Opens a borderless Debug window beside the curator that tails what Curator is actively doing, timestamped: listener start-up and mic control (`arm`/`hold`/`send`), `READY`, each recorded clip and how long speech recognition took plus the text it produced, every spoken or typed command with the branch it took and the action it matched, the hands-free window countdown (once a second) and a heartbeat every 5 s when idle, every Spotify poll and its result, queue reads, track changes, feed lines and errors. Lights up while recording; click again (or the window's ✕ / Esc) to stop recording and close it. The same lines are saved to `snapshots/debug.log` (fresh file each time it is turned on; kept after it is off). **Setup ▸ Debug on Startup** turns it on at every launch |
 | **`Log`** | expands the log from its compact rows (5 by default; 5 / 10 / 99 under **Theme ▸ Access ▸ log rows**) to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back in the spot the window grew from. Stays expanded through a Theme Apply |
 | **shuffle** | the crossing-arrows icon at the start of the transport cluster (`<>` in the map): toggles Spotify shuffle (`shuffle on` / `shuffle off`). **Lit in the accent colour while shuffle is on**, dim while off. Undoable (`undo` puts shuffle back) |
@@ -168,8 +168,10 @@ tolerance below, and only while they are still configured - remove `hey spotify`
 and `hey spotifi` no longer wakes; a custom phrase is matched as heard (it is
 added to the recognition prompt so Whisper learns it). Empty boxes are skipped; if
 all three are empty the defaults come back, so the mic can never be left with no
-way to wake it. Apply restarts the listener so the change takes effect at once,
-and the Commands card, the Mic tooltip and `voice --help` show the phrases in force.
+way to wake it. Apply saves; a phrase change takes effect at once and does not
+restart the listener or interrupt an open listening loop (only a mic/model/wake
+setting restart does, and it keeps the loop open with a fresh 15 s window).
+The Commands card, the Mic tooltip and `voice --help` show the phrases in force.
 
 - Hearing `system command` or `hey spotify` opens the **hands-free input window** for **15 seconds**
   (`LISTEN_SECONDS` in `curator_gui.py`). Inside the window whatever you say is the
@@ -344,8 +346,8 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (89),
-`test_matcher.py` (52), `test_gui_smoke.py` (148), plus `py -3 curator\curator.py selftest`.
+**Tests:** `py -3 curator\tests\test_voice.py` (92),
+`test_matcher.py` (52), `test_gui_smoke.py` (150), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly
@@ -389,7 +391,7 @@ puts the windows back on your desktop when deliberately working on visuals).
 | `back` / `prev` errors or does nothing | Curator uses Spotify's own `previous`; only when Spotify refuses it (start of a playlist / single track) does the app replay the song it saw you on before, by URI. If it says nothing to go back to, there is no earlier song this session |
 | Any "Spotify refused" message | `py -3 curator.py doctor` prints the device and what Spotify is refusing right now (`refuses now: pausing, skipping_prev, ...`) |
 | "Spotify rate limit: too many requests - try again in ..." | Spotify locked the app for the time shown (429 `QUOTA_EXCEEDED`). Curator sends nothing until it expires - wait it out; sending early only extends the lock. Voice activation and local commands keep working |
-| Voice command ignored / want to see why | Click **Debug** (button row, right before **Log**) or tick **Debug on Startup** in **Setup** → Apply and restart. The Debug window shows each clip, what it was recognised as, what it matched and whether the hands-free window was open. If it still misbehaves, send the last lines of `snapshots/debug.log` |
+| Voice command ignored / want to see why | Click **Debug** (button row, right before **Log**) or tick **Debug on Startup** in **Setup** → Apply and restart. The Debug window shows each clip, what it was recognised as, what it matched, whether the hands-free window was open, and `wake response: N ms after clip ready` so a slow wake can be measured. If it still misbehaves, send the last lines of `snapshots/debug.log` |
 
 Logs: `snapshots/gui.log`, `snapshots/focus.log`, `snapshots/debug.log` (only while the Debug log has been turned on).
 

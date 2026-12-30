@@ -786,6 +786,21 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertTrue(self.app._mic_ready)
         self.assertEqual(self.controls, ["arm"])
 
+    def test_listener_ready_refreshes_an_open_hands_free_window(self):
+        self.app.set_wake(True)
+        self.app._listen_until = time.monotonic() + 1
+        self.controls.clear()
+
+        class FakeProc:
+            stdout = ["READY\n"]
+
+        self.app.read_listener(FakeProc())
+        self.assertTrue(self.app._wake, "a listener restart must not close the loop")
+        self.assertEqual(self.controls, ["levels"])
+        self.assertGreater(self.app._listen_until,
+                           time.monotonic() + gui.LISTEN_SECONDS - 1,
+                           "the restarted listener gets a fresh full window")
+
     def test_listener_ready_stays_push_to_talk_when_mic_is_off(self):
         class FakeProc:
             stdout = ["READY\n"]
@@ -1395,38 +1410,68 @@ class WindowSmokeTests(unittest.TestCase):
                 self.app.stop_debug()           # while DEBUG_LOG still points at the temp file
                 gui.DEBUG_LOG = old_log
 
-    def test_apply_updates_the_live_session_config_for_the_listener(self):
+    def _apply_settings_panel(self) -> None:
+        """Open Settings, wait for it to appear, press Apply."""
+        self.app.open_settings()
+        win = self.app.settings_win
+        deadline = time.time() + 1.0
+        while time.time() < deadline and not win.winfo_ismapped():
+            self.root.update()
+            time.sleep(0.01)
+        apply_btn = next((w for w in self._widgets(win)
+                          if isinstance(w, tk.Button) and w.cget("text") == "Apply"), None)
+        self.assertIsNotNone(apply_btn)
+        apply_btn.invoke()
+        self.root.update()
+
+    @staticmethod
+    def _audio_config(**overrides) -> dict:
+        config = {"client_id": "test", "mic_device": 0, "voice_threshold": 900,
+                  "voice_silence_ms": 450, "voice_min_speech_ms": 150,
+                  "voice_buffer_seconds": 8,
+                  "local_stt": {"enabled": True, "model": "tiny.en"}}
+        config.update(overrides)
+        return config
+
+    def test_apply_updates_live_config_without_restarting_for_non_mic_changes(self):
+        # The 3:38 PM regression: saving Settings restarted a healthy listener
+        # in the middle of an open listening loop and dropped the user's command.
         saved: dict = {}
         old_load, old_save = gui.sc.load_config, gui.sc.save_config
-        gui.sc.load_config = lambda: {"client_id": "test", "mic_device": 0,
-                                      "local_stt": {"enabled": True, "model": "tiny.en"}}
+        gui.sc.load_config = self._audio_config
         gui.sc.save_config = lambda data: saved.update(data)
         self.app._start_numpad_watch = lambda: None
+        self.app.session.config = self._audio_config()
         restarted: list[bool] = []
         self.app.restart_listener = lambda: restarted.append(True)
         try:
-            self.app.open_settings()
-            win = self.app.settings_win
-            deadline = time.time() + 1.0
-            while time.time() < deadline and not win.winfo_ismapped():
-                self.root.update()
-                time.sleep(0.01)
-            apply_btn = None
-            stack = [win]
-            while stack:
-                widget = stack.pop()
-                if isinstance(widget, tk.Button) and widget.cget("text") == "Apply":
-                    apply_btn = widget
-                stack.extend(widget.winfo_children())
-            self.assertIsNotNone(apply_btn)
-            apply_btn.invoke()
-            self.root.update()
-            self.assertEqual(restarted, [True], "Apply restarts the listener")
-            # the restarted listener reads session.config, not the file on disk
+            self._apply_settings_panel()
+            self.assertEqual(restarted, [],
+                             "unchanged mic/recognition settings must leave the listener alone")
             self.assertEqual(self.app.session.config.get("local_stt", {}).get("model"),
                              "tiny.en")
             self.assertIn("mic_device", self.app.session.config)
             self.assertIn("voice_threshold", self.app.session.config)
+            self.assertIn("mic kept running", self.app.feed[-1][0])
+        finally:
+            gui.sc.load_config, gui.sc.save_config = old_load, old_save
+
+    def test_apply_restarts_listener_when_mic_or_model_setting_changes(self):
+        saved: dict = {}
+        old_load, old_save = gui.sc.load_config, gui.sc.save_config
+        gui.sc.load_config = self._audio_config
+        gui.sc.save_config = lambda data: saved.update(data)
+        self.app._start_numpad_watch = lambda: None
+        old = self._audio_config()
+        old["local_stt"] = {"enabled": True, "model": "small.en"}
+        self.app.session.config = old
+        restarted: list[bool] = []
+        self.app.restart_listener = lambda: restarted.append(True)
+        try:
+            self._apply_settings_panel()
+            self.assertEqual(restarted, [True],
+                             "a new whisper model must restart the listener")
+            self.assertIn("mic restarted", self.app.feed[-1][0])
         finally:
             gui.sc.load_config, gui.sc.save_config = old_load, old_save
 

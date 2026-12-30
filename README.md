@@ -210,7 +210,7 @@ put the saved theme back. Saved to `curator/appearance.json`.
 Input device (enumerated from Windows), hold key (Numpad Enter / Right Ctrl / F9 /
 Insert / Scroll Lock), "works from any app", whisper model, wake level, pause
 length, **Debug on Startup**, **Auto-Update**, **Headless**. **Apply** writes
-`config.json` and restarts the listener. Every setting has a hover tooltip.
+`config.json`; it restarts the listener only when a mic/recognition setting changed (and keeps an open listening loop alive with a fresh 15 s window). Every setting has a hover tooltip.
 
 | Whisper model | Download | Speed | Use |
 | --- | --- | --- | --- |
@@ -411,9 +411,9 @@ py -3 curator\tests\test_gui_smoke.py
 
 - `selftest`: offline engine checks. `test_matcher` (52): command matching, queue, mix dedupe,
   playback, undo, confirmed writes, like/unlike copies, the Spotifast client bridge.
-  `test_voice` (89): echo filter, endpoint,
+  `test_voice` (92): echo filter, endpoint,
   wake-phrase matching (incl. no false wakes on every-day words) and the configurable activation phrases, ring buffer,
-  quota lock, whisper loading. `test_gui_smoke` (148): the real Tk window, panels,
+  quota lock, whisper loading + warm-up. `test_gui_smoke` (150): the real Tk window, panels,
   editor, wizard (incl. the voice-model step), log rows, the fade-in launch.
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
   every window off-screen before it is first shown, so a test run never opens a

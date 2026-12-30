@@ -434,6 +434,52 @@ class QuotaLockTests(unittest.TestCase):
             session.request("GET", "/me/player")
         self.assertEqual(len(calls), 1)
 
+    def test_medium_retry_after_is_treated_as_a_lock_too(self):
+        # 15 s used to sleep and retry up to four times (~60 s hang) before
+        # failing; a voice command must get the wait immediately instead.
+        calls = []
+        session = self.make_session()
+        body = (b'{"error": {"status": 429, "message": "Too many requests", '
+                b'"reason": "QUOTA_EXCEEDED"}}')
+
+        def fake_send(method, url, headers, data):
+            calls.append(url)
+            return 429, {"Retry-After": "15"}, body
+
+        session._send = fake_send
+        started = time.monotonic()
+        with self.assertRaises(sc.SpotifyError) as caught:
+            session.request("PUT", "/me/player/play", body={})
+        self.assertLess(time.monotonic() - started, 0.5,
+                        "must not sleep for a 15 s Retry-After")
+        self.assertIn("try again in 15 s", str(caught.exception))
+        self.assertEqual(len(calls), 1, "must not send the request again")
+        with self.assertRaises(sc.SpotifyError):
+            session.request("GET", "/me/player")
+        self.assertEqual(len(calls), 1, "the lock is remembered by the session")
+
+    def test_short_429_gets_one_retry_then_fails_fast(self):
+        calls: list = []
+        sleeps: list[float] = []
+        session = self.make_session()
+        body = (b'{"error": {"status": 429, "message": "Too many requests", '
+                b'"reason": "RATE_LIMITED"}}')
+
+        def fake_send(method, url, headers, data):
+            calls.append(url)
+            return 429, {"Retry-After": "2"}, body
+
+        real_sleep = sc.time.sleep
+        sc.time.sleep = sleeps.append
+        try:
+            session._send = fake_send
+            with self.assertRaises(sc.SpotifyError):
+                session.request("GET", "/me/player")
+        finally:
+            sc.time.sleep = real_sleep
+        self.assertEqual(len(calls), 2, "one short retry, then stop")
+        self.assertEqual(sleeps, [2], "only the small blip is slept through")
+
     def test_wait_text_reads_naturally(self):
         self.assertEqual(sc._wait_text(45), "45 s")
         self.assertEqual(sc._wait_text(600), "10 min")
@@ -610,6 +656,37 @@ class WhisperLoadTests(unittest.TestCase):
             self.assertEqual(made, [("tiny.en", expected_threads)],
                              "the model must be loaded exactly once")
             self.assertIs(sc._WHISPER["model"], model)
+        finally:
+            if old_module is None:
+                sys.modules.pop("faster_whisper", None)
+            else:
+                sys.modules["faster_whisper"] = old_module
+            sc._WHISPER.update(old_whisper)
+
+    def test_preload_warms_the_model_once(self):
+        warmed: list[int] = []
+
+        class FakeModel:
+            def __init__(self, name, device=None, compute_type=None, cpu_threads=None):
+                pass
+
+            def transcribe(self, audio, **kw):
+                warmed.append(len(audio))
+                return [], None
+
+        old_module = sys.modules.get("faster_whisper")
+        old_whisper = dict(sc._WHISPER)
+        sys.modules["faster_whisper"] = types.SimpleNamespace(WhisperModel=FakeModel)
+        sc._WHISPER.update({"model": None, "name": None, "warmed": None})
+        try:
+            sc.preload_local_stt({"local_stt": {"enabled": True, "model": "tiny.en"}})
+            deadline = time.monotonic() + 2.0
+            while sc._WHISPER.get("warmed") != "tiny.en" and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(sc._WHISPER.get("warmed"), "tiny.en")
+            self.assertEqual(warmed, [8000], "one 0.5 s silent warm-up pass")
+            sc._warm_local_stt("tiny.en")          # already warm: no second pass
+            self.assertEqual(warmed, [8000])
         finally:
             if old_module is None:
                 sys.modules.pop("faster_whisper", None)

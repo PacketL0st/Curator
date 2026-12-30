@@ -749,10 +749,11 @@ class Session:
                 return self.request(method, path, params, body, _retry_auth=False)
             if status == 429:
                 wait = _retry_after(resp_headers)
-                if wait > QUOTA_RIDE_OUT:
-                    # a real quota lock (Retry-After in the hours): sleeping
-                    # inside it - or letting a 15 s clamp retry forever - just
-                    # hammers the API. Remember it and fail fast with the wait.
+                # Only a small blip is worth sleeping through, once. Anything
+                # longer is treated as a lock so a voice command fails fast with
+                # the wait time instead of hanging in a retry loop (up to ~2 min
+                # with the old 30 s threshold x4 attempts).
+                if wait > QUOTA_RIDE_OUT or attempt >= 1:
                     self.quota_until = time.monotonic() + wait
                     raise SpotifyError(self._quota_message(wait), 429, payload)
                 print(f"  rate limited; waiting {wait}s…", file=sys.stderr)
@@ -833,7 +834,7 @@ def _parse_error(raw: bytes) -> Any:
         return {"raw": text}
 
 
-QUOTA_RIDE_OUT = 30   # s: a 429 wait longer than this is a lock, not a blip
+QUOTA_RIDE_OUT = 5    # s: a longer 429 wait is a lock (fail fast), not a blip
 REQUEST_TIMEOUT = 10  # s per API call: normal calls take ~0.3 s, offline errors land fast
 
 
@@ -4382,7 +4383,7 @@ def cmd_voice(args: argparse.Namespace, session: Session) -> int:
     return 0
 
 
-_WHISPER = {"model": None, "name": None}
+_WHISPER = {"model": None, "name": None, "warmed": None}
 _WHISPER_LOCK = threading.Lock()   # preload and the first clip share one load
 
 # Whisper renders "queue" as "Q", "Q-" or "cue" when it has no context, which
@@ -4398,6 +4399,22 @@ STT_PROMPT = (
 )
 
 
+def _load_whisper_locked(name: str):
+    """Load the model while the caller already holds `_WHISPER_LOCK`."""
+    if _WHISPER["model"] is None or _WHISPER["name"] != name:
+        from faster_whisper import WhisperModel  # noqa: PLC0415
+
+        print(f"  {muted(f'loading whisper-{name}…')}")
+        # 8 threads was the sweet spot on a 16-core CPU (374 ms vs 455 ms
+        # with the default); more threads than that made a short clip slower.
+        threads = min(8, max(1, os.cpu_count() or 4))
+        _WHISPER["model"] = WhisperModel(name, device="cpu", compute_type="int8",
+                                         cpu_threads=threads)
+        _WHISPER["name"] = name
+        _WHISPER["warmed"] = None      # new model: first inference is cold again
+    return _WHISPER["model"]
+
+
 def _load_whisper(name: str):
     """The faster-whisper model for `name`, loaded at most once even from many threads.
 
@@ -4406,21 +4423,37 @@ def _load_whisper(name: str):
     of loading a second copy of the model.
     """
     with _WHISPER_LOCK:
-        if _WHISPER["model"] is None or _WHISPER["name"] != name:
-            from faster_whisper import WhisperModel  # noqa: PLC0415
+        return _load_whisper_locked(name)
 
-            print(f"  {muted(f'loading whisper-{name}…')}")
-            # 8 threads was the sweet spot on a 16-core CPU (374 ms vs 455 ms
-            # with the default); more threads than that made a short clip slower.
-            threads = min(8, max(1, os.cpu_count() or 4))
-            _WHISPER["model"] = WhisperModel(name, device="cpu", compute_type="int8",
-                                             cpu_threads=threads)
-            _WHISPER["name"] = name
-        return _WHISPER["model"]
+
+def _warm_local_stt(name: str) -> None:
+    """Load the model and run one tiny silent inference under the model lock.
+
+    Loading alone leaves the first real decode paying buffer/kernel warm-up. A
+    half-second silent pass runs at launch in the background (ignored output),
+    so the first spoken clip is as fast as every later one. If anything goes
+    wrong the preload stays best-effort - the first clip simply loads it itself.
+    """
+    with _WHISPER_LOCK:
+        model = _load_whisper_locked(name)
+        if _WHISPER.get("warmed") == name:
+            return
+        try:
+            import numpy as np  # noqa: PLC0415
+
+            silence = np.zeros(8000, dtype=np.float32)      # 0.5 s at 16 kHz
+            segments, _info = model.transcribe(
+                silence, language="en", beam_size=1, vad_filter=False,
+                without_timestamps=True, condition_on_previous_text=False)
+            for _segment in segments:
+                pass
+        except Exception:  # noqa: BLE001 - warm-up is best-effort
+            return
+        _WHISPER["warmed"] = name
 
 
 def preload_local_stt(config: dict) -> None:
-    """Load the model in the background so the first command isn't slow."""
+    """Load and warm the model in the background so the first command isn't slow."""
     cfg = config.get("local_stt") or {}
     if not cfg.get("enabled"):
         return
@@ -4428,9 +4461,9 @@ def preload_local_stt(config: dict) -> None:
 
     def load() -> None:
         try:
-            _load_whisper(name)
-        except Exception:  # noqa: BLE001 - best effort; a real clip reports the error
-            pass
+            _warm_local_stt(name)
+        except Exception as exc:  # noqa: BLE001 - best effort; a real clip reports the error
+            print(f"  local stt preload failed: {type(exc).__name__}: {str(exc)[:120]}")
 
     threading.Thread(target=load, daemon=True).start()
 

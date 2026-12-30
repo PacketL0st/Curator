@@ -551,6 +551,28 @@ QUEUE_EMPTY = "queue empty"             # idle sentinel for the up-next preview
 QUEUE_EMPTY_TITLE = "Queue Empty"       # what the preview shows with nothing queued
 
 
+def listener_settings_key(config: dict) -> tuple:
+    """The settings that change how the listener records or transcribes audio.
+
+    Apply only needs to restart the listener when one of these changed. Changing
+    the hold key, activation phrases, Debug on Startup, auto-update or headless
+    takes effect without touching a healthy mic (and an open hands-free window
+    must never be dropped for a setting the listener does not read).
+    """
+    local = config.get("local_stt") or {}
+    cloud = config.get("cloud_stt") or {}
+    return (
+        int(config.get("mic_device", 0) or 0),
+        int(config.get("voice_threshold", 900) or 900),
+        int(config.get("voice_silence_ms", 450) or 450),
+        int(config.get("voice_min_speech_ms", 150) or 150),
+        int(config.get("voice_buffer_seconds", 8) or 8),
+        bool(local.get("enabled")),
+        str(local.get("model") or sc.RECOMMENDED_MODEL),
+        bool(str(cloud.get("api_key") or "").strip()),
+    )
+
+
 def hand_focus_back(previous: int) -> None:
     """Option B: give focus back to the app that had it before we opened.
 
@@ -2185,6 +2207,7 @@ class CuratorApp:
         self._feed_last = 0.0        # anti-spam clock for repeated identical rows
         self._track_history: list = []   # (uri, title) recently seen, for prev/replay
         self._from_hold_at = 0.0     # push-to-talk bypasses the catchphrase
+        self._wake_clip_at = 0.0     # monotonic time the wake clip landed (debug timing)
         self._track_state = None     # last seen track, for skip tracking
         self._mic_ready = False      # listener has announced it is polling
         self._hold_pending = False   # key pressed before the listener was ready
@@ -3696,7 +3719,8 @@ class CuratorApp:
             "matched as heard and is added to the recognition prompt for you, so "
             "pick words Whisper gets right. Empty rows are ignored; if all three are "
             "empty the defaults come back, so the mic can never be left with no way "
-            "to wake it. Apply restarts the listener so the change takes effect now.")
+            "to wake it. Apply saves; phrase changes take effect at once and do not "
+            "interrupt the mic or an open listening loop.")
         wake_box = tk.Frame(line, bg=BG)
         wake_box.pack(side="left")
         wake_vars = []
@@ -3716,6 +3740,7 @@ class CuratorApp:
                       "\u00b7  custom phrases are recognised as said").pack(anchor="w")
 
         def apply() -> None:
+            before_audio = listener_settings_key(self.session.config)
             try:
                 device = int(device_var.get().split(" ")[0])
             except ValueError:
@@ -3740,12 +3765,19 @@ class CuratorApp:
             sc.save_config(config)
             self.session.config.update(config)   # the listener reads session.config, not disk
             self._start_numpad_watch()      # new key takes effect immediately
-            self.restart_listener()         # new device / model / threshold take effect too
+            self._voice_threshold = int(config.get("voice_threshold", 900))
+            mic_changed = listener_settings_key(config) != before_audio
+            if mic_changed:
+                self.debug("listener restart requested: mic/recognition settings changed")
+                self.restart_listener()     # new device / model / threshold take effect now
+                note = ("settings saved - mic restarted; listening window kept open"
+                        if self._wake else "settings saved - mic restarted")
+            else:
+                note = "settings saved - mic kept running (no mic setting changed)"
             tip = getattr(self.mic_btn, "_tooltip", None)
             if tip is not None:
                 tip.text = wake_tooltip()
-            self.write("settings saved - key, device, model and activation phrases applied",
-                       "info")
+            self.write(note, "info")
 
         bar = tk.Frame(win, bg=BG)
         bar.pack(pady=(2, 6))
@@ -4056,6 +4088,10 @@ class CuratorApp:
         """
         if not self._voice_on:
             self.set_voice(True)
+        if self._wake_clip_at:
+            self.debug(f"wake response: {1000 * (time.monotonic() - self._wake_clip_at):.0f} ms "
+                       f"after clip ready")
+            self._wake_clip_at = 0.0
         if not self._wake:
             self.set_wake(True, WAKE_NOTE if announce else "")
         else:
@@ -4072,6 +4108,7 @@ class CuratorApp:
         the old one is still alive gave two listeners on one control file, and
         every utterance was then transcribed (and acted on) twice.
         """
+        self.debug("restarting listener")
         proc, self.proc = self.proc, None
         if proc is not None and proc.poll() is None:
             try:
@@ -4702,6 +4739,11 @@ class CuratorApp:
                 self.debug(f"listener READY (voice_on={self._voice_on})")
                 if self._voice_on:          # (re)started: listen for "system command"
                     self._write_control("levels" if self._wake else "arm")
+                    if self._wake:
+                        # A settings-driven restart must not swallow the rest of
+                        # an open listening window: give it a fresh full window.
+                        self._listen_until = time.monotonic() + LISTEN_SECONDS
+                        self.debug("hands-free window refreshed after listener start")
                 self.set_status(*self._status_text)   # drop "mic starting..." at once
                 if self._hold_pending:      # key went down during startup
                     self._hold_pending = False
@@ -4716,6 +4758,7 @@ class CuratorApp:
                 continue
             if line.startswith("WAV="):
                 clip = Path(line[4:].strip())
+                self._wake_clip_at = time.monotonic()
                 # Hotwords bias the recognizer towards the user's song titles,
                 # which helps a request but hurts the wake phrase: in standby the
                 # only valid input is "system command" / "hey spotify", so the
