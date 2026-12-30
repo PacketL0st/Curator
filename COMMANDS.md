@@ -146,6 +146,8 @@ The ring in the top-right shows the microphone:
 | Circle with a slash + amber `mic off · typing still works` | nothing is recording; typing still works, and the app retries on its own |
 | Slashed circle + `mic off · click Mic` | retries used up — click **Mic** |
 
+The ring is always on screen in that corner: it is painted from the first frame, and a theme Apply (or any window rebuild) repaints it at once instead of waiting for a sound.
+
 **Mic** turns voice activation off/on (lit = listening hands-free for `system command`, amber = push-to-talk only). It has nothing to do with when a push-to-talk clip is sent — that is the numpad Enter hold.
 
 ### Voice pipeline: where the delay actually is

@@ -2171,9 +2171,13 @@ class CuratorApp:
         chip_button(head, "\u2013", fg=blend(MUTED, HEADER_BG, 0.72), hot_fg=FG,
                     command=self.minimize, width=2)
         # mic indicator: red ring that fills as sound arrives; it stands in for the
-        # word "listening".
+        # word "listening". A fresh canvas is empty, so drop the cached ring key -
+        # otherwise a rebuild (theme Apply) with an idle ring is skipped as
+        # "unchanged" and the ring vanishes until the next sound redraws it.
+        self._dot_key = None
         self.dot = tk.Canvas(head, width=RING, height=RING, bg=HEADER_BG, highlightthickness=0)
         self.dot.pack(side="right", padx=(6, 8))
+        self._draw_dot(0)             # always on screen from the first frame
         self.status = tk.Label(head, text="", bg=HEADER_BG, fg=MUTED, font=fs(9))
         self.status.pack(side="right", padx=(0, 4))
         for widget in (head, title_label, self.clock_label, self.date_label):
@@ -2755,7 +2759,7 @@ class CuratorApp:
             pct = min(1.0, (level / self._dot_peak) ** 0.5) if level else 0.0
         pct = round(pct * 25) / 25        # 25 steps: ~4x fewer ring renders, looks identical
         key = (pct, self.listening)
-        if key == getattr(self, "_dot_key", None):
+        if key == getattr(self, "_dot_key", None) and self.dot.find_all():
             return                            # nothing changed: skip the redraw
         self._dot_key = key
         try:

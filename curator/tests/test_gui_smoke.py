@@ -874,6 +874,18 @@ class WindowSmokeTests(unittest.TestCase):
         self.app._draw_dot(900)          # large change moves to a new step
         self.assertNotEqual(self.app._dot_key, first)
 
+    def test_mic_ring_is_always_painted_including_after_a_rebuild(self):
+        # painted from the first frame - no sound has arrived in a test app
+        self.assertTrue(self.app.dot.find_all(), "ring must show before any voice")
+        self.app.listening = True
+        self.app._draw_dot(0)                       # idle ring cached
+        self.app.rebuild()                          # what Appearance > Apply runs
+        self.root.update_idletasks()
+        self.assertTrue(self.app.dot.find_all(),
+                        "a rebuild must repaint the idle ring, not leave it blank")
+        self.app._draw_dot(0)                       # and the cache still coalesces
+        self.assertEqual(self.app._dot_key, (0.0, True))
+
     def test_gui_log_is_rotated_once_it_gets_too_big(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "gui.log"
