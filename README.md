@@ -49,9 +49,9 @@ your machine: **[SETUP.md](SETUP.md)**.
 
 - **Installer:** download `Curator-Setup-<version>.exe` from
   [Releases](https://github.com/PacketL0st/Curator/releases) and run it. It is
-  self-contained - Python 3.11 and every package travel inside it (~100 MB download) -
-  so installing is a plain file copy: no admin prompt, no system Python, no internet,
-  and the progress bar is the whole install. It makes Start Menu and desktop shortcuts
+  self-contained - Python 3.11 and every package travel inside it (~70 MB download) -
+  so installing is a plain file copy (about 15 seconds): no admin prompt, no system
+  Python, no internet, and the progress bar is the whole install. It makes Start Menu and desktop shortcuts
   and starts Curator.
 - **From the folder:** download the repo, then double-click **`install.bat`**. It does
   the same preparation in place (installs Python 3.12 with winget if one is missing),
