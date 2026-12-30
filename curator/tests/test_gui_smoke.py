@@ -704,22 +704,166 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertIn("no active device", self.app.friendly_error("play", Missing("x")))
 
     def test_undo_restores_the_earlier_song_by_uri(self):
-        # Spotify refuses `previous` at the start of a context; the app remembers
-        # the last track and plays it directly instead.
+        # Spotify refuses `previous` at the start of a context; a track change
+        # records the song that was playing, and undo plays it directly.
         calls: list[tuple] = []
         original = self.app.session.request
         self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
         try:
-            self.app._track_history = [("spotify:track:old", "Old"),
-                                       ("spotify:track:new", "New")]
-            self.app._track_state = {"uri": "spotify:track:new"}
-            self.app._last_action = "next"
+            self.app._push_undo("track", uri="spotify:track:old")
             message = self.app.undo_last_action()
         finally:
             self.app.session.request = original
         self.assertEqual(calls[0][1], "/me/player/play")
         self.assertEqual(calls[0][2]["body"], {"uris": ["spotify:track:old"]})
         self.assertIn("earlier song", message)
+
+    def test_undo_remembers_only_the_last_three_actions(self):
+        for volume in (10, 20, 30, 40):
+            self.app._push_undo("volume", volume=volume)
+        self.assertEqual([e["volume"] for e in self.app._undo], [20, 30, 40])
+
+    def test_undo_walks_back_three_actions_then_reports_nothing_left(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
+        try:
+            for volume in (20, 35, 50):
+                self.app._push_undo("volume", volume=volume)
+            messages = [self.app.undo_last_action() for _ in range(3)]
+            with self.assertRaises(gui.sc.PlanError):
+                self.app.undo_last_action()          # 4th: nothing left
+        finally:
+            self.app.session.request = original
+        volumes = [kw["params"]["volume_percent"] for _m, p, kw in calls
+                   if p == "/me/player/volume"]
+        self.assertEqual(volumes, [50, 35, 20])      # newest first
+        self.assertTrue(all("volume" in m for m in messages))
+
+    def test_undo_puts_back_the_old_position_repeat_and_volume(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
+        try:
+            self.app._push_undo("volume", volume=40)
+            self.app._push_undo("repeat", repeat="off")
+            self.app._push_undo("seek", pos=65000)
+            self.app.undo_last_action()
+            self.app.undo_last_action()
+            self.app.undo_last_action()
+        finally:
+            self.app.session.request = original
+        self.assertEqual(calls[0], ("PUT", "/me/player/seek", {"params": {"position_ms": 65000}}))
+        self.assertEqual(calls[1], ("PUT", "/me/player/repeat", {"params": {"state": "off"}}))
+        self.assertEqual(calls[2], ("PUT", "/me/player/volume",
+                                    {"params": {"volume_percent": 40}}))
+
+    def test_undo_of_a_queued_song_skips_it_the_moment_it_starts(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+
+        def fake(method, path, **kw):
+            calls.append((method, path, kw))
+            if path == "/me/player":
+                return {"item": {"uri": "spotify:track:now"}}
+            if path == "/me/player/queue":
+                return {"queue": [{"uri": "spotify:track:later"}]}
+            return {}
+
+        self.app.session.request = fake
+        try:
+            self.app._push_undo("queue", uris=["spotify:track:later"], label="Later - B")
+            message = self.app.undo_last_action()
+        finally:
+            self.app.session.request = original
+        self.assertIn("Later - B", message)
+        self.assertIn("skipped when it starts", message)
+        self.assertIn("spotify:track:later", self.app._cancel_on_play)
+        self.assertFalse(any(p == "/me/player/play" for _m, p, _k in calls),
+                         "undo of a queue must never jump to the earlier song")
+
+    def test_undo_of_a_queued_song_already_playing_skips_it_now(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+
+        def fake(method, path, **kw):
+            calls.append((method, path, kw))
+            if path == "/me/player":
+                return {"item": {"uri": "spotify:track:later"}}
+            return {}
+
+        self.app.session.request = fake
+        try:
+            self.app._push_undo("queue", uris=["spotify:track:later"], label="Later - B")
+            message = self.app.undo_last_action()
+        finally:
+            self.app.session.request = original
+        self.assertIn("skipped", message)
+        self.assertIn(("POST", "/me/player/next"), [(m, p) for m, p, _k in calls])
+        self.assertIn("spotify:track:later", self.app._skip_guard)
+
+    def test_undo_of_a_queue_that_already_played_reports_nothing_to_unqueue(self):
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (
+            {"item": {"uri": "spotify:track:other"}} if path == "/me/player"
+            else {"queue": []})
+        try:
+            self.app._push_undo("queue", uris=["spotify:track:gone"], label="Gone")
+            with self.assertRaises(gui.sc.PlanError):
+                self.app.undo_last_action()
+        finally:
+            self.app.session.request = original
+
+    def test_a_cancelled_queue_song_is_auto_skipped_without_logging_a_user_skip(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
+        logged: list = []
+        old_log = gui.sc.log_skip
+        gui.sc.log_skip = logged.append
+        try:
+            self.app._cancel_on_play.add("spotify:track:later")
+            self.app.update_now({"title": "Now", "artists": "A", "total": 200000,
+                                 "progress": 195000, "playing": True,
+                                 "uri": "spotify:track:now", "art": None})
+            self.app.update_now({"title": "Later", "artists": "B", "total": 200000,
+                                 "progress": 0, "playing": True,
+                                 "uri": "spotify:track:later", "art": None})
+            for _ in range(50):
+                if any(p == "/me/player/next" for _m, p, _k in calls):
+                    break
+                time.sleep(0.02)
+            self.assertIn(("POST", "/me/player/next"), [(m, p) for m, p, _k in calls])
+            self.assertNotIn("spotify:track:later", self.app._cancel_on_play)
+            # leaving the cancelled track is not a user skip
+            self.app.update_now({"title": "After", "artists": "C", "total": 200000,
+                                 "progress": 0, "playing": True,
+                                 "uri": "spotify:track:after", "art": None})
+            self.assertEqual(logged, [])
+            # a genuine early skip is still logged
+            self.app.update_now({"title": "Third", "artists": "D", "total": 200000,
+                                 "progress": 0, "playing": True,
+                                 "uri": "spotify:track:third", "art": None})
+            self.assertEqual([row["uri"] for row in logged], ["spotify:track:after"])
+        finally:
+            self.app.session.request = original
+            gui.sc.log_skip = old_log
+            self.app._cancel_on_play.clear()
+            self.app._skip_guard.clear()
+
+    def test_a_command_records_an_undo_entry_before_it_runs(self):
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
+        try:
+            self.app._playing = False
+            self.app._progress_ms = 5000
+            self.app._track_state = {"uri": "spotify:track:now"}
+            self.app._handle("skip ahead 30")
+        finally:
+            self.app.session.request = original
+        self.assertEqual(self.app._undo[-1], {"kind": "seek", "pos": 5000})
+        self.assertIn(("PUT", "/me/player/seek"), [(m, p) for m, p, _k in calls])
 
     def test_next_continues_the_album_when_nothing_is_queued(self):
         calls: list[tuple] = []
@@ -795,7 +939,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertIsInstance(self.app._hotwords(), str)
 
     def test_undo_memory_starts_empty(self):
-        self.assertEqual(self.app._last_action, "")
+        self.assertEqual(self.app._undo, [])
 
     def test_debug_button_sits_before_log_and_toggles_the_live_log(self):
         debug_frame, log_frame = self.app.debug_btn.master, self.app.log_btn.master

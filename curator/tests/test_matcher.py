@@ -120,6 +120,53 @@ class SkipQueuedTests(unittest.TestCase):
             sc._skip_queued(self.Fake(None))
 
 
+class UnqueueTests(unittest.TestCase):
+    """Undoing a queue command: skip what plays now, flag what still waits."""
+
+    class Fake:
+        def __init__(self, current=None, queue=()):
+            self.current = current
+            self.queue = list(queue)
+            self.calls = []
+
+        def request(self, method, path, params=None, body=None, _retry_auth=True):
+            self.calls.append((method, path, params))
+            if path == "/me/player":
+                return {"item": {"uri": self.current}} if self.current else {}
+            if path == "/me/player/queue":
+                return {"queue": [{"uri": uri} for uri in self.queue]}
+            return {}
+
+    def test_skips_a_track_that_is_playing_now(self):
+        fake = self.Fake("spotify:track:queued")
+        skipped, pending = sc.unqueue_tracks(fake, ["spotify:track:queued"])
+        self.assertEqual(skipped, ["spotify:track:queued"])
+        self.assertEqual(pending, [])
+        self.assertIn(("POST", "/me/player/next", None), fake.calls)
+
+    def test_marks_a_track_still_waiting_in_the_queue(self):
+        fake = self.Fake("spotify:track:now", ["spotify:track:a", "spotify:track:b"])
+        skipped, pending = sc.unqueue_tracks(fake, ["spotify:track:b"])
+        self.assertEqual(skipped, [])
+        self.assertEqual(pending, ["spotify:track:b"])
+        self.assertNotIn(("POST", "/me/player/next", None), fake.calls)
+
+    def test_a_track_already_gone_is_neither_skipped_nor_marked(self):
+        fake = self.Fake("spotify:track:now", ["spotify:track:a"])
+        self.assertEqual(sc.unqueue_tracks(fake, ["spotify:track:gone"]), ([], []))
+        self.assertEqual(sc.unqueue_tracks(fake, []), ([], []))
+
+    def test_queue_uris_remembers_the_batch_for_undo(self):
+        fake = self.Fake()
+        old = list(sc._LAST_QUEUED.get("batch") or [])
+        try:
+            added = sc._queue_uris(fake, ["spotify:track:a", "spotify:track:b"])
+            self.assertEqual(added, ["spotify:track:a", "spotify:track:b"])
+            self.assertEqual(sc._LAST_QUEUED["batch"], ["spotify:track:a", "spotify:track:b"])
+        finally:
+            sc._LAST_QUEUED["batch"] = old
+
+
 class PlayResumeTests(unittest.TestCase):
     class Fake:
         def __init__(self):

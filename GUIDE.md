@@ -189,7 +189,7 @@ or in one breath: `system command play sarcoma` (a comma and the plural
 | `mix [n] <song>` | **Queues** n songs near `<song>`, e.g. `mix 12 sarcoma` (default 20). Spoken amounts work too: `mix twelve sarcoma`. Nothing is left in your account |
 | `mix <song> playlist` | Opt in to creating a playlist "Mix - <song>" instead (see the limitation below) |
 | `what did i play` | The last 8 entries from the local play log, newest first |
-| `undo` | Reverts the previous command: pause<->play, like<->unlike, anything that changed track replays the **song you were on before** (by URI, because Spotify refuses `previous` at the start of a context) |
+| `undo` | Reverses the **last action** and remembers the last **3** actions, so repeat `undo` to walk them back (a 4th says nothing is left). Each kind has its own inverse: play<->pause, like<->unlike; volume, repeat, shuffle and seek put the old value back; anything that changed the track replays the **song you were on before** (by URI, because Spotify refuses `previous` at the start of a context). **A queue command unqueues what it added**: Spotify has no API to delete a queued song, so one that is playing right now is skipped at once and one still waiting is skipped the moment it starts (that automatic skip is not counted in your skip stats). `clear queue` and `mix ... playlist` cannot be undone |
 | `clear queue` | Empties the queue. Spotify has **no clear-queue API**, so this physically skips through every queued song (capped at 25) and leaves you on the last one. Asks for `confirm` first |
 
 Similarity for both mix forms: same artists first, then artists you play in the same
@@ -256,7 +256,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (55),
-`test_matcher.py` (10), `test_gui_smoke.py` (105), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (14), `test_gui_smoke.py` (113), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly

@@ -422,6 +422,8 @@ POLL_BACKOFF = 5.0               # ...after an error (offline / rate limited)
 POLL_QUEUE = 10.0                # up-next refresh cadence while playing (one extra call each)
 POLL_QUEUE_PAUSED = 45.0        # ...while paused: only an action here can change it
 QUEUE_SETTLE = 3.0               # after a queue/play command, re-read the queue this long
+UNDO_STEPS = 3                   # how many actions `undo` remembers
+CANCEL_WATCH_MS = 20000          # poll fast this close to a track end while an undo-skip waits
 TITLE_GAP_CHARS = 5              # blank space kept between the two titles, in characters
 NEXT_SHARE = 0.45                # most of the card width the up-next block may take
 TITLE_EDGE_REACH = 26            # px: closer than this to the box edge -> "..." + fade
@@ -2023,7 +2025,13 @@ class CuratorApp:
         self._next_artist = ""
         self._fit_pending = False
         self._holding = False        # push-to-talk key is down
-        self._last_action = ""       # what `undo` reverts
+        self._undo: list = []        # recent actions {kind, ...}, newest last (UNDO_STEPS)
+        self._undo_lock = threading.Lock()
+        self._cancel_on_play: set = set()   # queued URIs an `undo` removed: skip when they start
+        self._skip_guard: set = set()       # URIs skipped by undo - never logged as a user skip
+        self._volume = 50            # last volume % the poller saw (for undo)
+        self._repeat_state = "off"   # last repeat state the poller saw (for undo)
+        self._shuffle_state = False  # last shuffle state the poller saw (for undo)
         self._allow_prev = True      # Spotify's disallows for the current context
         self._allow_next = True
         self._voice_on = True        # listening hands-free for "system command" (Mic)
@@ -2032,7 +2040,7 @@ class CuratorApp:
         self._voice_threshold = int(self.session.config.get("voice_threshold", 900))
         self._voice_lock = threading.Lock()   # one listener at a time, always
         self._feed_last = 0.0        # anti-spam clock for repeated identical rows
-        self._track_history: list = []   # (uri, title) recently seen, for undo
+        self._track_history: list = []   # (uri, title) recently seen, for prev/replay
         self._from_hold_at = 0.0     # push-to-talk bypasses the catchphrase
         self._track_state = None     # last seen track, for skip tracking
         self._mic_ready = False      # listener has announced it is polling
@@ -3562,10 +3570,11 @@ class CuratorApp:
         if action == "pause" and not self._playing:
             self.events.put(("info", "already paused"))
             return
+        snap = self._snap()                    # what `undo` will put back
         if action == "prev":
             previous = self.remembered_previous()
             if previous:                       # Spotify refuses `previous` here
-                self.play_uri(previous, "back to the earlier song")
+                self.play_uri(previous, "back to the earlier song", undo_uri=snap["uri"])
                 return
         if action == "replay":
             previous = self.remembered_previous()
@@ -3573,7 +3582,8 @@ class CuratorApp:
                 title = next((t for uri, t in reversed(self._track_history)
                               if uri == previous and t), "")
                 self.play_uri(previous,
-                              f"replaying {title}" if title else "replaying the last song")
+                              f"replaying {title}" if title else "replaying the last song",
+                              undo_uri=snap["uri"])
                 return
             # nothing earlier this session: the generic path below (`_do`) restarts
             # the song that is playing instead.
@@ -3581,7 +3591,9 @@ class CuratorApp:
 
         def run() -> None:
             try:
-                self.events.put(("ok", sc._do(action, self.session)))
+                result = sc._do(action, self.session)
+                self._record_do_undo(action, snap)   # only once Spotify accepted it
+                self.events.put(("ok", result))
             except sc.SpotifyError as exc:
                 self.events.put(("err", self.friendly_error(action, exc)))
             except sc.PlanError as exc:
@@ -3593,11 +3605,17 @@ class CuratorApp:
         if action in ("next", "prev"):
             self.root.after(1500, lambda: self._explain_no_change(action, before))
 
-    def play_uri(self, uri: str, message: str) -> None:
-        """Play one track by URI in a worker thread (used as the 'go back' fallback)."""
+    def play_uri(self, uri: str, message: str, undo_uri: str | None = None) -> None:
+        """Play one track by URI in a worker thread (used as the 'go back' fallback).
+
+        `undo_uri` is the track that was playing before, so `undo` can return
+        to it (pass "" when nothing was playing: undo then pauses).
+        """
         def run() -> None:
             try:
                 self.session.request("PUT", "/me/player/play", body={"uris": [uri]})
+                if undo_uri is not None:
+                    self._push_undo("track", uri=undo_uri)
                 self.events.put(("ok", message))
             except sc.SpotifyError as exc:
                 self.events.put(("err", self.friendly_error("play", exc)))
@@ -3756,16 +3774,133 @@ class CuratorApp:
         self._user_idled = False
         self.start_voice()
 
-    def undo_last_action(self) -> str:
-        """Undo the last command, restoring the earlier song by URI when needed.
+    # ------------------------------------------------------------------ undo
+    def _snap(self) -> dict:
+        """Player state right before an action, so `undo` can put it back."""
+        state = self._track_state or {}
+        return {
+            "uri": state.get("uri") or "",
+            "position": int(self._elapsed_ms()),
+            "volume": self._volume,
+            "repeat": self._repeat_state,
+            "shuffle": self._shuffle_state,
+        }
 
-        Spotify refuses `previous` at the start of a context (403), which is what
-        made undo fail; the URI the app saw playing a moment ago always works.
+    def _push_undo(self, kind: str, **data) -> None:
+        """Remember one action for `undo`; only the newest UNDO_STEPS are kept."""
+        with self._undo_lock:
+            self._undo.append({"kind": kind, **data})
+            del self._undo[:-UNDO_STEPS]
+
+    def _record_do_undo(self, action: str, snap: dict) -> None:
+        """Turn a plain `_do` action into its undo entry."""
+        if action in ("play", "pause"):
+            self._push_undo(action)
+        elif action in ("like", "unlike"):
+            self._push_undo(action, uri=snap["uri"])
+        elif action in ("volup", "voldown"):
+            self._push_undo("volume", volume=snap["volume"])
+        elif action in ("shuffleon", "shuffleoff"):
+            self._push_undo("shuffle", shuffle=snap["shuffle"])
+        elif action in ("next", "prev"):
+            self._push_undo("track", uri=snap["uri"])
+        elif action == "replay":
+            self._push_undo("seek", pos=snap["position"])
+        elif action == "skipqueued":
+            self._push_undo("skipqueued", uri=sc._LAST_QUEUED.get("uri") or "",
+                            label=sc._LAST_QUEUED.get("label") or "that song")
+
+    def undo_last_action(self) -> str:
+        """Reverse the last action (up to UNDO_STEPS back), not just the track.
+
+        Each kind has an exact inverse: play<->pause, like<->unlike; volume,
+        repeat, shuffle and seek put their old value back; anything that changed
+        the track replays the song that was on before (by URI - Spotify refuses
+        `previous` at the start of a context); a queue command unqueues what it
+        added. Spotify cannot delete a queued song, so one playing right now is
+        skipped at once and one still waiting is skipped the moment it starts
+        (_cancel_on_play).
         """
-        previous = self.remembered_previous()
-        action = self._last_action
-        uses_track = action not in ("play", "pause", "like", "unlike")
-        return sc.undo_last(self.session, action, previous if uses_track else "")
+        with self._undo_lock:
+            if not self._undo:
+                raise sc.PlanError(
+                    f"nothing left to undo - undo remembers the last {UNDO_STEPS} actions")
+            entry = self._undo.pop()
+        kind = entry.get("kind", "")
+        session = self.session
+        if kind == "play":
+            session.request("PUT", "/me/player/pause")
+            return "undone - paused"
+        if kind == "pause":
+            sc._do("play", session)
+            return "undone - playing"
+        if kind in ("like", "unlike"):
+            uri = entry.get("uri") or sc._require_track(session)
+            if kind == "like":
+                session.request("DELETE", "/me/library", params={"uris": uri})
+                return "undone - removed from liked"
+            session.request("PUT", "/me/library", params={"uris": uri})
+            return "undone - liked again"
+        if kind == "track":
+            uri = entry.get("uri") or ""
+            if uri:
+                session.request("PUT", "/me/player/play", body={"uris": [uri]})
+                return "undone - back to the earlier song"
+            session.request("PUT", "/me/player/pause")
+            return "undone - paused (nothing was playing before)"
+        if kind == "queue":
+            return self._undo_queue(entry)
+        if kind == "skipqueued":
+            uri = entry.get("uri") or ""
+            label = entry.get("label") or "that song"
+            if not uri:
+                raise sc.PlanError("nothing to re-queue")
+            sc._queue_uris(session, [uri])
+            return f"undone - re-queued {label}"
+        if kind == "seek":
+            target = max(0, int(entry.get("pos") or 0))
+            session.request("PUT", "/me/player/seek", params={"position_ms": target})
+            return f"undone - back to {sc._mmss(target)}"
+        if kind == "volume":
+            return "undone - " + sc._set_volume(session, int(entry.get("volume") or 50))
+        if kind == "repeat":
+            return "undone - " + sc._repeat(session, entry.get("repeat") or "off")
+        if kind == "shuffle":
+            on = bool(entry.get("shuffle"))
+            session.request("PUT", "/me/player/shuffle",
+                            params={"state": "true" if on else "false"})
+            return "undone - shuffle " + ("on" if on else "off")
+        raise sc.PlanError("nothing to undo")
+
+    def _undo_queue(self, entry: dict) -> str:
+        """Unqueue what a queue command added (see undo_last_action)."""
+        uris = list(entry.get("uris") or [])
+        label = entry.get("label") or "queued song"
+        skipped, pending = sc.unqueue_tracks(self.session, uris)
+        if not skipped and not pending:
+            raise sc.PlanError(
+                f"nothing to unqueue - {label} already played or left the queue")
+        self._skip_guard.update(skipped)       # not the user's own skips
+        self._cancel_on_play.update(pending)   # skipped the moment they start
+        if len(uris) == 1:
+            if skipped:
+                return f"undone - skipped {label}"
+            return f"undone - {label} will be skipped when it starts"
+        parts = []
+        if skipped:
+            parts.append(f"{len(skipped)} skipped now")
+        if pending:
+            parts.append(f"{len(pending)} will be skipped when they start")
+        return "undone - " + ", ".join(parts)
+
+    def _undo_skip(self, uri: str) -> None:
+        """Skip a track an `undo` removed from the queue, the moment it starts."""
+        try:
+            self.session.request("POST", "/me/player/next")
+            self.debug(f"undo skip: skipped {uri}")
+        except sc.SpotifyError as exc:
+            self.debug(f"undo skip failed: {exc}")
+            self.events.put(("err", self.friendly_error("next", exc)))
 
     def _sync_transport(self) -> None:
         """Grey out a skip the current context forbids (Spotify would 403 it)."""
@@ -4248,8 +4383,10 @@ class CuratorApp:
             if found:
                 uri, label = found
                 self.events.put(("listened", None))
+                snap = self._snap()
                 try:
                     self.session.request("PUT", "/me/player/play", body={"uris": [uri]})
+                    self._push_undo("track", uri=snap["uri"])
                     self.events.put(("ok", f"playing {label} (your library)"))
                 except sc.SpotifyError as exc:
                     self.events.put(("err", str(exc)))
@@ -4260,40 +4397,55 @@ class CuratorApp:
             self.events.put(("close", None))
             return
         try:
-            if action not in ("undo", "quit"):
-                self._last_action = action     # what a later `undo` reverts
+            snap = self._snap()                # player state before this action
             if action == "player":
                 self.poll_player(once=True)
                 self.events.put(("ok", "now playing refreshed"))
             elif action.startswith("play:"):
                 self.events.put(("ok", sc._play_named(self.session, action[5:])))
+                self._push_undo("track", uri=snap["uri"])
             elif action.startswith("song:"):
                 self.events.put(("ok", sc._play_song(self.session, action[5:])))
+                self._push_undo("track", uri=snap["uri"])
             elif action.startswith("queueplaylist:"):
                 self.events.put(("ok", sc._queue_context(self.session, "playlist", action[14:])))
+                self._push_undo("queue", uris=list(sc._LAST_QUEUED.get("batch") or []),
+                                label=f"playlist {action[14:]}")
             elif action.startswith("queueartist:"):
                 self.events.put(("ok", sc._queue_context(self.session, "artist", action[12:])))
+                self._push_undo("queue", uris=list(sc._LAST_QUEUED.get("batch") or []),
+                                label=f"artist {action[12:]}")
             elif action.startswith("queue:"):
                 self.events.put(("ok", sc._queue_song(self.session, action[6:])))
+                self._push_undo("queue", uris=list(sc._LAST_QUEUED.get("batch") or []),
+                                label=sc._LAST_QUEUED.get("label") or action[6:])
             elif action.startswith("seek:"):
                 self.events.put(("ok", sc._seek(self.session, int(action[5:]) * 1000)))
+                self._push_undo("seek", pos=snap["position"])
             elif action.startswith("repeat:"):
                 self.events.put(("ok", sc._repeat(self.session, action[7:])))
+                self._push_undo("repeat", repeat=snap["repeat"])
             elif action.startswith("volset:"):
                 self.events.put(("ok", sc._set_volume(self.session, int(action[7:]))))
+                self._push_undo("volume", volume=snap["volume"])
             elif action.startswith("mute:"):
                 self.events.put(("ok", sc._mute(self.session, action[5:] == "1")))
+                self._push_undo("volume", volume=snap["volume"])
             elif action.startswith(("album:", "artist:")):
                 kind, _, name = action.partition(":")
                 self.events.put(("ok", sc._play_context_search(self.session, kind, name)))
+                self._push_undo("track", uri=snap["uri"])
             elif action.startswith("mix:"):
                 parts = action[4:].split("|")
                 seed = parts[0].strip()
                 count = next((int(p) for p in parts[1:] if p.isdigit()), 20)
                 if "playlist" in parts[1:]:
+                    # a created playlist cannot be deleted by this app - not undoable
                     self.events.put(("ok", sc.build_mix(self.session, seed, count)))
                 else:
                     self.events.put(("ok", sc.queue_mix(self.session, seed, count)))
+                    self._push_undo("queue", uris=list(sc._LAST_QUEUED.get("batch") or []),
+                                    label=f"songs like {seed}")
             elif action == "history":
                 rows = sc.recent_plays(8)
                 if not rows:
@@ -4312,6 +4464,7 @@ class CuratorApp:
                 self.events.put(("help", None))
             else:
                 self.events.put(("ok", sc._do(action, self.session)))
+                self._record_do_undo(action, snap)
         except (sc.SpotifyError, sc.PlanError) as exc:
             self.events.put(("err", str(exc)))
 
@@ -5305,6 +5458,9 @@ class CuratorApp:
         until something plays again (and playing is caught by the next poll or
         at once by any command / button / restore).
         """
+        if self._cancel_on_play and self._playing and self._total_ms:
+            if self._total_ms - self._elapsed_ms() <= CANCEL_WATCH_MS:
+                return POLL_PLAYING       # an undo-skip is about to start - catch it fast
         if self._hidden:
             return POLL_HIDDEN_PLAYING if self._playing else POLL_HIDDEN_PAUSED
         if time.monotonic() < self._fast_until:
@@ -5342,6 +5498,10 @@ class CuratorApp:
                                            .get("disallows", {}).get("skipping_next")),
                     "uri": item.get("uri") or "",
                     "art": best_art(images, self._art_px),
+                    # kept so `undo` can put the old value back
+                    "volume": (state.get("device") or {}).get("volume_percent"),
+                    "repeat": state.get("repeat_state") or "off",
+                    "shuffle": bool(state.get("shuffle_state")),
                 }))
                 # Up next costs one extra call per 10 s (or a track change), not
                 # one per poll - /me/player itself does not carry the queue.
@@ -5554,17 +5714,28 @@ class CuratorApp:
         self.track.configure(text=NO_TRACK_TITLE if data["title"] == NO_TRACK
                              else data["title"])
         self.artist.configure(text=data["artists"])
-        if data.get("uri") and (not self._track_history
-                                or self._track_history[-1][0] != data["uri"]):
-            self._track_history.append((data["uri"], data["title"]))
-            del self._track_history[:-8]      # undo only needs a few steps back
+        uri = data.get("uri") or ""
+        if uri and uri in self._cancel_on_play:
+            # an `undo` removed this queued song: skip it the moment it starts
+            self._cancel_on_play.discard(uri)
+            self._skip_guard.add(uri)       # ...and never count it as a user skip
+            threading.Thread(target=self._undo_skip, args=(uri,), daemon=True).start()
+            self.write(f"skipped {data['title']} (undo removed it from the queue)", "info")
+        if uri and (not self._track_history
+                    or self._track_history[-1][0] != uri):
+            self._track_history.append((uri, data["title"]))
+            del self._track_history[:-8]      # prev/replay only need a few steps back
             self._fast_until = time.monotonic() + POLL_FAST_WINDOW   # new song: go fast
             self.debug(f"track changed: {data['title']!r} - {data['artists']}")
         # Skip tracking: a track abandoned well before its end counts as a skip.
         # The stored progress is the last value seen for the *previous* track.
-        if self._track_state and data.get("uri") and data["uri"] != self._track_state["uri"]:
+        # A track skipped by undo is not a skip the user chose, so it is left out.
+        if self._track_state and uri and uri != self._track_state["uri"]:
             old = self._track_state
-            if old.get("duration") and old.get("progress", 0) < old["duration"] * 0.85:
+            guarded = old.get("uri") in self._skip_guard
+            if guarded:
+                self._skip_guard.discard(old.get("uri"))
+            elif old.get("duration") and old.get("progress", 0) < old["duration"] * 0.85:
                 sc.log_skip({"at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                              "uri": old.get("uri", ""), "title": old.get("title", ""),
                              "artists": old.get("artists", ""),
@@ -5578,6 +5749,12 @@ class CuratorApp:
                              "album_total": int(data.get("album_total") or 0)}
         self._total_ms = data["total"]
         self._progress_ms = data["progress"]
+        if isinstance(data.get("volume"), int):
+            self._volume = data["volume"]
+        if data.get("repeat"):
+            self._repeat_state = data["repeat"]
+        if data.get("shuffle") is not None:
+            self._shuffle_state = bool(data["shuffle"])
         was_playing = self._playing
         self._playing = data["playing"]
         if self._playing != was_playing:

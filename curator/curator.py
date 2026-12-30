@@ -2511,9 +2511,14 @@ QUEUE_CONTEXT_LIMIT = 20        # tracks added when queueing a playlist/artist
 SEARCH_PAGE_MAX = 10           # this account's /search rejects limit > 10
 
 
-def _queue_uris(session: Session, uris: list) -> None:
-    """Add tracks one at a time - Spotify's queue endpoint takes a single URI."""
+def _queue_uris(session: Session, uris: list) -> list:
+    """Add tracks one at a time - Spotify's queue endpoint takes a single URI.
+
+    Returns the URIs that were accepted and records them as the last queued
+    batch, so `undo` knows exactly what a queue command added.
+    """
     device = None
+    added: list = []
     for uri in uris:
         try:
             session.request("POST", "/me/player/queue", params={"uri": uri})
@@ -2527,6 +2532,9 @@ def _queue_uris(session: Session, uris: list) -> None:
                     "no Spotify device is available - open Spotify on a device first"
                 ) from exc
             session.request("POST", "/me/player/queue", params={"uri": uri, "device_id": device})
+        added.append(uri)
+    _LAST_QUEUED["batch"] = list(added)
+    return added
 
 
 def _own_playlist(name: str) -> "tuple[str, str] | None":
@@ -2604,7 +2612,7 @@ def _queue_context(session: Session, kind: str, name: str) -> str:
     return f"queued {len(uris)} from {label}"
 
 
-_LAST_QUEUED = {"uri": None, "label": None}
+_LAST_QUEUED = {"uri": None, "label": None, "batch": []}
 
 
 def _queue_song(session: Session, query: str) -> str:
@@ -2620,6 +2628,7 @@ def _queue_song(session: Session, query: str) -> str:
         session.request("POST", "/me/player/queue", params={"uri": track.uri, "device_id": device})
     _LAST_QUEUED["uri"] = track.uri
     _LAST_QUEUED["label"] = track.label
+    _LAST_QUEUED["batch"] = [track.uri]
     return f"queued {track.label}"
 
 
@@ -2997,39 +3006,32 @@ def queue_mix(session: Session, seed_text: str, count: int = 20) -> str:
     return f"queued {len(uris)} songs like {seed_title}"
 
 
-def undo_last(session: Session, last_action: str, previous_uri: str = "") -> str:
-    """Undo the previous command as far as the API allows.
+def unqueue_tracks(session: Session, uris: list) -> tuple:
+    """Undo a queue command as far as Spotify's API allows.
 
-    Pause/play and like/unlike are inverted exactly. Anything that changed the
-    track goes back to `previous_uri` - the song the app saw playing before - because
-    Spotify's own `previous` is refused (403) at the start of a context, which made
-    this command look broken.
+    Spotify has no endpoint to remove a queued item, so what can be done is
+    worked out from the live player: a track that is playing right now is
+    skipped at once, and one still waiting in the queue is reported back so
+    the caller can skip it the moment it starts.
+
+    Returns (skipped_now, still_queued) - both lists of URIs.
     """
-    action = (last_action or "").strip()
-    if action == "play":
-        session.request("PUT", "/me/player/pause")
-        return "undone - paused"
-    if action == "pause":
-        session.request("PUT", "/me/player/play")
-        return "undone - playing"
-    if action in ("like", "unlike"):
-        uri = _require_track(session)
-        if action == "like":
-            session.request("DELETE", "/me/library", params={"uris": uri})
-            return "undone - removed from liked"
-        session.request("PUT", "/me/library", params={"uris": uri})
-        return "undone - liked again"
-    if previous_uri:
-        session.request("PUT", "/me/player/play", body={"uris": [previous_uri]})
-        return "undone - back to the earlier song"
-    try:
-        session.request("POST", "/me/player/previous")
-        session.request("PUT", "/me/player/play")
-        return "undone - back to the previous track"
-    except SpotifyError as exc:
-        if getattr(exc, "status", 0) == 403:
-            raise PlanError("nothing to undo yet - no earlier song this session") from exc
-        raise
+    wanted = [u for u in uris if isinstance(u, str) and u]
+    if not wanted:
+        return [], []
+    state = session.request("GET", "/me/player") or {}
+    current = (state.get("item") or {}).get("uri")
+    queue_state = session.request("GET", "/me/player/queue") or {}
+    upcoming = {t.get("uri") for t in (queue_state.get("queue") or []) if t.get("uri")}
+    skipped: list = []
+    pending: list = []
+    if current in wanted:
+        session.request("POST", "/me/player/next")
+        skipped.append(current)
+    for uri in wanted:
+        if uri != current and uri in upcoming:
+            pending.append(uri)
+    return skipped, pending
 
 
 def clear_queue(session: Session, limit: int = 25) -> str:
