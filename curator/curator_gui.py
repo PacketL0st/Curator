@@ -2723,16 +2723,21 @@ class CuratorApp:
         if width <= 1 or height <= 1:
             return
         mid = height - 4                     # track sits low: the time lives above
+        pad = 2                              # keeps the length clear of the canvas edge
         label = mmss(self._total_ms) if self._total_ms else ""
         gap = self._time_font.measure(label) + 7 if label else 0
-        end = max(10, width - gap)           # right end of the track itself
+        end = max(10, width - pad - gap)     # right end of the track itself
         bar.create_rectangle(0, mid - 2, end, mid + 2,
                              fill=blend(MUTED, PANEL, 0.25), outline="")
         done = min(int(round(end * self._progress_pct)), end)
         bar.create_rectangle(0, mid - 2, done, mid + 2, fill=WHITE, outline="")
         if not self._total_ms:
             return
-        bar.create_text(width - 1, mid, text=label, anchor="e",
+        # South-east anchor: centred on the bar (the old anchor="e" at mid) the
+        # 13 px text box ran to y=23 in a 20 px canvas and its right column sat
+        # on the edge, so the digits were shaved at the bottom and right. Sitting
+        # it on the bottom edge, 2 px in, keeps the whole label inside.
+        bar.create_text(width - pad, height, text=label, anchor="se",
                         fill=WHITE, font=self._time_font)
         now = mmss(self._elapsed_ms())
         half = self._time_font.measure(now) / 2

@@ -947,6 +947,28 @@ class WindowSmokeTests(unittest.TestCase):
         finally:
             self.app._show_progress = original
 
+    def test_song_length_label_fits_inside_the_progress_bar(self):
+        # 3:24 at the far right: the old centre anchor ran its text box to y=23
+        # in a 20 px canvas with the last column on the edge, so the digits were
+        # shaved at the bottom and right.
+        self.app._total_ms = 204000
+        self.app._progress_ms = 100000
+        self.app._playing = True
+        self.root.update()
+        self.app._draw_progress()
+        self.root.update_idletasks()
+        bar = self.app.progress
+        labels = [i for i in bar.find_all()
+                  if bar.type(i) == "text" and bar.itemcget(i, "text") == "3:24"]
+        self.assertEqual(len(labels), 1)
+        x0, y0, x1, y1 = bar.bbox(labels[0])
+        self.assertGreaterEqual(x0, 0)
+        self.assertGreaterEqual(y0, 0)
+        self.assertLessEqual(x1, bar.winfo_width() - 1,
+                             "the length must not touch the right edge")
+        self.assertLessEqual(y1, bar.winfo_height(),
+                             "the length must not be clipped at the bottom")
+
     def test_queue_is_read_less_often_while_paused(self):
         state = {"item": {"name": "Now", "uri": "spotify:track:now", "id": "now",
                           "duration_ms": 1000, "artists": [{"name": "A"}],
