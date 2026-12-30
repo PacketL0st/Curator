@@ -51,19 +51,8 @@ import setup_wizard  # noqa: E402
 
 
 
-def wake_say(sep: str = " or ") -> str:
-    """The configured activation phrases as a quoted list for messages.
-
-    Reads sc.wake_phrases() on every call, so Settings -> Activation Phrases is
-    reflected at once: defaults give "'system command' or 'hey spotify'".
-    """
-    return sep.join(f"'{phrase}'" for phrase in sc.wake_phrases())
 
 
-def wake_tooltip() -> str:
-    """The Mic button's hover text, naming the phrases in force right now."""
-    return ("Voice activation on/off - lit means hands-free listening "
-            f"for {wake_say()}; amber is push-to-talk only")
 
 
 # ------------------------------------------------------------------ themes
@@ -139,7 +128,7 @@ COLOUR_LABELS = {
     "bg": "Background", "panel": "Panel", "panel2": "Panel 2", "header_bg": "Header",
     "log_bg": "Log", "entry_bg": "Input", "text": "Text", "muted": "Muted Text",
     "accent": "Accent", "accent2": "Accent 2", "ok": "Success", "err": "Error",
-    "warn": "Warning", "dot": "Mic Dot",
+    "warn": "Warning", "dot": "Alert",
 }
 PALETTE_KEYS = ("bg", "panel", "panel2", "header_bg", "log_bg", "entry_bg", "text",
                 "muted", "accent", "accent2", "ok", "err", "warn", "dot",
@@ -526,19 +515,15 @@ def owning_process(hwnd: int) -> str:
 
 SHELL_PROCESSES = {"explorer.exe", "python.exe", "pythonw.exe", "cmd.exe", "powershell.exe"}
 
-MIC_RETRIES = 6        # auto-recovery attempts before the ring asks for a click
-LISTEN_SECONDS = 15.0  # a wake phrase ("system command"/"hey spotify") opens this long
-WAKE_NOTE = "Loop Opened - Listening"     # the single log row either wake phrase writes
-LOOP_CLOSED_NOTE = "Loop Closed"          # ...and the row when the hands-free window times out
 OFFLINE_NOTE = ("Offline - no internet connection. Spotify can still play downloaded "
                 "songs; Curator needs internet to control it")
 FEED_LINES = 5         # rows visible in the merged activity list
 FEED_EXPANDED = 99     # rows shown after pressing the Log button
 FEED_HISTORY = 500     # rows kept, so the log can be scrolled back through
-PUMP_MS = 40           # ms between UI event-pump ticks (was 100: ring + rows lagged)
+PUMP_MS = 40           # ms between UI event-pump ticks (was 100: rows lagged)
 NEXT_ART = 26          # cover size of the "up next" preview on the right of the card
 BAR_H = 20             # bar row: the playhead's time sits above the track inside it
-# The toolbar row (Cmds .. Mic) is its own bar below the player card. Both
+# The toolbar row (Cmds .. repeat) is its own bar below the player card. Both
 # panels reach 8 px past their widgets, so 24 px of pack padding leaves an even
 # 8 px of backdrop between the player panel and the toolbar panel (they never
 # touch) and another 8 px between the toolbar panel and the log shell.
@@ -551,26 +536,6 @@ QUEUE_EMPTY = "queue empty"             # idle sentinel for the up-next preview
 QUEUE_EMPTY_TITLE = "Queue Empty"       # what the preview shows with nothing queued
 
 
-def listener_settings_key(config: dict) -> tuple:
-    """The settings that change how the listener records or transcribes audio.
-
-    Apply only needs to restart the listener when one of these changed. Changing
-    the hold key, activation phrases, Debug on Startup, auto-update or headless
-    takes effect without touching a healthy mic (and an open hands-free window
-    must never be dropped for a setting the listener does not read).
-    """
-    local = config.get("local_stt") or {}
-    cloud = config.get("cloud_stt") or {}
-    return (
-        int(config.get("mic_device", 0) or 0),
-        int(config.get("voice_threshold", 900) or 900),
-        int(config.get("voice_silence_ms", 450) or 450),
-        int(config.get("voice_min_speech_ms", 150) or 150),
-        int(config.get("voice_buffer_seconds", 8) or 8),
-        bool(local.get("enabled")),
-        str(local.get("model") or sc.RECOMMENDED_MODEL),
-        bool(str(cloud.get("api_key") or "").strip()),
-    )
 
 
 def hand_focus_back(previous: int) -> None:
@@ -634,7 +599,7 @@ def pressable(button) -> "tk.Button":
     1 px frame that flat_button() / chip_button() wrap around the widget: hovering
     brightens that frame, holding the mouse down darkens the fill.
     activebackground is pinned too, or Tk's own press state fights it. The resting
-    fill lives on the widget so a toggle button (Mic, Log) can change it without
+    fill lives on the widget so a toggle button (Log) can change it without
     the press handler snapping back to the old one.
     """
     button._resting_bg = button.cget("bg")          # noqa: SLF001 - widget state
@@ -985,45 +950,13 @@ class IconButton(tk.Canvas):
             self.draw()
 
 
-def ring_photo(size: int, pct: float, colour: str, track: str, active: bool,
-               master=None):
-    """Antialiased mic ring: drawn at 4x then downsampled.
-
-    Tk canvas arcs are not antialiased - that is why the old ring looked
-    pixelated. PIL + LANCZOS gives clean edges and a red arc that actually reads
-    at low mic levels.
-    """
-    from PIL import Image, ImageDraw, ImageTk  # noqa: PLC0415 - optional at import time
-
-    scale = 4
-    big = size * scale
-    unit = size / 32.0                    # strokes were drawn for the old 32 px ring
-    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    pad = max(2, round(3 * unit * scale))
-    line = max(1, round(2 * unit * scale))
-    box = (pad, pad, big - pad, big - pad)
-    draw.ellipse(box, outline=track, width=line)
-    if active:
-        if pct > 0.01:
-            draw.arc(box, start=-90, end=-90 + 360 * pct, fill=colour,
-                     width=max(1, round(3 * unit * scale)))
-        if pct > 0.55:                        # solid centre once it is properly loud
-            radius = int((1.5 + 4.5 * pct) * unit * scale)
-            mid = big // 2
-            draw.ellipse((mid - radius, mid - radius, mid + radius, mid + radius), fill=colour)
-    else:
-        # ring present, recording not: the mute slash
-        draw.line((pad * 1.7, big - pad * 1.7, big - pad * 1.7, pad * 1.7),
-                  fill=track, width=line)
-    return ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS), master=master)
 
 
 def close_other_instances(wait: float = 6.0) -> bool:
     """Ask any other curator window to close, so only one ever runs.
 
     The old window is shut down with WM_CLOSE, which runs its own quit path
-    (listener terminated, window destroyed) instead of killing the process.
+    (its background workers stopped, window destroyed) instead of killing the process.
     The request is re-posted every 1.2 s until the old window is gone: a window
     that is still starting up can miss the first WM_CLOSE, and giving up after
     a couple of seconds made the shortcut look dead (window flashes, then both
@@ -1532,7 +1465,6 @@ HEADER_FONT = "Bahnschrift SemiLight"      # geometric, a touch heavier (option 
 HEADER_SIZE = 11                            # was 13 pt bold
 CLOCK_FONT = "Bahnschrift SemiBold"         # modern geometric face for the time, matching the title
 CLOCK_GAP = 2                               # px between the time and the date right under it
-RING = 24                                   # mic ring diameter (was 20 - a touch bigger)
 
 
 def pick_family(preferred: str, fallback: str = "Segoe UI") -> str:
@@ -1692,112 +1624,6 @@ def sentence_case(text: str) -> str:
     return lead + stripped[0].upper() + stripped[1:]
 
 
-class HoldKeyWatch:
-    """Push-to-talk detector for whichever key the user picked.
-
-    Tk cannot tell numpad Enter from the main Enter - both arrive as keysym
-    "Return" with keycode 13 - so the physical key is watched with a low-level
-    keyboard hook: numpad Enter is VK_RETURN with the extended flag set, other
-    keys are matched on their virtual-key code alone.
-
-    While the curator is the foreground window the press is swallowed, so it
-    records instead of typing. With `foreground_only=False` (the "hold works from
-    any app" setting) the key still starts a recording in the background but is
-    *not* swallowed elsewhere, so the other app keeps its keystroke.
-
-    The hook runs on its own thread with its own message loop and only ever puts
-    "down"/"up" on a queue; Tk is never touched from there.
-    """
-
-    VK_RETURN, EXTENDED = 0x0D, 0x01
-    DOWN, UP = (0x0100, 0x0104), (0x0101, 0x0105)
-
-    def __init__(self, hwnd: int, events: "queue.Queue", vk: int = VK_RETURN,
-                 extended: "bool | None" = True, foreground_only: bool = True):
-        self.hwnd = hwnd
-        self.events = events
-        self.vk = vk
-        self.extended = extended         # None = either variant of the key
-        self.foreground_only = foreground_only
-        self.ok = False
-        self.hook = None
-        self.thread_id = 0
-        self._callback = None            # the hook keeps a pointer: never let it die
-
-    def start(self) -> None:
-        threading.Thread(target=self._run, daemon=True).start()
-
-    def _run(self) -> None:
-        import ctypes
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32
-
-        class KBDLLHOOKSTRUCT(ctypes.Structure):
-            _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
-                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
-                        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
-
-        # Without argtypes the 64-bit lParam overflows c_int and every key that
-        # is passed through throws, which silently breaks the hook.
-        user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
-                                          wintypes.WPARAM, wintypes.LPARAM]
-        user32.CallNextHookEx.restype = ctypes.c_ssize_t
-
-        hookproc = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int,
-                                      wintypes.WPARAM, wintypes.LPARAM)
-
-        def callback(code, wparam, lparam):
-            if code >= 0:
-                key = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                matches = key.vkCode == self.vk and (
-                    self.extended is None
-                    or bool(key.flags & self.EXTENDED) == self.extended)
-                if matches:
-                    foreground = user32.GetForegroundWindow()
-                    ours = (foreground == self.hwnd
-                            or user32.GetAncestor(foreground, 2) == self.hwnd)
-                    if ours:                       # only while we are the active window
-                        if wparam in self.DOWN:
-                            self.events.put("down")
-                        elif wparam in self.UP:
-                            self.events.put("up")
-                        return 1                   # swallowed: no Enter for the text box
-                    if not self.foreground_only:   # global hold: record, don't swallow
-                        if wparam in self.DOWN:
-                            self.events.put("down")
-                        elif wparam in self.UP:
-                            self.events.put("up")
-            return user32.CallNextHookEx(None, code, wparam, lparam)
-
-        self.thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
-        self._callback = hookproc(callback)
-        self.hook = user32.SetWindowsHookExW(13, self._callback, 0, 0)   # WH_KEYBOARD_LL
-        self.ok = bool(self.hook)
-        if not self.ok:
-            return
-        message = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(message), 0, 0, 0) > 0:
-            user32.TranslateMessage(ctypes.byref(message))
-            user32.DispatchMessageW(ctypes.byref(message))
-
-    def stop(self) -> None:
-        """Unhook and end the hook thread (used when the key is changed)."""
-        try:
-            import ctypes
-
-            user32 = ctypes.windll.user32
-            if self.hook:
-                user32.UnhookWindowsHookEx(ctypes.c_void_p(self.hook))
-                self.hook = None
-            if self.thread_id:
-                user32.PostThreadMessageW(self.thread_id, 0x0012, 0, 0)   # WM_QUIT
-                self.thread_id = 0
-        except Exception:  # noqa: BLE001 - closing down, nothing to recover
-            pass
-
-
-NumpadWatch = HoldKeyWatch      # old name, kept so nothing else breaks
 
 
 def fit_geometry(geometry: str) -> "tuple[str, bool]":
@@ -2113,21 +1939,6 @@ NOISE_MARKERS = (
 )
 
 
-def plausible_speech(line: str) -> bool:
-    """Reject the diagnostics that the listener merges into its stdout.
-
-    The listener runs with stderr piped into stdout so real failures surface, but
-    that also makes PowerShell banners, file paths and error text look exactly
-    like a recognised phrase - they used to land in the transcript *and* the
-    command history, which is what made the app look broken with no headset on.
-    """
-    text = " ".join(str(line).split())
-    if not text or len(text) > 90:
-        return False
-    low = text.lower()
-    if any(marker in low for marker in NOISE_MARKERS):
-        return False
-    return "\\" not in text          # a file path is never a spoken command
 
 
 def save_appearance(data: dict) -> None:
@@ -2147,21 +1958,11 @@ class CuratorApp:
             root.withdraw()                # before anything could map it
         self.session = sc.Session(sc.load_config())
         self.events: "queue.Queue" = queue.Queue()
-        self.control = sc.HERE / "snapshots" / "voice.control"
-        self.proc = None
-        self.listening = False
-        self._connecting = False     # listener being built off-thread
         self.pending = None          # destructive action awaiting confirmation
 
-        self._user_idled = False
-        self._mic_off = False        # listener failed or died: drives the mute indicator
-        self._mic_retries = 0        # bounded auto-recovery attempts for a dead mic
-        self._last_mic_error = ""
-        self._connect_failed_at = 0.0
         self.history: list = []      # this session's commands, oldest first
         self.hist_pos = 0
         self.feed: list = []         # merged command + feedback rows, newest last
-        self._dot_peak = 600         # auto-gain reference for the mic ring
         self.art_url = None
         self.art_source = None       # url of the cover currently on screen
         self._track_uri = ""         # uri of the playing track: the open.spotify.com link-back
@@ -2175,7 +1976,6 @@ class CuratorApp:
         self._debug_pending: list = []          # lines not drawn in the window yet
         self._debug_lock = threading.Lock()
         self._debug_beat = 0.0       # monotonic: last countdown / heartbeat line
-        self._debug_level_at = 0.0   # monotonic: last over-threshold mic line
         self._next_debug_key = None  # last up-next shown in the debug log
         self._collapsed_rect = None  # window rectangle the expanded log was grown from
         self.commands_win = None     # the Commands reference Toplevel, if open
@@ -2188,31 +1988,17 @@ class CuratorApp:
         self._next_title = ""
         self._next_artist = ""
         self._fit_pending = False
-        self._holding = False        # push-to-talk key is down
         self._undo: list = []        # recent actions {kind, ...}, newest last (UNDO_STEPS)
         self._undo_lock = threading.Lock()
         self._cancel_on_play: set = set()   # queued URIs an `undo` removed: skip when they start
-        self._skip_guard: set = set()       # URIs skipped by undo - never logged as a user skip
         self._volume = 50            # last volume % the poller saw (for undo)
         self._repeat_state = "off"   # last repeat state the poller saw (for undo)
         self._shuffle_state = False  # last shuffle state the poller saw (for undo)
         self._allow_prev = True      # Spotify's disallows for the current context
         self._allow_next = True
-        self._voice_on = True        # listening hands-free for a wake phrase (Mic)
-        self._wake = False           # hands-free input window open? (wake phrase heard)
-        self._wake_announced = False # True once "Loop Opened" was written for this loop
-        self._listen_until = 0.0     # monotonic deadline; each heard request pushes it out
-        self._voice_threshold = int(self.session.config.get("voice_threshold", 900))
-        self._voice_lock = threading.Lock()   # one listener at a time, always
         self._feed_last = 0.0        # anti-spam clock for repeated identical rows
         self._track_history: list = []   # (uri, title) recently seen, for prev/replay
-        self._from_hold_at = 0.0     # push-to-talk bypasses the catchphrase
-        self._wake_clip_at = 0.0     # monotonic time the wake clip landed (debug timing)
-        self._track_state = None     # last seen track, for skip tracking
-        self._mic_ready = False      # listener has announced it is polling
-        self._hold_pending = False   # key pressed before the listener was ready
-        self._keys: "queue.Queue" = queue.Queue()
-        self._numpad = None          # the numpad-Enter hook, if it installed
+        self._track_state = None     # last seen track, for prev/replay
         self._total_ms = 0           # countdown state, refreshed by every poll
         self._progress_ms = 0
         self._playing = False
@@ -2280,25 +2066,17 @@ class CuratorApp:
         root.pack_propagate(False)
         if not self.headless:
             set_window_icon(root)     # taskbar + Alt-Tab icon (after place, see above)
-        self._status_text = ("", MUTED)     # no listening label any more
-
         self._build()
         root.bind("<Configure>", self._on_root_configure, add="+")
         root.protocol("WM_DELETE_WINDOW", self.quit)
-        sc.preload_local_stt(self.session.config)   # avoid a slow first command
-        self.start_voice()
-        self._cmd_queue: "queue.Queue[str]" = queue.Queue()
-        threading.Thread(target=self._command_worker, daemon=True).start()
         threading.Thread(target=self.poll_player, daemon=True).start()
         # 15k library titles normalized once in the background: the first
         # "play [SONG]" then searches in ~30 ms instead of ~300-750 ms.
         threading.Thread(target=sc.warm_collection_index, daemon=True).start()
+        threading.Thread(target=self._refresh_library_if_stale, daemon=True).start()
         root.after(PUMP_MS, self.pump)
         root.after(500, self._tick_progress)
-        root.after(900, self._tick_mic)
         root.after(250, self._debug_on_startup)     # Settings > Debug on Startup
-        root.after(300, self._start_numpad_watch)   # needs a mapped window handle
-        self._pump_after = root.after(20, self._pump_keys)
         if not self.headless:
             self._reveal()                          # borderless, centred, fading in
         if self.headless:
@@ -2319,7 +2097,7 @@ class CuratorApp:
         self._motion_key = None
         self._motion_pending_key = None
 
-        # --- header: clock callout top-left, title centred, ring + window buttons right
+        # --- header: clock callout top-left, title centred, window buttons right
         # One box height for every toolbar button, and the header's M button too.
         tool_h = (22 if LARGER_BUTTONS else IconButton.HEIGHT) + 2
         header_btn_h = tool_h
@@ -2371,22 +2149,12 @@ class CuratorApp:
         title_label.place(relx=0.5, rely=0.5, anchor="center")
         self.title_label = title_label
         # Borderless means no OS buttons, so the header carries them: close, then
-        # minimise, then the mic ring, then the status word. Frameless and
-        # softened towards the header colour: subtle, until hovered.
+        # minimise. Frameless and softened towards the header colour: subtle,
+        # until hovered.
         chip_button(head, "\u2715", fg=blend(ERR, HEADER_BG, 0.80), hot_fg="#ff9fb0",
                     command=self.quit, width=2)
         chip_button(head, "\u2013", fg=blend(MUTED, HEADER_BG, 0.72), hot_fg=FG,
                     command=self.minimize, width=2)
-        # mic indicator: red ring that fills as sound arrives; it stands in for the
-        # word "listening". A fresh canvas is empty, so drop the cached ring key -
-        # otherwise a rebuild (theme Apply) with an idle ring is skipped as
-        # "unchanged" and the ring vanishes until the next sound redraws it.
-        self._dot_key = None
-        self.dot = tk.Canvas(head, width=RING, height=RING, bg=HEADER_BG, highlightthickness=0)
-        self.dot.pack(side="right", padx=(6, 8))
-        self._draw_dot(0)             # always on screen from the first frame
-        self.status = tk.Label(head, text="", bg=HEADER_BG, fg=MUTED, font=fs(9))
-        self.status.pack(side="right", padx=(0, 4))
         for widget in (head, title_label, self.clock_label, self.date_label):
             widget.configure(cursor="fleur")
             widget.bind("<Button-1>", self._drag_start)
@@ -2494,7 +2262,7 @@ class CuratorApp:
 
         # Toolbar: its own bar BELOW the player card (never inside it, never
         # touching it): Cmds, Theme, cog (Settings), Debug, Log on the left;
-        # back / play-pause / next / Mic on the right.
+        # back / play-pause / next / repeat on the right.
         # The outer frame spans the card/log column so its panel lines up with
         # theirs; the inner row keeps the 10 px inset the card's body has.
         tools = tk.Frame(self.root, bg=PANEL)
@@ -2527,8 +2295,8 @@ class CuratorApp:
                                    width=4, padx=(gap, 0), box=tool_h)
         self._sync_log_btn()
         # Right cluster, in the player's own order: shuffle, back, play/pause,
-        # next, repeat, then Mic at the far right. Shuffle and repeat are the
-        # toggle icons: dim when off, accent when on (repeat-one shows a 1).
+        # next, repeat. Shuffle and repeat are the toggle icons: dim when off,
+        # accent when on (repeat-one shows a 1).
         transport = tk.Frame(tools_row, bg=PANEL)
         transport.pack(side="right")
         self.shuffle_btn = IconButton(transport, "shuffle", self.toggle_shuffle,
@@ -2543,15 +2311,11 @@ class CuratorApp:
         self.repeat_btn = IconButton(transport, "repeat", self.cycle_repeat,
                                      lit=self._repeat_state != "off")
         self.repeat_btn.pack(side="left")
-        self.mic_btn = flat_button(transport, "Mic", command=self.toggle_mic, width=4,
-                                   fg=ACCENT2 if self._voice_on else WARN, padx=(gap, 0),
-                                   box=tool_h)
         if EXTENDED_TOOLTIPS:
-            Tooltip(cmds_btn, "Every command Curator understands (also: say or type 'commands')")
+            Tooltip(cmds_btn, "Every command Curator understands (also: type 'commands')")
             Tooltip(self.theme_btn, "Appearance: Theme, Background, Player, General and "
                                     "Accessibility settings")
-            Tooltip(self.cog_btn, "Setup: microphone, hold key, activation phrases, speech "
-                                   "model and startup options")
+            Tooltip(self.cog_btn, "Settings: debug log, auto-update and tray-only mode")
             Tooltip(self.debug_btn, "Show the live debug log - what Curator is doing right "
                                     "now, line by line. Click again to hide it and stop recording")
             Tooltip(self.log_btn, "Expand the log to up to 99 entries - click again to collapse")
@@ -2564,13 +2328,11 @@ class CuratorApp:
                                    "Spotify's own order")
             Tooltip(self.repeat_btn, "Repeat: off > all (context) > one (track, shows a 1) - "
                                      "click to cycle")
-            Tooltip(self.mic_btn, wake_tooltip())
             Tooltip(self.vol_btn, "Mute / unmute the player - restores the last volume "
                                   "when unmuted")
             Tooltip(self.vol_label, "Current Spotify volume on the active device")
         self._sync_play_btn()
         self._sync_transport()
-        self._sync_mic_btn()
 
         # Pack the fixed-height pieces BEFORE the expanding transcript: in Tk the
         # first packed widget gets its space first, so an expand=True text box
@@ -2994,33 +2756,6 @@ class CuratorApp:
             return self._progress_ms
         return self._progress_ms + (time.monotonic() - self._synced) * 1000
 
-    def _draw_dot(self, level: int = 0) -> None:
-        """Antialiased ring that fills clockwise with the mic level.
-
-        A square-root curve over a decaying peak: quiet mics still produce a
-        visible red arc instead of sitting at one notch, and a mute slash shows
-        when nothing is being recorded.
-        """
-        pct = 0.0
-        if self.listening:
-            self._dot_peak = max(level, self._dot_peak * 0.985, 120)
-            pct = min(1.0, (level / self._dot_peak) ** 0.5) if level else 0.0
-        pct = round(pct * 25) / 25        # 25 steps: ~4x fewer ring renders, looks identical
-        key = (pct, self.listening)
-        if key == getattr(self, "_dot_key", None) and self.dot.find_all():
-            return                            # nothing changed: skip the redraw
-        self._dot_key = key
-        try:
-            track = blend(MUTED, BG, 0.55)     # visible, but quiet next to a red arc
-            self._dot_img = ring_photo(RING, pct, DOT, track, self.listening,
-                                       master=self.root)
-        except Exception:  # noqa: BLE001 - no PIL: plain canvas fallback
-            self.dot.delete("all")
-            self.dot.create_oval(2, 2, RING - 2, RING - 2, width=2,
-                                 outline=DOT if self.listening else MUTED)
-            return
-        self.dot.delete("all")
-        self.dot.create_image(RING // 2, RING // 2, image=self._dot_img)
 
     def write(self, text: str, tag: str) -> None:
         """Append one feedback row to the merged list (sentence case).
@@ -3275,7 +3010,7 @@ class CuratorApp:
     def debug(self, message: str) -> None:
         """Record one line of what Curator is actively doing while the debug log is on.
 
-        Safe from any thread (poller, listener reader, command worker): the line is
+        Safe from any thread (poller, command worker): the line is
         timestamped, kept in the tail for redraws, queued for the Debug window and
         appended to snapshots/debug.log. Does nothing while the debug log is off.
         """
@@ -3318,14 +3053,12 @@ class CuratorApp:
         self._debug_beat = time.monotonic()
         self._sync_debug_btn()
         self.debug(f"--- debug log on -> {DEBUG_LOG} ---")
-        self.debug(f"state: playing={self._playing} voice_on={self._voice_on} "
-                   f"mic_ready={self._mic_ready} hands_free={self._wake} "
+        self.debug(f"state: playing={self._playing} "
                    f"polls {POLL_PLAYING}s/{POLL_PAUSED}s playing/paused for "
                    f"{POLL_FAST_WINDOW:.0f}s after a command or track change, else "
                    f"{POLL_SLOW}s playing / {POLL_IDLE}s idle; hidden "
                    f"{POLL_HIDDEN_PLAYING}s/{POLL_HIDDEN_PAUSED}s; "
-                   f"{POLL_BACKOFF}s after an error; "
-                   f"hands-free window {LISTEN_SECONDS:.0f} s")
+                   f"{POLL_BACKOFF}s after an error")
         self._open_debug_window()
 
     def stop_debug(self) -> None:
@@ -3470,20 +3203,26 @@ class CuratorApp:
             text.see("end")
 
     def _debug_tick(self) -> None:
-        """Countdown while the hands-free window is open, else a slow heartbeat."""
+        """Write a slow heartbeat while the debug log is on."""
         now = time.monotonic()
-        if self._wake and not self._holding:
-            if now - self._debug_beat >= 1.0:
-                self._debug_beat = now
-                self.debug(f"hands-free window: {max(0.0, self._listen_until - now):.1f} s left")
-        elif now - self._debug_beat >= 5.0:
+        if now - self._debug_beat >= 5.0:
             self._debug_beat = now
-            self.debug(f"heartbeat: playing={self._playing} mic_ready={self._mic_ready} "
-                       f"voice_on={self._voice_on} listening={self.listening} "
-                       f"commands_waiting={self._cmd_queue.qsize()}")
+            self.debug(f"heartbeat: playing={self._playing} hidden={self._hidden}")
+
+    def _refresh_library_if_stale(self) -> None:
+        """Refresh an aged library cache quietly; never blocks the UI."""
+        if not sc.library_cache_stale():
+            return
+        try:
+            session = sc.Session(sc.load_config())
+            sc.cmd_collect(getattr(sc, "argparse").Namespace(
+                out=str(sc.library_cache_path())), session)
+            self.debug("library cache refreshed")
+        except Exception as exc:  # noqa: BLE001 - background refresh must never crash
+            self.debug(f"library refresh failed: {type(exc).__name__}: {exc}")
 
     def open_settings(self) -> None:
-        """Input device, hold key and recognition settings, without editing JSON."""
+        """Startup options without editing JSON."""
         if self.settings_win is not None and self.settings_win.winfo_exists():
             self.settings_win.lift()
             return
@@ -3514,146 +3253,16 @@ class CuratorApp:
                 Tooltip(name, tip)
             return line, name
 
-        def pick(line: tk.Frame, values: list, current: str):
-            """Dropdown plus its widget (the tooltip needs the widget)."""
-            var = tk.StringVar(value=current)
-            menu = tk.OptionMenu(line, var, *values)
-            menu.configure(bg=PANEL2, fg=FG, activebackground=PANEL2, activeforeground=FG,
-                           highlightthickness=0, bd=0, width=24, anchor="w",
-                           font=("Segoe UI", 8))
-            menu["menu"].configure(bg=PANEL2, fg=FG, activebackground=ACCENT,
-                                   activeforeground=BG, font=("Segoe UI", 8))
-            menu.pack(side="left")
-            return var, menu
-
-        def field(line: tk.Frame, value):
-            var = tk.StringVar(value=str(value))
-            entry = tk.Entry(line, textvariable=var, width=8, bg=PANEL2, fg=FG, bd=0,
-                             insertbackground=FG, font=("Segoe UI", 8))
-            entry.pack(side="left")
-            return var, entry
-
-        devices = sc.list_input_devices()
-        labels = [f"{index} \u00b7 {name[:21]}" for index, name in devices] \
-            or ["0 \u00b7 default device"]
-        current_device = config.get("mic_device", 0)
-        line, _name = row(
-            "Input Device",
-            "The microphone Curator records your voice commands from.\n"
-            "It changes the capture device for the voice listener only - Windows' "
-            "own default microphone is left alone. If it points at the wrong "
-            "device, voice commands hear nothing. Apply restarts the listener so "
-            "the new device is used straight away.")
-        device_var, device_widget = pick(
-            line, labels,
-            next((lab for lab in labels if lab.split(" ")[0] == str(current_device)), labels[0]))
-        Tooltip(device_widget,
-                "Which microphone records your commands.\n"
-                "Pick your headset or SteelSeries Sonar here; Apply restarts the listener.")
-
-        by_label = {spec[2]: name for name, spec in sc.HOLD_KEYS.items()}
-        chosen_key = config.get("hold_key", "numpad_enter")
-        line, _name = row(
-            "Hold Key",
-            "The push-to-talk key: hold it down, speak, release to send.\n"
-            "Curator watches this key with a Windows keyboard hook and swallows it "
-            "while its own window is focused, so the key does not also act in the "
-            "text box; in other apps it keeps its normal job. Enter on the main "
-            "keyboard is never taken, so typing still submits with Enter.")
-        key_var, key_widget = pick(
-            line, list(by_label),
-            sc.HOLD_KEYS.get(chosen_key, sc.HOLD_KEYS["numpad_enter"])[2])
-        Tooltip(key_widget,
-                "Push-to-talk key: hold it, speak, release.\n"
-                "Numpad Enter keeps the regular Enter free for typing. "
-                "Numpad Enter needs the extended key flag, which is why the plain "
-                "Enter still submits the text box.")
-
-        global_var = tk.BooleanVar(value=bool(config.get("hold_key_global")))
-        line, _name = row(
-            "Works From",
-            "Where the hold key is allowed to start a recording.\n"
-            "Off: only while the Curator window is focused - the key behaves "
-            "normally everywhere else. On: from any app; the key is not swallowed "
-            "there, so the app in front still receives it too.")
-        global_widget = tk.Checkbutton(
-            line, text="Any app (key keeps working there)",
-            variable=global_var, bg=BG, fg=FG, selectcolor=PANEL2,
-            activebackground=BG, activeforeground=FG, highlightthickness=0,
-            bd=0, font=("Segoe UI", 8))
-        global_widget.pack(side="left")
-        Tooltip(global_widget,
-                "Off: a hold only records while the Curator window is focused.\n"
-                "On: it records from any app. The key is not swallowed there, so the "
-                "other app still receives it.")
-
-        model_names = [m["name"] for m in sc.SPEECH_MODELS]
-        model_sizes = ", ".join(f"{m['name']} ~{m['size_mb']} MB" for m in sc.SPEECH_MODELS)
-        line, _name = row(
-            "Whisper Model",
-            "The speech-recognition model that turns a recorded clip into text - "
-            "it runs on this PC, no account and no cloud.\n"
-            f"Download sizes (once, on first use): {model_sizes}.\n"
-            f"{sc.RECOMMENDED_MODEL} is recommended: fastest and the best fit for "
-            "short commands. Changing the model downloads it once, and Apply "
-            "restarts the listener with it.")
-        model_var, model_widget = pick(
-            line, model_names,
-            str((config.get("local_stt") or {}).get("model") or sc.RECOMMENDED_MODEL))
-        Tooltip(model_widget,
-                "\n".join(
-                    f"{m['name']}{' (recommended)' if m['recommended'] else ''} - "
-                    f"~{m['size_mb']} MB, {m['speed']}, {m['notes']}."
-                    for m in sc.SPEECH_MODELS)
-                + "\nSwitching downloads the model once (no account needed); the "
-                  "installer is the same size for every model.")
-        tk.Label(body, bg=BG, fg=blend(MUTED, BG, 0.75), justify="left", wraplength=300,
-                 font=("Segoe UI", 7),
-                 text=f"{sc.RECOMMENDED_MODEL} recommended (fastest, ~"
-                      f"{sc.speech_model(sc.RECOMMENDED_MODEL)['size_mb']} MB)  \u00b7  "
-                      + "  \u00b7  ".join(f"{m['name']} ~{m['size_mb']} MB"
-                                           for m in sc.SPEECH_MODELS
-                                           if not m["recommended"])).pack(anchor="w")
-
-        line, _name = row(
-            "Wake Level",
-            "How loud the microphone must be for the listening mic to count sound as "
-            "speech (peak level; 900 is the default).\n"
-            "At or above it starts a phrase, below it is ignored. Raise it in a "
-            "noisy room so background sound does not trigger; lower it for a quiet "
-            "mic that never triggers. Holding the push-to-talk key ignores this.")
-        threshold_var, threshold_widget = field(line,
-                                                config.get("voice_threshold", 900))
-        Tooltip(threshold_widget,
-                "How loud the microphone must be for the listening mic to count sound "
-                "as speech (peak level). 900 is the default; raise it in a noisy room, "
-                "lower it for a quiet mic.")
-
-        line, _name = row(
-            "Pause (ms)",
-            "How long you must stop talking before the listening mic sends the clip "
-            "(450 ms = 0.45 s is the default).\n"
-            "After speech, the listener waits for this much silence and then sends "
-            "what it heard. Lower = snappier but can cut you off mid-sentence; "
-            "higher = waits longer. Push-to-talk sends on release instead.")
-        silence_var, silence_widget = field(line,
-                                            config.get("voice_silence_ms", 450))
-        Tooltip(silence_widget,
-                "How long you have to stop talking before the listening mic sends the "
-                "clip. 450 ms is the default; lower is snappier but can cut you off mid-sentence.")
-
         debug_var = tk.BooleanVar(value=bool(config.get("debug_on_startup")))
         line, _name = row(
             "Debug on Startup",
             "Run the live debug log automatically every time Curator starts.\n"
             "While the debug log is on, Curator records what it is actively doing - "
-            "listener start-up and mic control, each clip and how long speech "
-            "recognition took, every spoken or typed command and what it matched, "
-            "the hands-free listening window countdown, every Spotify poll and its "
-            "result - into snapshots/debug.log and shows it live in the Debug window. "
-            "The Debug button turns the same log on or off at any time. Leave this "
-            "off for everyday use: it writes a line every second or so. Apply saves "
-            "the choice; it takes effect the next time Curator starts.")
+            "startup, every typed command and what it matched, each Spotify poll and "
+            "its result - into snapshots/debug.log and shows it live in the Debug "
+            "window. The Debug button turns the same log on or off at any time. "
+            "Leave this off for everyday use: it writes a line every second or so. "
+            "Apply saves the choice; it takes effect the next time Curator starts.")
         debug_widget = tk.Checkbutton(
             line, text="Open the Debug log at every launch",
             variable=debug_var, bg=BG, fg=FG, selectcolor=PANEL2,
@@ -3671,9 +3280,9 @@ class CuratorApp:
             "Install newer versions of Curator automatically when one is released.\n"
             "At every launch, in the background, Curator asks GitHub for the newest "
             "version. If it is newer, the code is downloaded and installed ready for "
-            "the next launch. Your config.json (settings, Client ID, mic, hold key), "
-            "login token, theme (appearance.json), snapshots, backups and personal "
-            "edit recipes are never overwritten or deleted.")
+            "the next launch. Your config.json (settings and Client ID), login token, "
+            "theme (appearance.json), library cache and backups are never overwritten "
+            "or deleted.")
         auto_widget = tk.Checkbutton(
             line, text="Install new versions on launch",
             variable=auto_var, bg=BG, fg=FG, selectcolor=PANEL2,
@@ -3689,101 +3298,37 @@ class CuratorApp:
         headless_var = tk.BooleanVar(value=bool(config.get("headless")))
         line, _name = row(
             "Headless",
-            "Run Curator without a window: voice commands only, with a tray icon.\n"
+            "Run Curator without a window: tray icon only.\n"
             "On: every launch starts tray-only. The Curator window never appears - "
-            "just its icon in the system tray (same logo). Voice still works "
-            f"hands-free ({wake_say()}), the hold key works from "
-            "any app, and "
-            "right-click the tray icon -> Exit closes it. Off: launches with the "
-            "normal window. Apply saves it; used from the next launch.")
+            "just its icon in the system tray (same logo). Right-click the tray "
+            "icon -> Exit closes it. Off: launches with the normal window. "
+            "Apply saves it; used from the next launch.")
         headless_widget = tk.Checkbutton(
-            line, text="Tray only - no window (voice commands)",
+            line, text="Tray only - no window",
             variable=headless_var, bg=BG, fg=FG, selectcolor=PANEL2,
             activebackground=BG, activeforeground=FG, highlightthickness=0,
             bd=0, font=("Segoe UI", 8))
         headless_widget.pack(side="left")
         Tooltip(headless_widget,
-                "On: launch with just the tray icon (same logo) and voice commands - "
-                "no window. Right-click the tray icon -> Exit to close it.\nOff: the "
-                "normal window. Apply saves it; used from the next launch.")
-
-        phrases = list(sc.wake_phrases()) + [""] * sc.MAX_WAKE_PHRASES
-        line, _name = row(
-            "Activation Phrases",
-            "The hands-free phrases that wake Curator to listen - up to three.\n"
-            "Say one on its own to open the listening loop, or the phrase followed "
-            "by a request to run it in one breath (\"hey spotify play worth it\").\n"
-            "Matching ignores case, punctuation and spacing, and the last word may "
-            "be plural. The built-in two also survive the mix-ups speech recognition "
-            "writes (\"hey spotifi\", \"systems command\"); a custom phrase is "
-            "matched as heard and is added to the recognition prompt for you, so "
-            "pick words Whisper gets right. Empty rows are ignored; if all three are "
-            "empty the defaults come back, so the mic can never be left with no way "
-            "to wake it. Apply saves; phrase changes take effect at once and do not "
-            "interrupt the mic or an open listening loop.")
-        wake_box = tk.Frame(line, bg=BG)
-        wake_box.pack(side="left")
-        wake_vars = []
-        for slot in range(sc.MAX_WAKE_PHRASES):
-            var = tk.StringVar(value=phrases[slot])
-            entry = tk.Entry(wake_box, textvariable=var, width=22, bg=PANEL2, fg=FG,
-                             bd=0, insertbackground=FG, font=("Segoe UI", 8))
-            entry.pack(side="top", pady=1)
-            Tooltip(entry, f"Activation phrase {slot + 1} of {sc.MAX_WAKE_PHRASES}.\n"
-                           "Say it alone to open the listening loop, or followed by a "
-                           "request: \"<phrase> play worth it\". Leave it empty to use "
-                           "fewer than three. Type it the way you would say it.")
-            wake_vars.append(var)
-        tk.Label(body, bg=BG, fg=blend(MUTED, BG, 0.75), justify="left", wraplength=300,
-                 font=("Segoe UI", 7),
-                 text="Empty rows are skipped  \u00b7  all empty = defaults  "
-                      "\u00b7  custom phrases are recognised as said").pack(anchor="w")
+                "On: launch with just the tray icon (same logo) and no window. "
+                "Right-click the tray icon -> Exit to close it.\nOff: the normal "
+                "window. Apply saves it; used from the next launch.")
 
         def apply() -> None:
-            before_audio = listener_settings_key(self.session.config)
-            try:
-                device = int(device_var.get().split(" ")[0])
-            except ValueError:
-                device = 0
             config.update({
-                "mic_device": device,
-                "hold_key": by_label.get(key_var.get(), "numpad_enter"),
-                "hold_key_global": bool(global_var.get()),
-                "voice_threshold": int(threshold_var.get() or 900),
-                "voice_silence_ms": int(silence_var.get() or 450),
                 "debug_on_startup": bool(debug_var.get()),
                 "auto_update": bool(auto_var.get()),
                 "headless": bool(headless_var.get()),
             })
-            stt = dict(config.get("local_stt") or {})
-            stt.update({"enabled": True, "model": model_var.get()})
-            config["local_stt"] = stt
-            stored = sc.set_wake_phrases([var.get() for var in wake_vars])
-            config["wake_phrases"] = stored
-            for var, phrase in zip(wake_vars, stored + [""] * sc.MAX_WAKE_PHRASES):
-                var.set(phrase)            # show what was actually stored (trimmed, deduped)
             sc.save_config(config)
-            self.session.config.update(config)   # the listener reads session.config, not disk
-            self._start_numpad_watch()      # new key takes effect immediately
-            self._voice_threshold = int(config.get("voice_threshold", 900))
-            mic_changed = listener_settings_key(config) != before_audio
-            if mic_changed:
-                self.debug("listener restart requested: mic/recognition settings changed")
-                self.restart_listener()     # new device / model / threshold take effect now
-                note = ("settings saved - mic restarted; listening window kept open"
-                        if self._wake else "settings saved - mic restarted")
-            else:
-                note = "settings saved - mic kept running (no mic setting changed)"
-            tip = getattr(self.mic_btn, "_tooltip", None)
-            if tip is not None:
-                tip.text = wake_tooltip()
-            self.write(note, "info")
+            self.session.config.update(config)
+            self.write("settings saved", "info")
 
         bar = tk.Frame(win, bg=BG)
         bar.pack(pady=(2, 6))
         apply_btn = flat_button(bar, "Apply", command=apply, width=7, padx=3)
-        Tooltip(apply_btn, "Save: writes config.json, re-arms the hold key and restarts "
-                           "the listener so device/model changes take effect now.")
+        Tooltip(apply_btn, "Save: writes config.json. Startup options take effect on "
+                           "the next launch.")
         close_btn = flat_button(bar, "Close", command=lambda: win.destroy(), width=7, padx=3)
         Tooltip(close_btn, "Close without saving anything else.")
 
@@ -3793,10 +3338,10 @@ class CuratorApp:
         win.protocol("WM_DELETE_WINDOW", win.destroy)
 
     def open_commands(self) -> None:
-        """The reference behind the Cmds button and the "commands" / "help" phrases.
+        """The reference behind the Cmds button and the `commands` command.
 
-        One card per group, built from VOICE_HELP, so the list can never drift
-        from what the matcher actually accepts. Reopening just raises it.
+        One card per group, built from command_help(), so the list can never
+        drift from what the matcher actually accepts. Reopening just raises it.
         """
         if self.commands_win is not None and self.commands_win.winfo_exists():
             self.commands_win.deiconify()
@@ -3815,15 +3360,15 @@ class CuratorApp:
         title.pack(side="left")
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0", command=win.destroy)
         attach_drag(win, head, title)
-        tk.Label(win, text="Hold NUM ENTER, say one of these, release \u00b7 Esc closes",
+        tk.Label(win, text="Type a command in the box + Enter \u00b7 click Cmds any time \u00b7 Esc closes",
                  bg=BG, fg=MUTED,
                  font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(0, 8))
         body = tk.Frame(win, bg=BG)
         body.pack(fill="both", expand=True, padx=16, pady=(0, 12))
-        rows = [("keys", ["hold NUM ENTER to talk", "release to send",
-                          "Mic = microphone on/off",
+        rows = [("keys", ["type a command + Enter", "Cmds = this list",
+                          "Theme = appearance editor",
                           "Debug = live debug log on/off",
-                          "Log = expand the log to 99 rows"])] + sc.voice_help()
+                          "Log = expand the log to 99 rows"])] + sc.command_help()
         for index, (group, examples) in enumerate(rows):
             card = tk.Frame(body, bg=PANEL if index % 2 == 0 else PANEL2)
             card.pack(fill="x", pady=2)
@@ -4018,109 +3563,10 @@ class CuratorApp:
 
         threading.Thread(target=check, daemon=True).start()
 
-    def strip_wake(self, phrase: str) -> "str | None":
-        """Text after a wake phrase, or None when one was not spoken.
 
-        "system command play [SONG]" -> "play [SONG]"; the phrase alone -> "".
-        Any configured activation phrase works the same way (Settings ->
-        Activation Phrases; defaults "system command" and "hey spotify"). All the
-        matching - the configured phrases, "system commands", a comma between the
-        words and, for the built-in pair, the sound-alikes recognition actually
-        writes ("hey spotifi", "hey spot if I", "a spotify", a clipped "spotify
-        ...") - lives in `sc.split_wake`; punctuation around the phrase is trimmed.
-        """
-        parts = sc.split_wake(phrase)
-        return None if parts is None else parts[1]
 
-    def set_voice(self, on: bool) -> None:
-        """Voice activation on/off (the Mic button): listen for a wake phrase hands-free.
 
-        On: the listener goes hands-free (control "arm") and waits for the
-        activation phrase only. Off: any open input window closes and the listener
-        is back to push-to-talk only (control "idle"). Not saved - every launch
-        starts with voice activation on.
-        """
-        if on == self._voice_on:
-            return
-        self._voice_on = on
-        if not on:
-            self.set_wake(False, "")             # silent: the mic-off line says it all
-        self._write_control("arm" if on else "idle")
-        self._sync_mic_btn()
-        self.write(f"mic on - say {wake_say()} then your command" if on
-                   else "mic off - push-to-talk only", "info")
 
-    def set_wake(self, on: bool, note: "str | None" = None) -> None:
-        """Open or close the hands-free input window.
-
-        Open: whatever is heard is the request itself for LISTEN_SECONDS; each
-        request heard (and speech above the wake level) pushes the deadline out,
-        and the listener gets `levels` so it streams mic levels for the ring.
-        Closed: back to standby - `quiet` stops that stream while the listener
-        keeps watching for a wake phrase ("system command" or "hey spotify").
-        """
-        if on == self._wake:
-            return
-        self._wake = on
-        self._listen_until = time.monotonic() + LISTEN_SECONDS if on else 0.0
-        self._write_control("levels" if on else "quiet")
-        if note is None:
-            note = WAKE_NOTE if on else ""
-        if on:
-            # "Loop Closed" only closes a loop that wrote "Loop Opened": a
-            # one-breath wake ("system command play") opens quietly, so it
-            # closes quietly too - no orphan "Loop Closed" row.
-            self._wake_announced = bool(note)
-        self.debug(f"hands-free window {'OPEN' if on else 'CLOSED'} ({note or 'silent'})")
-        if note:
-            self.write(note, "info")
-        if not on:
-            self._wake_announced = False
-        self._sync_mic_btn()
-
-    def wake_up(self, announce: bool = True) -> None:
-        """Activation ("system command" or "hey spotify"): open the hands-free input window.
-
-        Heard hands-free, typed or sent with the hold key. Turns voice activation
-        on if it was off (Mic amber), opens the input window for LISTEN_SECONDS -
-        never a window on screen. "system command next" / "hey spotify next"
-        opens it quietly: the request itself is the feedback.
-        """
-        if not self._voice_on:
-            self.set_voice(True)
-        if self._wake_clip_at:
-            self.debug(f"wake response: {1000 * (time.monotonic() - self._wake_clip_at):.0f} ms "
-                       f"after clip ready")
-            self._wake_clip_at = 0.0
-        if not self._wake:
-            self.set_wake(True, WAKE_NOTE if announce else "")
-        else:
-            self._listen_until = time.monotonic() + LISTEN_SECONDS
-            self.debug(f"activation again: hands-free window extended to {LISTEN_SECONDS:.0f} s")
-            if announce:
-                self._wake_announced = True
-                self.write(WAKE_NOTE, "info")
-
-    def restart_listener(self) -> None:
-        """Drop the current listener and start one with the right mode.
-
-        Waits for the old process to actually exit: starting the replacement while
-        the old one is still alive gave two listeners on one control file, and
-        every utterance was then transcribed (and acted on) twice.
-        """
-        self.debug("restarting listener")
-        proc, self.proc = self.proc, None
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except Exception:  # noqa: BLE001 - never block a restart on a dead pid
-                pass
-        self.listening = False
-        self._mic_ready = False
-        self._mic_retries = 0
-        self._user_idled = False
-        self.start_voice()
 
     # ------------------------------------------------------------------ undo
     def _snap(self) -> dict:
@@ -4243,7 +3689,6 @@ class CuratorApp:
         if not skipped and not pending:
             raise sc.PlanError(
                 f"nothing to unqueue - {label} already played or left the queue")
-        self._skip_guard.update(skipped)       # not the user's own skips
         self._cancel_on_play.update(pending)   # skipped the moment they start
         if len(uris) == 1:
             if skipped:
@@ -4366,41 +3811,7 @@ class CuratorApp:
             return
         self.play_btn.set_icon("pause" if self._playing else "play")
 
-    def set_status(self, text: str, colour: str = MUTED) -> None:
-        if text != self._status_text[0]:
-            self.debug(f"status: {text!r}")
-        self._status_text = (text, colour)
-        # the red ring now says "listening"; anything else keeps its own word
-        self.status.configure(text="" if text == "listening" else text, fg=colour)
-        self._sync_mic_btn()
-        self._draw_dot(0)
 
-    def _tick_mic(self) -> None:
-        """Keep the microphone healthy without announcing a listening state.
-
-        Voice only happens while numpad Enter is held, so a quiet window is the
-        normal state and there is nothing to print. This tick only reports the
-        odd states (recording, still starting, dead) and retries a listener that
-        is not up or died - e.g. a headset re-plugged mid-session - up to
-        MIC_RETRIES attempts.
-        """
-        dead_mic = self._mic_off and not self.listening
-        if self._holding:
-            self.status.configure(text="Recording", fg=DOT)
-        elif not self._mic_ready and not dead_mic:
-            self.status.configure(text="Mic Starting\u2026", fg=WARN)
-        elif dead_mic:
-            text = ("Mic off \u00b7 click Mic" if self._mic_retries >= MIC_RETRIES
-                    else "Mic off \u00b7 typing still works")
-            self.status.configure(text=text, fg=WARN)
-        else:
-            # back to whatever the app last said - usually nothing at all
-            self.set_status(*self._status_text)
-        self.root.after(1000, self._tick_mic)     # reschedule first: never die here
-        if (not self.listening and not self._connecting and not self._user_idled
-                and self.proc is None and self._mic_retries < MIC_RETRIES
-                and time.time() - self._connect_failed_at > 4):
-            self.start_voice()
 
     # ------------------------------------------------------------ borderless
     def _reveal(self) -> None:
@@ -4549,319 +3960,16 @@ class CuratorApp:
         if event is not None and not foreground_is(self.root):
             log_focus(f"KEY {event.keysym!r} arrived while another window was foreground")
 
-    # --------------------------------------------------------------- voice
-    def listen_click(self) -> None:
-        """A deliberate start, so it gets a fresh retry budget."""
-        self._mic_retries = 0
-        self.start_voice()
-
-    # ------------------------------------------------------- push to talk
-    def _start_numpad_watch(self) -> None:
-        """Install (or re-install) the hold-key hook from the current config."""
-        try:
-            import ctypes
-
-            hwnd = (int(ctypes.windll.user32.GetParent(int(self.root.winfo_id())))
-                    or int(self.root.winfo_id()))
-        except Exception as exc:  # noqa: BLE001
-            log_focus(f"hold-key hook: no window handle ({exc})")
-            return
-        config = sc.load_config()
-        choice = str(config.get("hold_key") or "numpad_enter")
-        vk, extended, _label = sc.HOLD_KEYS.get(choice, sc.HOLD_KEYS["numpad_enter"])
-        previous = getattr(self, "_numpad", None)
-        if previous is not None:
-            previous.stop()                     # the old key must stop working
-        # Headless has no focused window, so the hold key has to work from any app.
-        foreground_only = not (bool(config.get("hold_key_global")) or self.headless)
-        self._numpad = HoldKeyWatch(hwnd, self._keys, vk=vk, extended=extended,
-                                    foreground_only=foreground_only)
-        self._numpad.start()
-
-    def _pump_keys(self) -> None:
-        """Drain the hook queue on the Tk thread; the hook itself never calls Tk."""
-        if not self.root.winfo_exists():
-            return                      # window closed: stop rescheduling
-        try:
-            while True:
-                if self._keys.get_nowait() == "down":
-                    self._hold_start()
-                else:
-                    self._hold_end()
-        except queue.Empty:
-            pass
-        self._pump_after = self.root.after(20, self._pump_keys)
-
-    def _hold_start(self) -> None:
-        """Numpad Enter down: start an empty clip and record until it is released."""
-        if self._holding:
-            return                       # auto-repeat while the key is held
-        if self.proc is None or self.proc.poll() is not None:
-            self.proc = None
-            self.listen_click()          # no listener: start one, this press is lost
-            return
-        if not self._mic_ready:
-            # the listener is still compiling; a control file written now would be
-            # overwritten by the release, so wait for READY instead
-            self._hold_pending = True
-            self.set_status("Mic starting \u00b7 hold again in a moment", WARN)
-            return
-        self._holding = True
-        self._user_idled = False
-        self._mic_off = False
-        self.listening = True            # 'hold' re-opens a released mic itself
-        self.debug("push-to-talk: key down, recording")
-        self._write_control("hold")
-        self.set_status("Recording", DOT)
-
-    def _hold_end(self) -> None:
-        """Numpad Enter released: hand the held clip over for recognition."""
-        self._from_hold_at = time.monotonic()   # this clip bypasses the wake filter
-        if self._hold_pending:
-            self._hold_pending = False    # released before the listener was ready
-            return
-        if not self._holding:
-            return
-        self._holding = False
-        self.debug("push-to-talk: key up, sending the clip")
-        self._write_control("send")
-        self.set_status("listening", OK)
-
-    def _write_control(self, text: str) -> None:
-        """Tell the listener to pause, resume, hold, send, arm or idle."""
-        try:
-            self.control.write_text(text, encoding="utf-8")
-            self.debug(f"listener control -> {text}")
-        except OSError as exc:  # noqa: BLE001
-            self.debug(f"listener control '{text}' failed: {exc}")
-            self.set_status(f"Mic control failed \u00b7 {exc}", ERR)
-
     def _focus_out(self, _event=None) -> None:
-        """Leaving the window must end a hold, or the mic would record forever."""
+        """Leaving the window only updates the motion state."""
         log_focus("window lost focus")
-        if self._holding:
-            self._hold_end()
         self._sync_motion()
 
-    def toggle_mic(self) -> None:
-        """The Mic button: voice activation off/on - listening for a wake phrase."""
-        self.set_voice(not self._voice_on)
-
-
-    def _sync_mic_btn(self) -> None:
-        """Lit and accent-coloured while listening, quiet amber when it is off."""
-        if getattr(self, "mic_btn", None) is None:
-            return
-        resting = blend(ACCENT2, PANEL2, 0.25) if self._voice_on else button_face()
-        self.mic_btn._resting_bg = resting           # noqa: SLF001 - see pressable()
-        self.mic_btn.configure(bg=resting, fg=ACCENT2 if self._voice_on else WARN,
-                               activebackground=pressed_shade(resting))
-
-    def start_voice(self) -> None:
-        """Kick the listener off in a worker thread.
-
-        Building the listener touches the audio device, and with a headset off
-        that call can take seconds - doing it here used to freeze the whole
-        window, which made typing look broken.
-        """
-        with self._voice_lock:
-            if self.listening or self.proc is not None or self._connecting:
-                return
-            self._connecting = True
-        self._mic_ready = False
-        self._user_idled = False          # an explicit Listen overrides an earlier Idle
-        self.set_status("Connecting Mic", WARN)
-        threading.Thread(target=self._connect_voice, daemon=True).start()
-
-    def _connect_voice(self) -> None:
-        cfg = self.session.config
-        try:
-            self.control.unlink(missing_ok=True)   # never let a stale command fire
-        except OSError:
-            pass
-        local = bool((cfg.get("local_stt") or {}).get("enabled"))
-        cloud = bool((cfg.get("cloud_stt") or {}).get("api_key"))
-        self._voice_threshold = int(cfg.get("voice_threshold", 900))
-        self.debug(f"listener start: device={int(cfg.get('mic_device', 0))} "
-                   f"threshold={self._voice_threshold} local_stt={local} cloud_stt={cloud}")
-        try:
-            proc = sc._start_listener(
-                int(cfg.get("mic_device", 0)),
-                auto=False,               # hands-free via the "arm" control while listening
-                control=self.control,
-                threshold=self._voice_threshold,
-                silence_ms=int(cfg.get("voice_silence_ms", 450)),
-                min_speech_ms=int(cfg.get("voice_min_speech_ms", 150)),
-                buffer_seconds=int(cfg.get("voice_buffer_seconds", 8)),
-                emit_wav=local or cloud,
-            )
-        except Exception as exc:  # noqa: BLE001
-            self._connecting = False
-            self._mic_off = True
-            self.debug(f"listener failed to start: {type(exc).__name__}: {exc}")
-            self._mic_retries += 1
-            self._connect_failed_at = time.time()
-            message = f"listener failed: {exc}"
-            if message != self._last_mic_error:      # retries must not spam the log
-                self._last_mic_error = message
-                self.events.put(("err", message))
-            self.events.put(("state", ("Mic off \u00b7 typing still works", WARN)))
-            return
-        self._connecting = False
-        self.proc = proc
-        self.listening = True
-        self._mic_off = False
-        self._mic_retries = 0
-        self.debug(f"listener started (pid {getattr(proc, 'pid', '?')})")
-        self.events.put(("state", ("listening", OK)))
-        self.read_listener(proc)
-
-    def read_listener(self, proc) -> None:
-        for raw in proc.stdout:
-            line = raw.strip()
-            if line.startswith("ERROR="):
-                message = line[6:].strip()
-                self.debug(f"listener error: {message}")
-                if "already running" in message:
-                    # A stray listener from an earlier run holds the mic. Ask it to
-                    # stand down (control file "quit") and retry, rather than
-                    # printing the same red line on every retry.
-                    try:
-                        self.control.write_text("quit", encoding="utf-8")
-                    except OSError:
-                        pass
-                    self.events.put(("info", "stray listener found - reclaiming the mic"))
-                else:
-                    self.events.put(("err", message))
-                continue
-            if line == "READY":
-                self._mic_ready = True      # commands are only safe from here on
-                self.debug(f"listener READY (voice_on={self._voice_on})")
-                if self._voice_on:          # (re)started: listen for "system command"
-                    self._write_control("levels" if self._wake else "arm")
-                    if self._wake:
-                        # A settings-driven restart must not swallow the rest of
-                        # an open listening window: give it a fresh full window.
-                        self._listen_until = time.monotonic() + LISTEN_SECONDS
-                        self.debug("hands-free window refreshed after listener start")
-                self.set_status(*self._status_text)   # drop "mic starting..." at once
-                if self._hold_pending:      # key went down during startup
-                    self._hold_pending = False
-                    self._hold_start()
-                continue
-            if not line or line in ("END", "PAUSED", "RESUMED"):
-                continue
-            if line.startswith("LEVEL="):
-                text = line[6:].strip()
-                if text.isdigit():
-                    self.events.put(("level", int(text)))
-                continue
-            if line.startswith("WAV="):
-                clip = Path(line[4:].strip())
-                self._wake_clip_at = time.monotonic()
-                # Hotwords bias the recognizer towards the user's song titles,
-                # which helps a request but hurts the wake phrase: in standby the
-                # only valid input is "system command" / "hey spotify", so the
-                # prompt ends on those words instead of on song titles.
-                sent_with_key = self._holding or (time.monotonic() - self._from_hold_at < 8)
-                hotwords = self._hotwords() if (self._wake or sent_with_key) else ""
-                try:
-                    clip_seconds = max(0.0, (clip.stat().st_size - 44) / 32000)
-                except OSError:
-                    clip_seconds = 0.0
-                self.debug(f"clip {clip.name} ({clip_seconds:.2f} s): transcribing "
-                           f"(hotwords {len(hotwords)} chars)")
-                started_clip = time.monotonic()
-                spoken = (sc._local_transcribe(clip, self.session.config, hotwords)
-                          or sc._cloud_transcribe(clip, self.session.config, hotwords))
-                self.debug(f"clip {clip.name}: transcribed in "
-                           f"{time.monotonic() - started_clip:.2f} s -> {spoken!r}")
-                if spoken:
-                    self.handle(spoken, background=True)
-                else:
-                    self.debug(f"clip {clip.name}: no speech recognised")
-                    if time.monotonic() - self._from_hold_at < 8:
-                        # push-to-talk on an empty clip (key held silently) must say so
-                        self.events.put(("info", "heard nothing"))
-                continue
-            if line.startswith("DICT="):
-                line = line[5:].strip()
-                self.debug(f"dictation heard: {line!r}")
-            if not line or not plausible_speech(line):
-                continue                      # diagnostics, not speech
-            self.handle(line, background=True)
-        self.debug("listener stopped (its output closed)")
-        self.events.put(("off", ("mic off \u00b7 typing still works", WARN)))
-
-    def handle(self, phrase: str, explicit: bool = False, background: bool = False) -> None:
-        """Classify one utterance, then run it as a command.
-
-        `explicit` marks input the user typed or sent with the push-to-talk key.
-        `background` hands the recognised request to the command worker instead of
-        running it on this thread: voice clips must never block the listener's
-        reader thread (a Spotify call retrying a rate limit once froze every
-        following "system command").
-
-        While the hands-free input window is open, whatever is heard IS the request
-        - the catchphrase is optional and stripped if it is there. In standby only
-        a wake phrase ("system command ..." or "hey spotify ...") is acted on: on
-        its own it opens the input window, with a request it opens it and runs the
-        request. The two phrases are interchangeable. Other standby speech is ignored
-        and not even logged. Commands card = the Cmds button, or `commands` / `help`.
-        """
-        from_hold = explicit or (time.monotonic() - self._from_hold_at < 8)
-        self._from_hold_at = 0.0
-        activated = False
-        self.debug(f"heard {phrase!r} (explicit={explicit} background={background} "
-                   f"from_hold={from_hold} wake={self._wake} voice_on={self._voice_on})")
-        if from_hold:
-            # typed or push-to-talk: a direct request; a leading catchphrase is stripped
-            parts = sc.split_wake(phrase)
-            if parts is not None and not parts[0]:        # the wake phrase starts it
-                stripped = parts[1]
-                if not stripped:
-                    self.debug("activation phrase: opening the hands-free window")
-                    self.events.put(("wakeup", True))   # one row: "Loop Opened - Listening"
-                    return
-                phrase = stripped
-        elif self._wake:
-            # hands-free input window open: the request is spoken as-is
-            stripped = self.strip_wake(phrase)
-            if stripped is not None:
-                if not stripped:
-                    self.debug("activation phrase again: hands-free window stays open")
-                    self.events.put(("wakeup", True))   # one row: "Loop Opened - Listening"
-                    return
-                phrase = stripped
-        else:
-            # standby: "system command" / "hey spotify" is the activation voice command
-            stripped = self.strip_wake(phrase)
-            if stripped is None:
-                self.debug("standby: ignored (not a wake phrase)")
-                return                     # not for the mic: ignored, not even logged
-            if not stripped:
-                self.debug("activation phrase: opening the hands-free window")
-                self.events.put(("wakeup", True))   # one row: "Loop Opened - Listening"
-                return
-            phrase = stripped
-            activated = True               # "system command <request>": activate as well
-            self.debug(f"activation phrase + request: {phrase!r}")
-        self.events.put(("heard", phrase))
+    def handle(self, phrase: str) -> None:
+        """Run one typed command line."""
+        self.debug(f"typed {phrase!r}")
         self.events.put(("history", phrase))
-        if activated:
-            self.events.put(("wakeup", False))   # quiet: the request itself is the feedback
-        if background:
-            self._cmd_queue.put(phrase)    # the command worker runs it in order
-            self.debug(f"queued for the command worker: {phrase!r} "
-                       f"(waiting {self._cmd_queue.qsize()})")
-            return
         self.run_command(phrase)
-
-    def _command_worker(self) -> None:
-        """Run voice-requested commands one at a time, off the listener thread."""
-        while True:
-            phrase = self._cmd_queue.get()
-            self.run_command(phrase)
 
     def run_command(self, phrase: str) -> None:
         """Execute one classified request; failures land in the log, never raise."""
@@ -4873,7 +3981,6 @@ class CuratorApp:
             self.events.put(("err", f"{type(exc).__name__}: {exc}"))
         finally:
             self.refresh_now()             # show the result without waiting
-
 
     def _handle(self, phrase: str) -> None:
         action = sc._match_phrase(phrase)
@@ -4888,16 +3995,13 @@ class CuratorApp:
         if action in ("close", "skipqueued", "clearqueue") and \
                 self.session.config.get("confirm_destructive", True):
             self.pending = action
-            self.events.put(("info", f"say 'confirm' to {action}"))
+            self.events.put(("info", f"type 'confirm' to {action}"))
             return
-        if action is not None:
-            self.events.put(("listened", None))   # a real request: keep the window open
         if action is None:
             # not a command: try the user's own library before giving up
             found = sc._collection_lookup(phrase)
             if found:
                 uri, label = found
-                self.events.put(("listened", None))
                 snap = self._snap()
                 try:
                     sc._play_one_track(self.session, uri)
@@ -4962,18 +4066,10 @@ class CuratorApp:
                     self.events.put(("ok", sc.queue_mix(self.session, seed, count)))
                     self._push_undo("queue", uris=list(sc._LAST_QUEUED.get("batch") or []),
                                     label=f"songs like {seed}")
-            elif action == "history":
-                rows = sc.recent_plays(8)
-                if not rows:
-                    self.events.put(("info", "no plays logged yet - run: py -3 curator.py sync"))
-                for row in rows:
-                    self.events.put(("info", sc.describe_play(row)))
             elif action == "undo":
                 self.events.put(("ok", self.undo_last_action()))
             elif action == "clearqueue":
                 self.events.put(("ok", sc.clear_queue(self.session)))
-            elif action == "quit":
-                self.events.put(("disarm", None))   # "stop listening": close the window
             elif action in ("next", "prev", "replay"):
                 self.playback(action)          # same path as the buttons
             elif action == "help":
@@ -4988,26 +4084,12 @@ class CuratorApp:
 
     # -------------------------------------------------------------- history
     def remember(self, phrase: str) -> None:
-        """Record a command (spoken or typed) in the merged list.
-
-        A spoken command arrives twice - once as the row the mic heard, once as
-        the command itself - so the raw "heard" row is replaced, not repeated.
-        """
+        """Record a typed command in the merged list and session history."""
         phrase = " ".join(str(phrase).split())
         if not phrase:
             self.hist_pos = len(self.history)
             return
         repeat = bool(self.history and self.history[-1] == phrase)
-
-        # The heard row was written sentence-cased ("  Next") while the phrase
-        # here is as recognised ("next"): compare them case- and space-blind,
-        # otherwise every lower-case voice command left both rows on screen.
-        def same(text: str) -> str:
-            return " ".join(str(text).split()).casefold()
-        if self.feed and self.feed[-1][1] == "heard" and \
-                same(self.feed[-1][0]) == same(sentence_case(phrase)):
-            self.feed.pop()
-            self._feed_last = 0.0          # the same command again still counts
         if not repeat:
             self.history.append(phrase)
             del self.history[:-50]             # keep this session's last 50
@@ -5047,8 +4129,7 @@ class CuratorApp:
         self.entry.delete(0, "end")
         self.log.see("end")                # typing a command returns to the newest row
         self._schedule_log_fade()
-        threading.Thread(target=self.handle, args=(text,), kwargs={"explicit": True},
-                         daemon=True).start()
+        threading.Thread(target=self.handle, args=(text,), daemon=True).start()
 
     # ----------------------------------------------------------- appearance
     def open_editor(self, tab: "str | None" = None) -> None:
@@ -5907,7 +4988,6 @@ class CuratorApp:
             self._open_debug_window()
         if self.art_source:                       # art size changed: re-render the cover
             threading.Thread(target=self.load_art, args=(self.art_source,), daemon=True).start()
-        self.set_status(*self._status_text)       # the merged feed survived the rebuild
         if editor is not None:                    # restyle it in place, keep it on top
             self._editor_body(editor)
             self._place_editor(editor)
@@ -5931,28 +5011,17 @@ class CuratorApp:
         chip_button(head, "\u2715", fg=ERR, hot_fg="#ff9fb0",
                     command=lambda: self._close_shortcuts(win), pack_padx=10)
         attach_drag(win, head, caption)
-        try:
-            hold_choice = str(sc.load_config().get("hold_key") or "numpad_enter")
-            hold_key = sc.HOLD_KEYS.get(hold_choice, sc.HOLD_KEYS["numpad_enter"])[2]
-        except Exception:  # noqa: BLE001 - fall back to the default key name
-            hold_key = "Numpad Enter"
         rows = (
-            ("Hold " + hold_key,
-             "Push-to-talk: hold the key, speak, release to send. Change it in "
-             "Setup \u203a hold key."),
-            ("Enter", "Send what you typed in the input box."),
-            ("Up / Down", "Walk back through this session's commands (and scroll the log)."),
-            ("Mouse wheel", "Scroll the activity log, or the Debug window when open."),
-            ("Esc", "Close the Appearance editor or the Shortcuts panel."),
-            ("Say " + wake_say(" / "),
-             "Hands-free: opens the mic for your next request (Mic button armed). "
-             "Settings \u203a Activation Phrases changes the phrases."),
-            ("Log button", "Expand the log to up to 99 entries; click again to fold back."),
-            ("Debug button", "Live debug log on/off - what Curator is doing right now."),
-            ("Cmds button", "Every command Curator understands, with examples."),
-            ("Theme / Setup", "Appearance editor / microphone, hold key and speech setup."),
-            ("Transport", "Previous, play/pause and next buttons (click)."),
-            ("Header", "Drag to move the window; \u2013 minimises, \u2715 closes Curator."),
+            ("Enter", "send what you typed in the input box."),
+            ("Up / Down", "walk back through this session's commands (and scroll the log)."),
+            ("Mouse wheel", "scroll the activity log, or the Debug window when open."),
+            ("Esc", "close the Appearance editor or the Shortcuts panel."),
+            ("Log button", "expand the log to up to 99 entries; click again to fold back."),
+            ("Debug button", "live debug log on/off - what Curator is doing right now."),
+            ("Cmds button", "every command Curator understands, with examples."),
+            ("Theme / Settings", "appearance editor / startup options."),
+            ("Transport", "shuffle, previous, play/pause, next and repeat buttons (click)."),
+            ("Header", "drag to move the window; \u2013 minimises, \u2715 closes Curator."),
         )
         grid = tk.Frame(win, bg=BG)
         grid.pack(fill="both", expand=True, padx=12, pady=8)
@@ -6103,33 +5172,11 @@ class CuratorApp:
         try:
             while True:
                 kind, payload = self.events.get_nowait()
-                if kind == "level":
-                    if self._wake or self._holding:
-                        self._draw_dot(payload)   # the ring only fills while it takes input
-                    if self._wake and payload >= self._voice_threshold:
-                        # speaking keeps the window open - never cut off mid-request
-                        self._listen_until = time.monotonic() + LISTEN_SECONDS
-                        if self._debug_on and time.monotonic() - self._debug_level_at >= 1.0:
-                            self._debug_level_at = time.monotonic()
-                            self.debug(f"mic level {payload} >= wake level "
-                                       f"{self._voice_threshold}: window kept open")
-                elif kind == "history":
+                if kind == "history":
                     self.remember(payload)
                 elif kind == "help":
                     if not self.headless:
                         self.open_commands()
-                elif kind == "wakeup":
-                    self.wake_up(payload is not False)
-                elif kind == "listened":
-                    if self._wake:               # a request was heard: restart the countdown
-                        self._listen_until = time.monotonic() + LISTEN_SECONDS
-                        self.debug(f"request heard: hands-free window reset to "
-                                   f"{LISTEN_SECONDS:.0f} s")
-                elif kind == "disarm":
-                    if self._voice_on:
-                        self.set_voice(False)        # "stop listening": Mic off
-                    else:
-                        self.write("mic is not listening", "info")
                 elif kind == "now":
                     self.update_now(payload)
                 elif kind == "art":
@@ -6148,30 +5195,15 @@ class CuratorApp:
                     self.write(payload, "heard")
                 elif kind in ("ok", "err", "info", "warn"):
                     self.write(payload, kind)
-                elif kind == "state":
-                    self.set_status(*payload)
-                elif kind == "off":
-                    text, colour = payload
-                    self.proc = None
-                    self._mic_ready = False
-                    self.debug(f"listener off: {text}")
-                    self.listening = False          # flip first, so the ring redraws muted
-                    self._mic_off = True
-                    self._mic_retries += 1
-                    self.set_status(text, colour)
                 elif kind == "close":
                     self.quit()
                     return
         except queue.Empty:
             pass
-        if (self._wake and not self._holding
-                and time.monotonic() >= self._listen_until):
-            # quiet open (one-breath wake) -> quiet close: no orphan "Loop Closed"
-            self.set_wake(False, LOOP_CLOSED_NOTE if self._wake_announced else "")
         self._sync_visibility()          # minimised / restored -> back off / refresh
         if self._debug_on:
             self._debug_drain()          # draw new debug lines on the Tk thread
-            self._debug_tick()           # countdown while listening, else heartbeat
+            self._debug_tick()           # slow heartbeat while debug is on
 
     def _sync_visibility(self) -> None:
         """Mirror the window's minimised state for the poller (Tk thread only).
@@ -6194,28 +5226,6 @@ class CuratorApp:
         if not hidden:
             self.refresh_now()
 
-    def _hotwords(self) -> str:
-        """Titles fed to the recognizer so it hears song names correctly.
-
-        This song and the next one, then the user's most-played songs: Whisper
-        misheard "[SONG]" as "[MISHEARD SONG]", which no amount of matching can undo
-        once the wrong words are written down.
-        """
-        parts = [self._now_title, self._next_title]
-        try:
-            parts.append(sc.hotword_titles(5))
-        except Exception:  # noqa: BLE001 - biasing is best-effort
-            pass
-        seen: set[str] = set()
-        titles: list[str] = []
-        for part in parts:
-            for chunk in str(part).split(","):
-                chunk = chunk.strip()
-                key = chunk.casefold()
-                if chunk and key not in seen and key not in {"nothing playing", "queue empty"}:
-                    seen.add(key)
-                    titles.append(chunk)
-        return ", ".join(titles)[:140]
 
     def _fit_soon(self) -> None:
         """Queue one title fit for the next idle moment (never inside a callback)."""
@@ -6268,7 +5278,6 @@ class CuratorApp:
         if uri and uri in self._cancel_on_play:
             # an `undo` removed this queued song: skip it the moment it starts
             self._cancel_on_play.discard(uri)
-            self._skip_guard.add(uri)       # ...and never count it as a user skip
             threading.Thread(target=self._undo_skip, args=(uri,), daemon=True).start()
             self.write(f"skipped {data['title']} (undo removed it from the queue)", "info")
         if uri and (not self._track_history
@@ -6277,20 +5286,6 @@ class CuratorApp:
             del self._track_history[:-8]      # prev/replay only need a few steps back
             self._fast_until = time.monotonic() + POLL_FAST_WINDOW   # new song: go fast
             self.debug(f"track changed: {data['title']!r} - {data['artists']}")
-        # Skip tracking: a track abandoned well before its end counts as a skip.
-        # The stored progress is the last value seen for the *previous* track.
-        # A track skipped by undo is not a skip the user chose, so it is left out.
-        if self._track_state and uri and uri != self._track_state["uri"]:
-            old = self._track_state
-            guarded = old.get("uri") in self._skip_guard
-            if guarded:
-                self._skip_guard.discard(old.get("uri"))
-            elif old.get("duration") and old.get("progress", 0) < old["duration"] * 0.85:
-                sc.log_skip({"at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                             "uri": old.get("uri", ""), "title": old.get("title", ""),
-                             "artists": old.get("artists", ""),
-                             "progress_ms": old.get("progress", 0),
-                             "duration_ms": old.get("duration", 0)})
         self._track_state = {"uri": data.get("uri") or "", "title": data["title"],
                              "artists": data["artists"], "progress": data["progress"],
                              "duration": data["total"]}
@@ -6459,7 +5454,7 @@ class CuratorApp:
             image = None
         try:
             self._tray = pystray.Icon(
-                "Curator", image, "Curator - voice commands",
+                "Curator", image, "Curator",
                 menu=pystray.Menu(pystray.MenuItem("Exit", self._tray_exit)))
             self._tray.run_detached()          # its own message loop, beside Tk's
             self.debug("tray icon started (Exit closes Curator)")
@@ -6486,9 +5481,7 @@ class CuratorApp:
                 tray.stop()
             except Exception:  # noqa: BLE001 - shutdown must never fail
                 pass
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-        # Every recurring tick (pump, key poller, progress, mic, borderless...)
+        # Every recurring tick (pump, progress, clock, borderless...)
         # would otherwise fire after the window is gone and spray
         # "invalid command name" into the log, so cancel them all first.
         try:
@@ -6538,7 +5531,7 @@ def _run() -> int:
         if not setup_wizard.run_setup():
             return 0
     previous = previous_window()           # captured before Tk maps anything
-    # Headless (tray-only, voice commands): --headless, or Settings > headless.
+    # Headless (tray-only): --headless, or Settings > headless.
     headless = "--headless" in sys.argv[1:]
     if not headless:
         try:

@@ -23,7 +23,6 @@ if __name__ == "__main__":
     run_on_hidden_desktop(__file__)
 
 import tkinter as tk                    # noqa: E402
-from tkinter import font as tkfont      # noqa: E402
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -75,28 +74,19 @@ class _SilentSession:
 class WindowSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # No real processes during tests: a leaked listener keeps the single-instance
-        # mutex and blocks the app's own listener afterwards.
-        cls._original = gui.CuratorApp.start_voice
-        cls._original_restart = gui.CuratorApp.restart_listener
-        cls._original_numpad = gui.CuratorApp._start_numpad_watch
         # config.json and the token are git-ignored, so a fresh clone (and CI) has
         # neither. The window must be testable without a real Spotify app.
         cls._original_config = gui.sc.load_config
         cls._original_session = gui.sc.Session
+        cls._original_stale = gui.CuratorApp._refresh_library_if_stale
         gui.sc.load_config = lambda: {"client_id": "test", "redirect_port": 8888,
                                       "description_prefix": "Another banger..."}
         gui.sc.Session = _SilentSession
-        gui.CuratorApp.start_voice = lambda self: None
-        gui.CuratorApp.restart_listener = lambda self: None
-        # no global low-level keyboard hook during tests (the live Curator owns one)
-        gui.CuratorApp._start_numpad_watch = lambda self: None
+        gui.CuratorApp._refresh_library_if_stale = lambda self: None
 
     @classmethod
     def tearDownClass(cls):
-        gui.CuratorApp.start_voice = cls._original
-        gui.CuratorApp.restart_listener = cls._original_restart
-        gui.CuratorApp._start_numpad_watch = cls._original_numpad
+        gui.CuratorApp._refresh_library_if_stale = cls._original_stale
         gui.sc.load_config = cls._original_config
         gui.sc.Session = cls._original_session
 
@@ -106,12 +96,6 @@ class WindowSmokeTests(unittest.TestCase):
         except tk.TclError as exc:        # headless runner (CI): skip, do not fail
             self.skipTest(f"no display: {exc}")
         self.app = gui.CuratorApp(self.root)
-        self.app._wake = False           # each test starts with the input window closed
-        self.app._sync_mic_btn()
-        # the listener control file is never touched in a test (the live listener
-        # would read it): record what the app would have told the listener instead
-        self.controls: list[str] = []
-        self.app._write_control = self.controls.append
         self.root.update_idletasks()
         # The poller thread started in __init__ queues its own first tick; drop it so
         # a test only sees the events it triggers itself.
@@ -151,10 +135,10 @@ class WindowSmokeTests(unittest.TestCase):
             self.assertEqual(quiet.current_desktop_name(), desktop)
 
     def test_all_the_parts_exist(self):
-        for name in ("track", "artist", "progress", "log", "entry", "mic_btn",
-                     "log_btn", "play_btn", "shuffle_btn", "repeat_btn", "prev_btn",
-                     "next_btn", "vol_btn", "vol_label", "next_title", "next_artist",
-                     "status", "dot"):
+        for name in ("track", "artist", "progress", "log", "entry", "theme_btn",
+                     "cog_btn", "debug_btn", "log_btn", "play_btn", "shuffle_btn",
+                     "repeat_btn", "prev_btn", "next_btn", "vol_btn", "vol_label",
+                     "next_title", "next_artist"):
             self.assertTrue(hasattr(self.app, name), name)
         self.assertEqual(self.app.title_label.cget("text"), "Curator")
 
@@ -250,12 +234,12 @@ class WindowSmokeTests(unittest.TestCase):
 
     def test_identical_rows_do_not_spam_the_log(self):
         # a retry loop used to fill the box with the same red line
-        self.app._feed_add("  another listener is already running", "err")
-        self.app._feed_add("  another listener is already running", "err")
-        self.app._feed_add("  another listener is already running", "err")
+        self.app._feed_add("  another request is already running", "err")
+        self.app._feed_add("  another request is already running", "err")
+        self.app._feed_add("  another request is already running", "err")
         self.assertEqual(len(self.app.feed), 1)
         self.app._feed_last = 0.0                 # allow the same text later
-        self.app._feed_add("  another listener is already running", "err")
+        self.app._feed_add("  another request is already running", "err")
         self.assertEqual(len(self.app.feed), 2)
 
     def test_log_keeps_more_than_it_shows(self):
@@ -313,9 +297,7 @@ class WindowSmokeTests(unittest.TestCase):
             self.root.update()
             time.sleep(0.01)
         self.assertTrue(win.winfo_ismapped(), "settings panel never mapped")
-        wanted = ("Input Device", "Hold Key", "Works From", "Whisper Model",
-                  "Activation Phrases", "Wake Level", "Pause (ms)",
-                  "Debug on Startup", "Auto-Update", "Headless")
+        wanted = ("Debug on Startup", "Auto-Update", "Headless")
         found = {}
         stack = [win]
         while stack:
@@ -330,12 +312,12 @@ class WindowSmokeTests(unittest.TestCase):
             self.assertIsNotNone(tip, f"{name} has no tooltip object")
             self.assertGreater(len(tip.text), 60, f"{name} tooltip says too little")
         # opening the tooltip on a setting name must really show its explanation
-        label = found["Wake Level"]
+        label = found["Debug on Startup"]
         tip = label._tooltip
         tip._show()
         self.root.update()
         tips = tips_of(label)
-        self.assertTrue(tips, "the 'Wake Level' tooltip did not appear")
+        self.assertTrue(tips, "the 'Debug on Startup' tooltip did not appear")
         text = ""
         inner = [tips[0]]
         while inner:
@@ -343,7 +325,7 @@ class WindowSmokeTests(unittest.TestCase):
             if isinstance(widget, tk.Label):
                 text = widget.cget("text")
             inner.extend(widget.winfo_children())
-        self.assertIn("listening", text)
+        self.assertIn("debug", text.lower())
         tip._hide()
         self.assertEqual(tips_of(label), [])
 
@@ -508,233 +490,24 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(gui.sc._LAST_VOLUME["value"], 64,
                          "unmute restores the loudness the poller last saw")
 
-    def test_wake_phrase_is_stripped(self):
-        self.assertIsNone(self.app.strip_wake("play [song]"))
-        self.assertEqual(self.app.strip_wake("system command play [song]"), "play [song]")
-        self.assertEqual(self.app.strip_wake("System command, skip ahead 30"), "skip ahead 30")
-        self.assertEqual(self.app.strip_wake("system command"), "")
-        self.assertEqual(self.app.strip_wake("system commands play [song]"), "play [song]")
-        self.assertEqual(self.app.strip_wake("System, command: next"), "next")
-        self.assertIsNone(self.app.strip_wake("ecosystem command play [song]"),
-                          "must not match inside another word")
-        # "hey spotify" is interchangeable with "system command"
-        self.assertEqual(self.app.strip_wake("hey spotify play [song]"), "play [song]")
-        self.assertEqual(self.app.strip_wake("Hey, Spotify: next"), "next")
-        self.assertEqual(self.app.strip_wake("hey spotify"), "")
 
-    def test_one_breath_system_command_play_is_queued_as_the_request(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.app.handle("System command, play [song].")
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertEqual(handled, ["play [song]"])
-        self.assertTrue(self.app._wake, "the hands-free window still opens")
 
-    def test_listening_window_runs_speech_without_the_catchphrase(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.app.set_wake(True)                 # "system command" opened the window
-        self.app.handle("next")
-        self.assertEqual(handled, ["next"])
 
-    def test_listening_window_strips_the_catchphrase_when_it_is_there(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.app.set_wake(True)
-        self.app.handle("system command next")
-        self.assertEqual(handled, ["next"])
 
-    def test_speech_is_ignored_while_the_window_is_closed(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.assertFalse(self.app._wake)
-        self.app.handle("turn the lights off")      # heard in standby, not the activation phrase
-        self.root.update(); self.app.pump()
-        self.assertEqual(handled, [])
-        self.assertFalse(any("turn the lights off" in text for text, _tag in self.app.feed),
-                         "standby chatter must not be logged")
 
-    def test_activation_phrase_heard_hands_free_opens_the_input_window(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.assertTrue(self.app._voice_on)         # listening for the phrase by default
-        self.assertFalse(self.app._wake)
-        self.app.handle("system command")           # spoken hands-free, no key held
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertTrue(self.app._wake, "hearing 'system command' must open the input window")
-        self.assertEqual(handled, [])
-        self.assertTrue(any("Listening" in text for text, _tag in self.app.feed))
 
-    def test_activation_phrase_with_a_request_runs_it_and_opens_the_window(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.app.handle("system command next")      # hands-free, one breath
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertEqual(handled, ["next"])
-        self.assertTrue(self.app._wake)
 
-    def test_a_stuck_command_does_not_block_the_next_activation(self):
-        # Voice requests run on the command worker, not the listener reader thread:
-        # a request stuck in a slow Spotify call must not swallow the next phrase.
-        started = threading.Event()
-        release = threading.Event()
-        original = self.app._handle
 
-        def stuck(phrase):
-            started.set()
-            release.wait(5)
 
-        self.app._handle = stuck
-        try:
-            before = time.monotonic()
-            self.app.handle("system command play [song]", background=True)
-            self.root.update(); self.app.pump()
-            self.assertTrue(self.app._wake)
-            self.assertTrue(started.wait(2), "the command never started")
-            self.app._listen_until = time.monotonic() - 1     # let the window expire
-            self.app.pump()
-            self.assertFalse(self.app._wake)
-            self.app.handle("system command", background=True)   # second activation
-            self.root.update(); self.app.pump(); self.root.update()
-            self.assertTrue(self.app._wake, "a stuck command must not block the phrase")
-            self.assertLess(time.monotonic() - before, 3.0)
-        finally:
-            release.set()
-            self.app._handle = original
 
-    def test_typed_system_command_opens_the_input_window_instead_of_commands(self):
-        opened: list = []
-        self.app.open_commands = lambda: opened.append(True)
-        self.assertFalse(self.app._wake)
-        self.app.handle("system command", explicit=True)   # typed, or held key
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertTrue(self.app._wake, "system command must turn the mic on")
-        self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
-        self.assertEqual(opened, [], "system command must not open the Commands window")
-        self.assertTrue(any("Listening" in text for text, _tag in self.app.feed))
 
-    def test_saying_system_command_again_keeps_the_window_open(self):
-        self.app.set_wake(True)
-        self.app._listen_until = time.monotonic() + 1
-        self.app.handle("system command")
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertTrue(self.app._wake)
-        self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
 
-    def test_hey_spotify_is_an_interchangeable_wake_phrase(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.app.handle("hey spotify play [song]")   # standby, one breath
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertEqual(handled, ["play [song]"])
-        self.assertTrue(self.app._wake, "'hey spotify' must open the input window")
 
-    def test_hey_spotify_alone_opens_the_window_with_the_same_row(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        before = len(self.app.feed)
-        self.app.handle("Hey Spotify")               # spoken hands-free, no key held
-        self.root.update(); self.app.pump(); self.root.update()
-        new = [text.strip() for text, _tag in self.app.feed[before:]]
-        self.assertEqual(new, ["Loop Opened - Listening"])
-        self.assertTrue(self.app._wake)
-        self.assertEqual(handled, [])
 
-    def test_hey_spotify_works_typed_and_inside_the_open_window(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.app.set_wake(True)
-        self.app.handle("hey spotify next")            # window open: phrase stripped
-        self.app.set_wake(False)
-        self.app.handle("hey spotify louder", explicit=True)   # typed / held key
-        self.assertEqual(handled, ["next", "louder"])
 
-    def test_hey_spotify_sound_alikes_activate_the_mic(self):
-        # what the recognizer actually writes for a real voice: the wake phrase
-        # must survive homophones and clipped syllables
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.app.handle("hey spotifi play [song]")      # standby, one breath
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertEqual(handled, ["play [song]"])
-        self.assertTrue(self.app._wake)
-        self.app.set_wake(False)
-        self.app.handle("hey spot if I")                # the phrase alone
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertTrue(self.app._wake, "a sound-alike wake phrase must open the window")
-        self.assertEqual(self.app.strip_wake("spodify next"), "next")
 
-    def test_hotwords_never_bias_the_wake_phrase_in_standby(self):
-        # Song-title hotwords help a request but pull the recognizer away from
-        # the catchphrase: in standby the prompt carries no titles at all.
-        seen: list = []
-        original_local, original_cloud = gui.sc._local_transcribe, gui.sc._cloud_transcribe
-        original_hot = self.app._hotwords
-        self.app._hotwords = lambda: "TITLE ONE, TITLE TWO"
-        gui.sc._local_transcribe = lambda clip, cfg, extra="": (seen.append(extra), "")[1]
-        gui.sc._cloud_transcribe = lambda clip, cfg, extra="": ""
 
-        class FakeProc:
-            def __init__(self, lines):
-                self.stdout = lines
 
-        clip = Path(tempfile.gettempdir()) / "curator-test-clip.wav"
-        clip.write_bytes(b"\0" * 100)
-        try:
-            self.app.set_wake(False)                        # standby
-            self.app.read_listener(FakeProc([f"WAV={clip}\n", "END\n"]))
-            self.app.set_wake(True)                         # window open: a request
-            self.app.read_listener(FakeProc([f"WAV={clip}\n", "END\n"]))
-        finally:
-            gui.sc._local_transcribe = original_local
-            gui.sc._cloud_transcribe = original_cloud
-            self.app._hotwords = original_hot
-            clip.unlink(missing_ok=True)
-        self.assertEqual(seen, ["", "TITLE ONE, TITLE TWO"])
-
-    def test_wake_phrase_writes_one_combined_row(self):
-        before = len(self.app.feed)
-        self.app.handle("system command")
-        self.root.update(); self.app.pump(); self.root.update()
-        new = [text.strip() for text, _tag in self.app.feed[before:]]
-        self.assertEqual(new, ["Loop Opened - Listening"])
-        self.assertTrue(self.app._wake)
-
-    def test_window_closes_itself_when_nothing_is_heard(self):
-        self.app.set_wake(True)
-        self.app._listen_until = time.monotonic() - 1
-        self.app.pump()
-        self.assertFalse(self.app._wake)
-        self.assertTrue(self.app._voice_on, "standby listening stays on after the window")
-        self.assertEqual(self.controls, ["levels", "quiet"],
-                         "levels on while the ring shows, quiet (still armed) when it closes")
-        self.assertEqual(self.app.feed[-1][0].strip(), gui.LOOP_CLOSED_NOTE)
-        self.assertEqual(gui.LOOP_CLOSED_NOTE, "Loop Closed")
-        self.assertEqual(gui.WAKE_NOTE, "Loop Opened - Listening")
-
-    def test_quiet_wake_closes_without_an_orphan_loop_closed_row(self):
-        # "system command play" opens the window quietly (the request itself is the
-        # feedback), so its timeout must not write a lone "Loop Closed" row.
-        before = len(self.app.feed)
-        self.app.wake_up(announce=False)
-        self.assertTrue(self.app._wake)
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertEqual(len(self.app.feed), before, "a quiet wake writes no row")
-        self.app._listen_until = time.monotonic() - 1
-        self.app.pump()
-        self.assertFalse(self.app._wake)
-        self.assertEqual(len(self.app.feed), before, "nor does it write 'Loop Closed'")
-
-    def test_announced_wake_after_a_quiet_one_still_writes_both_rows(self):
-        before = len(self.app.feed)
-        self.app.wake_up(announce=False)
-        self.app.set_wake(False)                  # quiet close resets the flag
-        self.app.wake_up(announce=True)
-        self.root.update(); self.app.pump(); self.root.update()
-        self.app._listen_until = time.monotonic() - 1
-        self.app.pump()
-        new = [text.strip() for text, _tag in self.app.feed[before:]]
-        self.assertEqual(new, [gui.WAKE_NOTE, gui.LOOP_CLOSED_NOTE])
 
     def test_confirmed_writes_stay_green_and_unconfirmed_ones_turn_amber(self):
         self.app.write(f"liked it {gui.sc.CONFIRMED_MARK}", "ok")
@@ -750,144 +523,16 @@ class WindowSmokeTests(unittest.TestCase):
         self.app.write(f"liked it {gui.sc.UNCONFIRMED_MARK} again", "err")
         self.assertEqual(self.app.feed[-1][1], "err")
 
-    def test_a_heard_request_pushes_the_deadline_out(self):
-        original = gui.sc._do
-        gui.sc._do = lambda action, session: action
-        self.app.set_wake(True)
-        self.app._listen_until = time.monotonic() + 1
-        try:
-            self.app.handle("louder")
-            self.root.update(); self.app.pump(); self.root.update()
-        finally:
-            gui.sc._do = original
-        self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
 
-    def test_speech_above_the_threshold_keeps_the_window_open(self):
-        self.app.set_wake(True)
-        self.app._listen_until = time.monotonic() + 1
-        self.app.events.put(("level", self.app._voice_threshold + 100))
-        self.app.pump()
-        self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
 
-    def test_explicit_prefix_is_stripped_so_the_request_runs(self):
-        handled: list[str] = []
-        self.app._handle = handled.append
-        self.app.handle("system command next", explicit=True)
-        self.app.handle("play system command", explicit=True)   # title, not catchphrase
-        self.app.handle("hey spotify next", explicit=True)
-        self.app.handle("play hey spotify", explicit=True)      # title, not catchphrase
-        self.assertEqual(handled, ["next", "play system command", "next",
-                                   "play hey spotify"])
 
-    def test_listener_ready_arms_voice_activation(self):
-        class FakeProc:
-            stdout = ["READY\n"]
-        self.app.read_listener(FakeProc())
-        self.assertTrue(self.app._mic_ready)
-        self.assertEqual(self.controls, ["arm"])
 
-    def test_listener_ready_refreshes_an_open_hands_free_window(self):
-        self.app.set_wake(True)
-        self.app._listen_until = time.monotonic() + 1
-        self.controls.clear()
 
-        class FakeProc:
-            stdout = ["READY\n"]
 
-        self.app.read_listener(FakeProc())
-        self.assertTrue(self.app._wake, "a listener restart must not close the loop")
-        self.assertEqual(self.controls, ["levels"])
-        self.assertGreater(self.app._listen_until,
-                           time.monotonic() + gui.LISTEN_SECONDS - 1,
-                           "the restarted listener gets a fresh full window")
 
-    def test_listener_ready_stays_push_to_talk_when_mic_is_off(self):
-        class FakeProc:
-            stdout = ["READY\n"]
-        self.app.toggle_mic()                # voice activation off
-        self.controls.clear()
-        self.app.read_listener(FakeProc())
-        self.assertEqual(self.controls, [])
 
-    def test_typed_activation_phrase_turns_listening_back_on(self):
-        self.app.toggle_mic()                       # Mic off: voice activation off
-        self.assertFalse(self.app._voice_on)
-        self.controls.clear()
-        self.app.handle("system command", explicit=True)
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertTrue(self.app._voice_on)
-        self.assertTrue(self.app._wake)
-        self.assertEqual(self.controls, ["arm", "levels"])
 
-    def test_stop_listening_turns_voice_activation_off(self):
-        self.app.set_wake(True)
-        self.app.handle("stop listening")
-        self.root.update(); self.app.pump(); self.root.update()
-        self.assertFalse(self.app._voice_on)
-        self.assertFalse(self.app._wake)
-        self.assertEqual(self.controls[-1], "idle")
 
-    def test_stop_and_pause_pause_the_song_and_never_touch_the_mic(self):
-        """`pause` and `stop` both pause the song; only `stop listening` mutes the mic."""
-        calls: list[tuple] = []
-        original = self.app.session.request
-        self.app.session.request = lambda method, path, **kw: (
-            calls.append((method, path)) or {})
-        try:
-            # pause is music only: it must leave the mic exactly as it was
-            self.app.handle("pause", explicit=True)
-            self.root.update(); self.app.pump(); self.root.update()
-            self.assertIn(("PUT", "/me/player/pause"), calls)
-            self.assertTrue(self.app._voice_on, "pause must not touch the mic")
-            self.assertEqual(self.controls, [], "pause must not touch the mic")
-            # stop pauses the song too - it must NOT stop listening
-            calls.clear()
-            self.app.set_wake(True)              # hands-free window open
-            self.controls.clear()
-            self.app.handle("stop")
-            self.root.update(); self.app.pump(); self.root.update()
-            self.assertIn(("PUT", "/me/player/pause"), calls,
-                          "stop pauses the song like pause")
-            self.assertTrue(self.app._voice_on, "stop must not turn voice activation off")
-            self.assertTrue(self.app._wake, "stop must not close the listening window")
-            self.assertEqual(self.controls, [], "stop must not touch the mic")
-            # ...and the same from a push-to-talk clip
-            calls.clear()
-            self.app.set_wake(False)
-            self.app.handle("stop", explicit=True)
-            self.root.update(); self.app.pump(); self.root.update()
-            self.assertIn(("PUT", "/me/player/pause"), calls)
-            self.assertTrue(self.app._voice_on)
-            # skip is next: it asks Spotify for its own next track
-            calls.clear()
-            self.app._playing = True
-            seen: list[str] = []
-            self.app.playback = seen.append          # don't touch Spotify in a test
-            self.app.handle("skip", explicit=True)
-            self.root.update(); self.app.pump(); self.root.update()
-            self.assertEqual(seen, ["next"], "'skip' runs the same next as the next button")
-        finally:
-            self.app.session.request = original
-
-    def test_mic_button_toggles_voice_activation(self):
-        """Mic turns voice activation (listening for "system command") off and on."""
-        self.assertTrue(self.app._voice_on)           # on by default
-        self.assertNotEqual(self.app.mic_btn.cget("bg"), gui.button_face())   # lit
-        self.assertEqual(self.app.mic_btn.cget("fg"), gui.ACCENT2)
-        self.app.toggle_mic()
-        self.assertFalse(self.app._voice_on)
-        self.assertEqual(self.app.mic_btn.cget("bg"), gui.button_face())   # quiet
-        self.assertEqual(self.app.mic_btn.cget("fg"), gui.WARN)
-        self.app.toggle_mic()
-        self.assertTrue(self.app._voice_on)
-        self.assertEqual(self.controls, ["idle", "arm"])
-
-    def test_mic_off_closes_an_open_input_window(self):
-        self.app.set_wake(True)
-        self.app.toggle_mic()                 # Mic off
-        self.assertFalse(self.app._voice_on)
-        self.assertFalse(self.app._wake)
-        self.assertEqual(self.controls, ["levels", "quiet", "idle"])
 
     def test_prev_uses_spotifys_own_previous_and_keeps_the_queue(self):
         # Spotify's own `previous` keeps the play context (playlist / radio /
@@ -1190,7 +835,7 @@ class WindowSmokeTests(unittest.TestCase):
             self.app.session.request = original
         self.assertIn("skipped", message)
         self.assertIn(("POST", "/me/player/next"), [(m, p) for m, p, _k in calls])
-        self.assertIn("spotify:track:later", self.app._skip_guard)
+        self.assertNotIn("spotify:track:later", self.app._cancel_on_play)
 
     def test_undo_of_a_queue_that_already_played_reports_nothing_to_unqueue(self):
         original = self.app.session.request
@@ -1204,13 +849,10 @@ class WindowSmokeTests(unittest.TestCase):
         finally:
             self.app.session.request = original
 
-    def test_a_cancelled_queue_song_is_auto_skipped_without_logging_a_user_skip(self):
+    def test_a_cancelled_queue_song_is_auto_skipped_when_it_starts(self):
         calls: list[tuple] = []
         original = self.app.session.request
         self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
-        logged: list = []
-        old_log = gui.sc.log_skip
-        gui.sc.log_skip = logged.append
         try:
             self.app._cancel_on_play.add("spotify:track:later")
             self.app.update_now({"title": "Now", "artists": "A", "total": 200000,
@@ -1225,21 +867,9 @@ class WindowSmokeTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertIn(("POST", "/me/player/next"), [(m, p) for m, p, _k in calls])
             self.assertNotIn("spotify:track:later", self.app._cancel_on_play)
-            # leaving the cancelled track is not a user skip
-            self.app.update_now({"title": "After", "artists": "C", "total": 200000,
-                                 "progress": 0, "playing": True,
-                                 "uri": "spotify:track:after", "art": None})
-            self.assertEqual(logged, [])
-            # a genuine early skip is still logged
-            self.app.update_now({"title": "Third", "artists": "D", "total": 200000,
-                                 "progress": 0, "playing": True,
-                                 "uri": "spotify:track:third", "art": None})
-            self.assertEqual([row["uri"] for row in logged], ["spotify:track:after"])
         finally:
             self.app.session.request = original
-            gui.sc.log_skip = old_log
             self.app._cancel_on_play.clear()
-            self.app._skip_guard.clear()
 
     def test_a_command_records_an_undo_entry_before_it_runs(self):
         calls: list[tuple] = []
@@ -1353,8 +983,6 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertIn((1, 2), [(p["position"], p["total"]) for p in payloads])
         self.assertEqual(next(p for p in payloads if p["total"] == 2)["title"], "One")
 
-    def test_hotwords_are_built_without_crashing(self):
-        self.assertIsInstance(self.app._hotwords(), str)
 
     def test_undo_memory_starts_empty(self):
         self.assertEqual(self.app._undo, [])
@@ -1425,53 +1053,26 @@ class WindowSmokeTests(unittest.TestCase):
         self.root.update()
 
     @staticmethod
-    def _audio_config(**overrides) -> dict:
-        config = {"client_id": "test", "mic_device": 0, "voice_threshold": 900,
-                  "voice_silence_ms": 450, "voice_min_speech_ms": 150,
-                  "voice_buffer_seconds": 8,
-                  "local_stt": {"enabled": True, "model": "tiny.en"}}
+    def _settings_config(**overrides) -> dict:
+        config = {"client_id": "test", "debug_on_startup": False,
+                  "auto_update": False, "headless": False}
         config.update(overrides)
         return config
 
-    def test_apply_updates_live_config_without_restarting_for_non_mic_changes(self):
-        # The 3:38 PM regression: saving Settings restarted a healthy listener
-        # in the middle of an open listening loop and dropped the user's command.
+    def test_apply_writes_settings_and_keeps_existing_keys(self):
         saved: dict = {}
         old_load, old_save = gui.sc.load_config, gui.sc.save_config
-        gui.sc.load_config = self._audio_config
+        gui.sc.load_config = self._settings_config
         gui.sc.save_config = lambda data: saved.update(data)
-        self.app._start_numpad_watch = lambda: None
-        self.app.session.config = self._audio_config()
-        restarted: list[bool] = []
-        self.app.restart_listener = lambda: restarted.append(True)
+        self.app.session.config = self._settings_config(custom_setting="[VALUE]")
         try:
             self._apply_settings_panel()
-            self.assertEqual(restarted, [],
-                             "unchanged mic/recognition settings must leave the listener alone")
-            self.assertEqual(self.app.session.config.get("local_stt", {}).get("model"),
-                             "tiny.en")
-            self.assertIn("mic_device", self.app.session.config)
-            self.assertIn("voice_threshold", self.app.session.config)
-            self.assertIn("mic kept running", self.app.feed[-1][0])
-        finally:
-            gui.sc.load_config, gui.sc.save_config = old_load, old_save
-
-    def test_apply_restarts_listener_when_mic_or_model_setting_changes(self):
-        saved: dict = {}
-        old_load, old_save = gui.sc.load_config, gui.sc.save_config
-        gui.sc.load_config = self._audio_config
-        gui.sc.save_config = lambda data: saved.update(data)
-        self.app._start_numpad_watch = lambda: None
-        old = self._audio_config()
-        old["local_stt"] = {"enabled": True, "model": "small.en"}
-        self.app.session.config = old
-        restarted: list[bool] = []
-        self.app.restart_listener = lambda: restarted.append(True)
-        try:
-            self._apply_settings_panel()
-            self.assertEqual(restarted, [True],
-                             "a new whisper model must restart the listener")
-            self.assertIn("mic restarted", self.app.feed[-1][0])
+            self.assertIn("debug_on_startup", saved)
+            self.assertIn("auto_update", saved)
+            self.assertIn("headless", saved)
+            self.assertEqual(self.app.session.config.get("custom_setting"), "[VALUE]")
+            feed_text = "".join(row[0] for row in self.app.feed)
+            self.assertIn("settings saved", feed_text.lower())
         finally:
             gui.sc.load_config, gui.sc.save_config = old_load, old_save
 
@@ -1492,27 +1093,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.app.update_next(dict(nxt, title="Another Next"))
         self.assertEqual(len(fits), 4)
 
-    def test_ring_redraws_are_quantised(self):
-        self.app.listening = True
-        self.app._dot_peak = 1000
-        self.app._draw_dot(500)
-        first = self.app._dot_key
-        self.app._draw_dot(505)          # tiny change lands on the same step: no redraw
-        self.assertEqual(self.app._dot_key, first)
-        self.app._draw_dot(900)          # large change moves to a new step
-        self.assertNotEqual(self.app._dot_key, first)
 
-    def test_mic_ring_is_always_painted_including_after_a_rebuild(self):
-        # painted from the first frame - no sound has arrived in a test app
-        self.assertTrue(self.app.dot.find_all(), "ring must show before any voice")
-        self.app.listening = True
-        self.app._draw_dot(0)                       # idle ring cached
-        self.app.rebuild()                          # what Appearance > Apply runs
-        self.root.update_idletasks()
-        self.assertTrue(self.app.dot.find_all(),
-                        "a rebuild must repaint the idle ring, not leave it blank")
-        self.app._draw_dot(0)                       # and the cache still coalesces
-        self.assertEqual(self.app._dot_key, (0.0, True))
 
     def test_gui_log_is_rotated_once_it_gets_too_big(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1693,7 +1274,6 @@ class WindowSmokeTests(unittest.TestCase):
         old_load, old_save = gui.sc.load_config, gui.sc.save_config
         gui.sc.load_config = lambda: {"client_id": "test", "debug_on_startup": False}
         gui.sc.save_config = lambda data: saved.update(data)
-        self.app._start_numpad_watch = lambda: None
         try:
             self.app.open_settings()
             win = self.app.settings_win
@@ -1748,8 +1328,6 @@ class WindowSmokeTests(unittest.TestCase):
         gui.sc.load_config = lambda: {"client_id": "test", "auto_update": False,
                                       "headless": False}
         gui.sc.save_config = lambda data: saved.update(data)
-        self.app._start_numpad_watch = lambda: None
-        self.app.restart_listener = lambda: None
         try:
             boxes = self._settings_checkboxes()
             auto = next((b for t, b in boxes.items() if "Install new versions" in t), None)
@@ -1776,83 +1354,6 @@ class WindowSmokeTests(unittest.TestCase):
         finally:
             gui.sc.load_config, gui.sc.save_config = old_load, old_save
 
-    def test_activation_phrases_setting_saves_and_wakes(self):
-        saved: dict = {}
-        old_load, old_save = gui.sc.load_config, gui.sc.save_config
-        gui.sc.set_wake_phrases(None)            # start from the built-in pair
-        gui.sc.load_config = lambda: {"client_id": "test"}
-        gui.sc.save_config = lambda data: saved.update(data)
-        self.app._start_numpad_watch = lambda: None
-        self.app.restart_listener = lambda: None
-        handled: list[str] = []
-        self.app._handle = handled.append
-        try:
-            self.app.open_settings()
-            win = self.app.settings_win
-            deadline = time.time() + 1.0
-            while time.time() < deadline and not win.winfo_ismapped():
-                self.root.update()
-                time.sleep(0.01)
-            entries, apply_btn = [], None
-            for widget in self._widgets(win):
-                if isinstance(widget, tk.Entry):
-                    entries.append(widget)
-                if isinstance(widget, tk.Button) and widget.cget("text") == "Apply":
-                    apply_btn = widget
-            self.assertIsNotNone(apply_btn)
-            # the phrase boxes are the only entries holding text, not numbers
-            phrase_entries = [e for e in entries if not str(e.get() or "").strip(
-                ".").isdigit()]
-            self.assertEqual(len(phrase_entries), gui.sc.MAX_WAKE_PHRASES,
-                             "Settings must show 3 Activation Phrases boxes")
-            # prefilled with the phrases in force: slot 1, slot 2, then an empty box
-            phrase_entries = [next(e for e in phrase_entries if e.get() == "system command"),
-                              next(e for e in phrase_entries if e.get() == "hey spotify"),
-                              next(e for e in phrase_entries if not e.get())]
-            for entry in phrase_entries:
-                self.assertIsNotNone(getattr(entry, "_tooltip", None),
-                                     "a phrase box has no hover tooltip")
-            phrase_entries[0].delete(0, "end")
-            phrase_entries[0].insert(0, "  Hey Jarvis ")
-            phrase_entries[1].delete(0, "end")
-            phrase_entries[2].delete(0, "end")
-            phrase_entries[2].insert(0, "OK, Curator!")
-            self.root.update()
-            apply_btn.invoke()
-            self.root.update()
-            self.assertEqual(saved.get("wake_phrases"), ["hey jarvis", "ok curator"])
-            self.assertEqual(gui.sc.wake_phrases(), ["hey jarvis", "ok curator"])
-            self.assertEqual(self.app.session.config.get("wake_phrases"),
-                             ["hey jarvis", "ok curator"],
-                             "Apply must update the live session config")
-            self.assertEqual([e.get() for e in phrase_entries],
-                             ["hey jarvis", "ok curator", ""],
-                             "the boxes show what was actually stored")
-            # the new phrase really wakes the mic, in standby, with no key held
-            self.assertFalse(self.app._wake)
-            self.app.handle("Hey Jarvis next")
-            self.root.update(); self.app.pump(); self.root.update()
-            self.assertEqual(handled, ["next"])
-            self.assertTrue(self.app._wake, "'hey jarvis' must open the input window")
-            self.assertIsNone(self.app.strip_wake("hey spotify next"),
-                              "a phrase removed in Settings must stop waking")
-            # the Commands card lists the phrases in force, not the built-in pair
-            self.app.open_commands()
-            self.root.update()
-            labels = []
-            for widget in self._widgets(self.app.commands_win):
-                try:
-                    labels.append(str(widget.cget("text")))
-                except tk.TclError:
-                    pass
-            card = " ".join(labels)
-            self.assertIn("hey jarvis <request>", card)
-            self.assertIn("ok curator <request>", card)
-            self.assertNotIn("hey spotify", card)
-            self.app.commands_win.destroy()
-        finally:
-            gui.sc.load_config, gui.sc.save_config = old_load, old_save
-            gui.sc.set_wake_phrases(None)
 
     def test_headless_mode_never_shows_a_window_and_starts_the_tray(self):
         root = tk.Tk()
@@ -2464,7 +1965,6 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertIsNotNone(app.vinyl_holder)
         self.assertIsNotNone(app._vinyl_img)
         self.assertEqual(int(app.log.cget("height")), 10)
-        self.assertEqual(tkfont.Font(font=app.mic_btn.cget("font")).cget("size"), 12)
         line = app._log_font.metrics("linespace")
         self.assertEqual(root.winfo_height(), 360 + 5 * line)
         # the Log button still expands to the newest 99 entries
@@ -2605,11 +2105,6 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertLessEqual(box.winfo_y() + box.winfo_height(),
                              self.app.head.winfo_height(), "callout is not clipped")
 
-    def test_mic_ring_is_a_touch_bigger(self):
-        self.assertEqual(gui.RING, 24)
-        self.root.update()
-        self.assertEqual(self.app.dot.winfo_width(), gui.RING)
-        self.assertEqual(self.app.dot.winfo_height(), gui.RING)
 
     def test_toolbar_boxes_share_one_height_and_even_gaps(self):
         """Cmds..Log + the cog and the right-hand cluster sit on one aligned row."""
@@ -2624,13 +2119,12 @@ class WindowSmokeTests(unittest.TestCase):
         gaps = [items[i + 1].winfo_x() - (items[i].winfo_x() + items[i].winfo_width())
                 for i in range(4)]
         self.assertEqual(gaps, [5, 5, 5, 5])
-        # the right cluster, in the player's order: shuffle, back, play/pause, next,
-        # repeat, then the Mic button
+        # the right cluster, in the player's order: shuffle, back, play/pause,
+        # next and repeat
         transport = self.app.prev_btn.master
         kids = list(transport.winfo_children())
         self.assertEqual(kids, [self.app.shuffle_btn, self.app.prev_btn, self.app.play_btn,
-                                self.app.next_btn, self.app.repeat_btn,
-                                self.app.mic_btn._edge_frame])
+                                self.app.next_btn, self.app.repeat_btn])
         for kid in kids:
             self.assertEqual(kid.winfo_height(), 20)
             self.assertEqual(kid.winfo_y(), 0)
@@ -2638,7 +2132,7 @@ class WindowSmokeTests(unittest.TestCase):
             self.assertEqual(right.winfo_x() - (left.winfo_x() + left.winfo_width()), 5)
         self.assertAlmostEqual(transport.winfo_x() + transport.winfo_width(),
                                self.app.tools_row.winfo_width(), delta=1,
-                               msg="Mic is the last button on the right")
+                               msg="Repeat is the last button on the right")
 
     def test_cog_takes_the_setup_button_s_place_and_opens_settings(self):
         """No 'Setup' text button any more: a transport-style cog opens Settings."""
@@ -2647,7 +2141,6 @@ class WindowSmokeTests(unittest.TestCase):
                  if w.winfo_class() == "Frame"
                  for w in w.winfo_children() if w.winfo_class() == "Button"]
         self.assertNotIn("Setup", texts)
-        self.assertNotIn("Mic", texts)        # Mic moved to the right-hand cluster
         cog = self.app.cog_btn
         self.assertIsInstance(cog, gui.IconButton)
         self.assertEqual(cog.icon, "cog")
@@ -2658,7 +2151,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertAlmostEqual((left + right) / 2, cog.WIDTH / 2, delta=1.5)
         self.assertAlmostEqual((top + bottom) / 2, cog.HEIGHT / 2, delta=1.5)
         self.assertIsNotNone(getattr(cog, "_tooltip", None), "the cog has a tooltip")
-        self.assertIn("Setup", cog._tooltip.text)
+        self.assertIn("Settings", cog._tooltip.text)
         self.assertEqual(cog.command.__name__, "open_settings")
         self.assertIs(cog.command.__self__, self.app, "the cog opens this app's Settings")
 
@@ -2769,32 +2262,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(self.app.feed[-1][0].strip(),
                          "Settings saved - key, device and model applied")
 
-    def test_a_heard_command_leaves_one_log_row_not_two(self):
-        # Whisper writes commands in lower case; the raw "heard" row (which is
-        # shown sentence-cased) must be replaced by the "› command" row whatever
-        # its capitalisation, not left above it as a second message.
-        self.app._handle = lambda phrase: None
-        for phrase, shown in (("next", "› next"), ("Next", "› Next"),
-                              ("play worth it", "› play worth it")):
-            self.app.set_wake(True)             # hands-free window open
-            before = len(self.app.feed)
-            self.app.handle(phrase)
-            self.root.update(); self.app.pump(); self.root.update()
-            self.app.set_wake(False)
-            rows = [(text.strip(), tag) for text, tag in self.app.feed[before:]]
-            self.assertEqual(rows, [(shown, "cmd")], phrase)
 
-    def test_the_same_voice_command_twice_still_shows_both(self):
-        self.app._handle = lambda phrase: None
-        self.app.set_wake(True)
-        before = len(self.app.feed)
-        self.app.handle("next")
-        self.root.update(); self.app.pump(); self.root.update()
-        self.app.handle("next")
-        self.root.update(); self.app.pump(); self.root.update()
-        self.app.set_wake(False)
-        rows = [text.strip() for text, _tag in self.app.feed[before:]]
-        self.assertEqual(rows, ["› next", "› next"])
 
     def test_settings_and_editor_labels_are_title_case(self):
         self.app.open_editor()
@@ -2845,14 +2313,14 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_save_keeps_existing_settings_and_normalises_the_id(self):
         gui.sc.CONFIG_PATH.write_text(json.dumps(
-            {"client_id": "PASTE_YOUR_CURATOR_CLIENT_ID_HERE", "statsfm_user": "[USER]",
-             "mic_device": 3}), encoding="utf-8")
+            {"client_id": "PASTE_YOUR_CURATOR_CLIENT_ID_HERE",
+             "custom_setting": "[VALUE]", "headless": True}), encoding="utf-8")
         saved = self.sw.save_client_id("  " + self.GOOD.upper() + "  ")
         data = json.loads(gui.sc.CONFIG_PATH.read_text(encoding="utf-8"))
         self.assertEqual(saved, self.GOOD)
         self.assertEqual(data["client_id"], self.GOOD)
-        self.assertEqual(data["statsfm_user"], "[USER]")
-        self.assertEqual(data["mic_device"], 3)
+        self.assertEqual(data["custom_setting"], "[VALUE]")
+        self.assertTrue(data["headless"])
 
     def test_broken_config_is_kept_aside_then_replaced(self):
         gui.sc.CONFIG_PATH.write_text("{broken", encoding="utf-8")
@@ -2923,77 +2391,8 @@ class SetupWizardTests(unittest.TestCase):
             except tk.TclError:
                 pass
 
-    def test_speech_models_table_names_sizes_and_a_recommendation(self):
-        models = gui.sc.SPEECH_MODELS
-        self.assertEqual([m["name"] for m in models], ["tiny.en", "base.en", "small.en"])
-        self.assertEqual(gui.sc.RECOMMENDED_MODEL, "tiny.en")
-        self.assertEqual(sum(1 for m in models if m["recommended"]), 1,
-                         "exactly one model is marked recommended")
-        self.assertEqual([m["size_mb"] for m in models], [75, 140, 465],
-                         "download sizes shown in the installer and the wizard")
-        self.assertTrue(all(m["size_mb"] > 0 and m["speed"] and m["notes"]
-                            for m in models))
-        lines = gui.sc.speech_model_lines()
-        self.assertEqual(len(lines), 3)
-        self.assertIn("~75 MB", lines[0])
-        self.assertIn("RECOMMENDED", lines[0])
-        self.assertIn("~140 MB", lines[1])
-        self.assertNotIn("RECOMMENDED", lines[1])
-        self.assertIn("~465 MB", lines[2])
 
-    def test_save_speech_model_keeps_other_settings_and_turns_local_stt_on(self):
-        gui.sc.CONFIG_PATH.write_text(json.dumps(
-            {"client_id": self.GOOD, "mic_device": 3,
-             "local_stt": {"enabled": False, "model": "tiny.en"}}), encoding="utf-8")
-        self.assertEqual(self.sw.save_speech_model("base.en"), "base.en")
-        data = json.loads(gui.sc.CONFIG_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(data["local_stt"], {"enabled": True, "model": "base.en"})
-        self.assertEqual(data["client_id"], self.GOOD)
-        self.assertEqual(data["mic_device"], 3)
-        with self.assertRaises(ValueError):
-            self.sw.save_speech_model("giant.en")
 
-    def test_wizard_offers_the_model_breakdown_and_saves_the_choice(self):
-        try:
-            root = tk.Tk()
-        except tk.TclError as exc:
-            self.skipTest(f"no display: {exc}")
-        try:
-            wizard = self.sw.SetupWizard(root, run_mainloop=False)
-            root.geometry(f"+{OFF_X}+{OFF_Y}")
-            root.update_idletasks()
-            self.assertEqual(wizard.model_var.get(), "tiny.en",
-                             "the recommended model is preselected")
-            labels = {name: str(btn.cget("text"))
-                      for name, btn in wizard.model_buttons.items()}
-            self.assertEqual(set(labels), {"tiny.en", "base.en", "small.en"})
-            self.assertIn("~75 MB", labels["tiny.en"])
-            self.assertIn("recommended", labels["tiny.en"])
-            self.assertIn("~140 MB", labels["base.en"])
-            self.assertIn("~465 MB", labels["small.en"])
-            wizard.model_var.set("small.en")
-            wizard._save_model()
-            self.assertEqual(wizard.step5_status.cget("fg"), self.sw.OK)
-            self.assertIn("~465 MB", wizard.step5_status.cget("text"))
-            data = json.loads(gui.sc.CONFIG_PATH.read_text(encoding="utf-8"))
-            self.assertEqual(data["local_stt"], {"enabled": True, "model": "small.en"})
-            root.destroy()
-            # reopening the wizard shows the saved choice, not the default
-            again = tk.Tk()
-            try:
-                second = self.sw.SetupWizard(again, run_mainloop=False)
-                again.geometry(f"+{OFF_X}+{OFF_Y}")
-                self.assertEqual(second.model_var.get(), "small.en")
-            finally:
-                try:
-                    again.destroy()
-                except tk.TclError:
-                    pass
-        finally:
-            try:
-                root.destroy()
-            except tk.TclError:
-                pass
 
 
 if __name__ == "__main__":

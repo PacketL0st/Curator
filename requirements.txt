@@ -1,16 +1,3 @@
 # Curator - runtime requirements
-#
-# Install in two steps. faster-whisper is installed without its dependency list
-# so that onnxruntime (~52 MB) is never pulled in: faster-whisper only loads it
-# for its optional voice-activity filter, which Curator never uses
-# (vad_filter=False). Everything it really needs is pinned below.
-#
-#   py -3 -m pip install --no-deps faster-whisper==1.2.1
-#   py -3 -m pip install -r requirements.txt
-ctranslate2==4.9.5
-av==18.1.1
-tokenizers==0.23.3
-huggingface-hub==2.8.0
-tqdm==4.70.2
 Pillow==13.0.0
 pystray==0.19.5

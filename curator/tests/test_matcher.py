@@ -11,7 +11,7 @@ import curator as sc  # noqa: E402
 
 
 class PhraseTests(unittest.TestCase):
-    """The matcher is where every voice regression has come from: pin it down."""
+    """Pin down the typed-command matcher and its argument rules."""
 
     CASES = {
         # plain transport
@@ -27,8 +27,7 @@ class PhraseTests(unittest.TestCase):
         "previous": "prev",
         "back": "prev",
         "pause": "pause",
-        # "stop" pauses the song like "pause"; the microphone is "stop listening"
-        # only, and the longer "stop listening" wins over the "stop" inside it.
+        # "stop" pauses the song like "pause".
         "stop": "pause",
         "stop it": "pause",
         "stop playing": "pause",
@@ -36,7 +35,6 @@ class PhraseTests(unittest.TestCase):
         "stop music": "pause",
         "stop the music": "pause",
         "stop playback": "pause",
-        "stop listening now": "quit",
         "play stop": "play:stop",
         "play": "play",
         "resume": "play",
@@ -79,10 +77,10 @@ class PhraseTests(unittest.TestCase):
         # info / app
         "what is playing": "player",
         "what is playing right now": "player",
-        "system command": "help",
+        "commands": "help",
+        "help": "help",
         "close": "close",
         "exit": "close",
-        "stop listening": "quit",
     }
 
     def test_cases(self):
@@ -91,7 +89,8 @@ class PhraseTests(unittest.TestCase):
                 self.assertEqual(sc._match_phrase(phrase), expected)
 
     def test_no_match(self):
-        for phrase in ("", "   ", "the merits last", "blah blah", "skipping", "skipped"):
+        for phrase in ("", "   ", "the merits last", "blah blah", "skipping", "skipped",
+                       "totally unknown phrase"):
             with self.subTest(phrase=phrase):
                 self.assertIsNone(sc._match_phrase(phrase))
 
@@ -201,17 +200,15 @@ class MixDedupeTests(unittest.TestCase):
             "spotify:track:remix": rec("Alpha (Remix)", "Zed Seed", 210000),
             "spotify:track:other": rec("Alpha", "Other Artist", 180000),
         }
-        self._saved = (sc._collection_tracks, sc._collection_lookup, sc._read_log,
+        self._saved = (sc._collection_tracks, sc._collection_lookup,
                        dict(sc._COLLECTION["liked"]), dict(sc._COLLECTION["rank"]))
         sc._collection_tracks = lambda: self.tracks
         sc._collection_lookup = lambda text, fuzzy=False: ("spotify:track:seed", "Seed Song")
-        sc._read_log = lambda path: []
         sc._COLLECTION["liked"] = {"spotify:track:a2": True}
         sc._COLLECTION["rank"] = {}
 
     def tearDown(self):
-        (sc._collection_tracks, sc._collection_lookup, sc._read_log,
-         liked, rank) = self._saved
+        (sc._collection_tracks, sc._collection_lookup, liked, rank) = self._saved
         sc._COLLECTION["liked"] = liked
         sc._COLLECTION["rank"] = rank
 
@@ -522,20 +519,20 @@ class TrackPlaybackTests(AlbumCacheCase):
 
     @staticmethod
     def search_item(uri="spotify:track:T1", album_uri="spotify:album:A1"):
-        return {"uri": uri, "id": uri.rsplit(":", 1)[-1], "name": "Worth It",
-                "artists": [{"name": "Corbin"}], "duration_ms": 200000,
+        return {"uri": uri, "id": uri.rsplit(":", 1)[-1], "name": "Test Song",
+                "artists": [{"name": "Test Artist"}], "duration_ms": 200000,
                 "track_number": 2, "album": {"name": "Album", "uri": album_uri}}
 
     def test_queue_song_while_playing_queues_after_the_current_song(self):
         fake = self.Fake(playing=True, search_items=[self.search_item()])
-        result = sc._queue_song(fake, "worth it")
+        result = sc._queue_song(fake, "test song")
         self.assertTrue(result.startswith("queued "), result)
         self.assertEqual(fake.queued(), ["spotify:track:T1"])
         self.assertEqual(fake.plays(), [], "queueing must not restart playback")
 
     def test_queue_song_when_idle_starts_it_in_its_album_instead(self):
         fake = self.Fake(playing=False, search_items=[self.search_item()])
-        result = sc._queue_song(fake, "worth it")
+        result = sc._queue_song(fake, "test song")
         self.assertTrue(result.startswith("nothing was playing - started"), result)
         self.assertEqual(fake.plays(), [{"context_uri": "spotify:album:A1",
                                          "offset": {"uri": "spotify:track:T1"}}])
@@ -774,16 +771,16 @@ class ConfirmationTests(unittest.TestCase):
             def request(self, method, path, params=None, body=None, _retry_auth=True):
                 if method == "GET" and path == "/search":
                     return {"tracks": {"items": [{
-                        "uri": "spotify:track:T9", "id": "T9", "name": "Worth It",
-                        "artists": [{"name": "Corbin"}], "duration_ms": 200000,
+                        "uri": "spotify:track:T9", "id": "T9", "name": "Test Song",
+                        "artists": [{"name": "Test Artist"}], "duration_ms": 200000,
                         "track_number": 1, "album": {"name": "A", "uri": "spotify:album:A"}}]}}
                 return super().request(method, path, params, body, _retry_auth)
 
         ok = Searchable()
-        self.assertEqual(sc._queue_song(ok, "worth it"),
-                         f"queued Worth It — Corbin {sc.CONFIRMED_MARK}")
+        self.assertEqual(sc._queue_song(ok, "test song"),
+                         f"queued Test Song — Test Artist {sc.CONFIRMED_MARK}")
         mute = Searchable(echoes=False)
-        self.assertTrue(sc._queue_song(mute, "worth it").endswith(sc.UNCONFIRMED_MARK))
+        self.assertTrue(sc._queue_song(mute, "test song").endswith(sc.UNCONFIRMED_MARK))
 
 
 class PlayRetryTests(AlbumCacheCase):
@@ -835,104 +832,6 @@ class PlayRetryTests(AlbumCacheCase):
         self.assertEqual(sc._do("play", fake), f"play {sc.UNCONFIRMED_MARK}")
 
 
-class ClientBridgeTests(unittest.TestCase):
-    """Any Spotify client: a refused player write is retried through Spotifast's CLI."""
-
-    class Blocked:
-        """A Spotifast device: every player write answers 403 Restriction violated."""
-
-        def __init__(self, device="Spotifast"):
-            self.device = device
-            self.calls: list = []
-            self.state = {"device": {"name": device}, "is_playing": False, "progress_ms": 0,
-                          "item": {"uri": "spotify:track:A", "name": "A",
-                                   "artists": [{"name": "X"}], "duration_ms": 1000}}
-
-        def request(self, method, path, params=None, body=None, _retry_auth=True):
-            self.calls.append((method, path, params, body))
-            if method == "GET" and path == "/me/player":
-                return dict(self.state)
-            if path.startswith("/me/player"):
-                raise sc.SpotifyError("403 Restriction violated", 403, None)
-            return {}
-
-    def setUp(self):
-        self._delay = sc.VERIFY_DELAY
-        sc.VERIFY_DELAY = 0
-
-    def tearDown(self):
-        sc.VERIFY_DELAY = self._delay
-
-    def test_the_web_api_verbs_map_to_spotifast_cli_verbs(self):
-        verb = sc._spotifast_verb
-        self.assertEqual(verb("PUT", "/me/player/play", None, {}), ("play",))
-        self.assertEqual(verb("PUT", "/me/player/play", None,
-                              {"uris": ["spotify:track:T"]}), ("play-uri", "spotify:track:T"))
-        self.assertEqual(verb("PUT", "/me/player/play", None,
-                              {"context_uri": "spotify:album:B",
-                               "offset": {"uri": "spotify:track:T"}}),
-                         ("play-uri", "spotify:track:T"))
-        self.assertEqual(verb("PUT", "/me/player/pause", None, None), ("pause",))
-        self.assertEqual(verb("POST", "/me/player/next", None, None), ("next",))
-        self.assertEqual(verb("POST", "/me/player/previous", None, None), ("previous",))
-        self.assertEqual(verb("PUT", "/me/player/seek", {"position_ms": 30000}, None),
-                         ("seek-to", 30))
-        self.assertEqual(verb("PUT", "/me/player/volume", {"volume_percent": 50}, None),
-                         ("volume", 50))
-        self.assertEqual(verb("PUT", "/me/player/shuffle", {"state": "false"}, None),
-                         ("shuffle", "off"))
-        self.assertEqual(verb("PUT", "/me/player/repeat", {"state": "track"}, None),
-                         ("repeat", "track"))
-        self.assertIsNone(verb("POST", "/me/player/queue", {"uri": "spotify:track:T"}, None),
-                          "the queue endpoint works on Spotifast - nothing to bridge")
-
-    def test_a_refused_write_on_a_spotifast_device_runs_the_cli(self):
-        ran: list = []
-        fake = self.Blocked()
-        with mock.patch.object(sc, "_spotifast_active", lambda session: True), \
-                mock.patch.object(sc, "_spotifast_run", lambda verb: ran.append(verb) or True):
-            self.assertEqual(sc._do("pause", fake), f"pause {sc.CONFIRMED_MARK}")
-            sc._do("next", fake)
-            sc._set_volume(fake, 40)
-            sc._seek(fake, 15000)
-            sc._player_write(fake, "PUT", "/me/player/play",
-                             body={"uris": ["spotify:track:T"]})
-        self.assertEqual(ran, [("pause",), ("next",), ("volume", 40),
-                               ("seek-to", 15), ("play-uri", "spotify:track:T")])
-
-    def test_a_refusal_from_another_device_is_not_bridged(self):
-        ran: list = []
-        fake = self.Blocked("Living Room Speaker")
-        with mock.patch.object(sc, "_spotifast_active", lambda session: False), \
-                mock.patch.object(sc, "_spotifast_run", lambda verb: ran.append(verb) or True):
-            with self.assertRaises(sc.SpotifyError):
-                sc._player_write(fake, "POST", "/me/player/next")
-        self.assertEqual(ran, [], "only a Spotifast device is bridged")
-
-    def test_a_cli_failure_keeps_the_original_error(self):
-        fake = self.Blocked()
-        with mock.patch.object(sc, "_spotifast_active", lambda session: True), \
-                mock.patch.object(sc, "_spotifast_run", lambda verb: False):
-            with self.assertRaises(sc.SpotifyError) as caught:
-                sc._player_write(fake, "POST", "/me/player/next")
-        self.assertEqual(caught.exception.status, 403)
-
-    def test_other_errors_are_never_bridged(self):
-        class Quota:
-            def request(self, method, path, params=None, body=None, _retry_auth=True):
-                raise sc.SpotifyError("429 quota", 429, None)
-
-        with mock.patch.object(sc, "_spotifast_run", lambda verb: True):
-            with self.assertRaises(sc.SpotifyError) as caught:
-                sc._player_write(Quota(), "POST", "/me/player/next")
-        self.assertEqual(caught.exception.status, 429)
-
-    def test_launch_prefers_spotifast_when_it_is_installed(self):
-        here = Path(__file__).resolve()          # stands in for an installed exe
-        with mock.patch.object(sc, "SPOTIFAST_EXE", here):
-            self.assertEqual(sc._client_to_start(), ("spotifast.exe", str(here)))
-        with mock.patch.object(sc, "SPOTIFAST_EXE", Path("missing-spotifast.exe")):
-            self.assertEqual(sc._client_to_start(), ("spotify.exe", None))
 
 
 if __name__ == "__main__":

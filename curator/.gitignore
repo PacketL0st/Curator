@@ -6,6 +6,6 @@ backups/
 snapshots/
 __pycache__/
 
-# personal launcher (hardcodes local paths + Toastify)
-toastify-watch.ps1
+# local helper scripts (not part of the app)
+*.ps1
 # curator/branding/ (the app icon) is included on purpose - see README

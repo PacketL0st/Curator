@@ -43,8 +43,6 @@ jobs:
           Invoke-WebRequest -Uri $env:PORTABLE_PYTHON_URL -OutFile build\python-portable.tar.gz -UseBasicParsing
           tar.exe -xzf build\python-portable.tar.gz -C build
           if (-not (Test-Path build\python\python.exe)) { throw "portable Python did not extract to build\python" }
-          & build\python\python.exe -m pip install --disable-pip-version-check --no-deps faster-whisper==1.2.1
-          if ($LASTEXITCODE -ne 0) { throw "pip install faster-whisper failed" }
           & build\python\python.exe -m pip install --disable-pip-version-check -r requirements.txt
           if ($LASTEXITCODE -ne 0) { throw "pip install requirements failed" }
 
@@ -62,7 +60,7 @@ jobs:
           }
           $mb = [math]::Round(((Get-ChildItem $py -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB, 1)
           Write-Host "bundled runtime: $mb MB"
-          & "$py\python.exe" -c "import tkinter, faster_whisper, PIL, pystray, numpy, av, tokenizers, huggingface_hub; print('bundle imports OK')"
+          & "$py\python.exe" -c "import tkinter, PIL, pystray; print('bundle imports OK')"
           if ($LASTEXITCODE -ne 0) { throw "the trimmed bundle is missing a module" }
           & "$py\python.exe" curator\curator.py selftest
           if ($LASTEXITCODE -ne 0) { throw "selftest failed with the bundled python" }
@@ -94,7 +92,7 @@ jobs:
           $sw.Stop()
           if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
           Write-Host ("silent install took " + [math]::Round($sw.Elapsed.TotalSeconds, 1) + " s")
-          foreach ($f in @("curator\curator_gui.py", "curator\setup_wizard.py", "curator\config.example.json", "python\pythonw.exe", "python\Lib\site-packages\faster_whisper\__init__.py", "VERSION")) {
+          foreach ($f in @("curator\curator_gui.py", "curator\setup_wizard.py", "curator\config.example.json", "python\pythonw.exe", "VERSION")) {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
           }
           if (Test-Path (Join-Path $dir "curator\config.json")) { throw "installer must not ship a config.json" }
@@ -103,7 +101,7 @@ jobs:
           $code = $LASTEXITCODE
           Pop-Location
           if ($code -ne 0) { throw "the installed python could not run curator.py selftest" }
-          & (Join-Path $dir "python\python.exe") -c "import tkinter, faster_whisper, PIL, pystray; print('installed runtime imports OK')"
+          & (Join-Path $dir "python\python.exe") -c "import tkinter, PIL, pystray; print('installed runtime imports OK')"
           if ($LASTEXITCODE -ne 0) { throw "the installed runtime failed to import its modules" }
           $u = Start-Process -FilePath (Join-Path $dir "unins000.exe") -Wait -PassThru -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"
           if ($u.ExitCode -ne 0) { throw "uninstaller exited $($u.ExitCode)" }

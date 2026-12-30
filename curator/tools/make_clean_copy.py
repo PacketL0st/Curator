@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Mirror the Curator build into a sanitized LOCAL copy (no personal data).
+"""Mirror the tracked Curator build into a LOCAL clean copy.
 
-The repo itself keeps the owner's PC details (the "Owner status" column in
-SETUP.md, the personal extras and scheduled tasks in COMMANDS.md, the
-"SteelSeries Sonar" tooltip in the GUI, the personal screenshot). Song, artist
-and playlist names are already scrubbed from the repo itself and appear as
-placeholders (`[SONG]`, `[ARTIST]`, `[PLAYLIST]` ...). This script writes a
-separate folder with the remaining PC-specific details scrubbed too, so the
-build can be handed out / distributed without any of the owner's setup.
+The repo itself carries no personal data (song, artist and playlist names are
+placeholders; secrets, config, tokens, snapshots and backups are git-ignored),
+so the clean copy is simply every tracked file in the repository. Git is used
+to list them when available, so ignored local state can never leak in; without
+git it falls back to a small skip list.
+
 It is not a git repo and it never updates itself: re-run this script after any
 build change.
 
@@ -21,7 +20,8 @@ The clean copy is generated output - edit the repo, then re-run this script.
 from __future__ import annotations
 
 import argparse
-import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -29,23 +29,44 @@ ROOT = Path(__file__).resolve().parents[2]
 MARKER = ".curator-clean-copy"
 DEFAULT_OUT = Path.home() / "Curator-Clean"
 
-# Never copied (checked on the relative path, posix style).
+# Never copied when git is unavailable (checked on the relative path, posix style).
 SKIP_DIR_NAMES = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", "theme-previews",
                   "node_modules", "backups", "snapshots", ".venv", "build"}
 SKIP_DIR_PREFIXES = ("curator/tools", "installer/Output")
 SKIP_FILES = {
     "AGENT_NOTES.md",
     "curator/config.json",
-    "curator/toastify-watch.ps1",
     "Curator.lnk",
     "install.log",
     MARKER,
 }
-SKIP_SUFFIXES = (".pyc", ".pyo", ".zip")
+SKIP_SUFFIXES = (".pyc", ".pyo", ".zip", ".ps1")
 KEEP_HIDDEN = {".gitattributes", ".gitignore"}
 
 
-def _skip(rel: Path) -> bool:
+def _git_files(root: Path) -> list[str] | None:
+    """Tracked files from git, or None when git is unavailable."""
+    git = shutil.which("git")
+    if not git:
+        for candidate in (Path(r"C:\Program Files\Git\cmd\git.exe"),
+                          Path(r"C:\Program Files\Git\bin\git.exe")):
+            if candidate.exists():
+                git = str(candidate)
+                break
+    if not git:
+        return None
+    try:
+        out = subprocess.run(
+            [git, "-C", str(root), "ls-files", "-z"],
+            capture_output=True, check=True, timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    names = [n for n in out.decode("utf-8", "replace").split("\0") if n]
+    return names or None
+
+
+def _fallback_skip(rel: Path) -> bool:
     rp = rel.as_posix()
     name = rel.name.lower()
     if any(part in SKIP_DIR_NAMES for part in rel.parts[:-1]):
@@ -63,329 +84,27 @@ def _skip(rel: Path) -> bool:
     return False
 
 
-# --------------------------------------------------------------------------- #
-# Scrubbers (clean copy only - the repo keeps the originals)
-# --------------------------------------------------------------------------- #
-_WARNINGS: list[str] = []
-
-
-def _warn(msg: str) -> None:
-    _WARNINGS.append(msg)
-
-
-def _tidy(text: str) -> str:
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    text = re.sub(r"\n-{3,}\s*\Z", "\n", text)
-    return text.strip("\n") + "\n"
-
-
-def _drop_section(text: str, heading: str) -> tuple[str, bool]:
-    out: list[str] = []
-    skipping = False
-    found = False
-    for line in text.split("\n"):
-        if line.startswith("## "):
-            skipping = line.strip() == heading
-            found = found or skipping
-        if not skipping:
-            out.append(line)
-    return _tidy("\n".join(out)), found
-
-
-def _drop_lines(text: str, prefixes: tuple[str, ...]) -> tuple[str, int]:
-    out, dropped = [], 0
-    for line in text.split("\n"):
-        if any(line.startswith(p) for p in prefixes):
-            dropped += 1
-            continue
-        out.append(line)
-    return "\n".join(out), dropped
-
-
-def _drop_table_column(text: str, header_cell: str) -> tuple[str, int]:
-    """Remove the last column from every markdown table whose header names it."""
-    out: list[str] = []
-    in_table = False
-    removed = 0
-    for line in text.split("\n"):
-        if line.startswith("|"):
-            if header_cell in line:
-                in_table = True
-            if in_table:
-                cells = line.rstrip().split("|")
-                if len(cells) >= 3:
-                    del cells[-2]
-                    line = "|".join(cells)
-                    removed += 1
-        else:
-            in_table = False
-        out.append(line)
-    return "\n".join(out), removed
-
-
-def _replace_once(text: str, old: str, new: str, label: str) -> tuple[str, bool]:
-    if old in text:
-        return text.replace(old, new), True
-    _warn(f"{label}: expected text not found")
-    return text, False
-
-
-def scrub_setup(text: str) -> str:
-    text, _ = _replace_once(
-        text,
-        "The **Owner status** column is for this PC: what `w0kes` already has configured.\n\n",
-        "",
-        "SETUP.md owner-status note",
-    )
-    text, found = _drop_section(text, "## Personal extras - on your PC, not in the repo")
-    if not found:
-        _warn("SETUP.md: 'Personal extras' section not found")
-    text, _ = _drop_lines(text, ("| `curator/toastify-watch.ps1` |",))
-    text, removed = _drop_table_column(text, "Owner status")
-    if not removed:
-        _warn("SETUP.md: 'Owner status' column not found")
-    text, _ = _replace_once(
-        text,
-        "The app icon (`curator/branding/curator.ico`, a recoloured Toastify icon) **is** in the\n"
-        "repo by the owner's decision — used by the window, the shortcut and the docs.",
-        "The app icon (`curator/branding/curator.ico`) is included in the repo.",
-        "SETUP.md icon paragraph",
-    )
-    text, _ = _replace_once(
-        text,
-        "Everything else (mic, hold key, stats.fm, cloud STT, Toastify, shortcut, scheduled sync)\n"
-        "is optional - see the tables above.",
-        "Everything else (mic, hold key, stats.fm, cloud STT)\nis optional - see the tables above.",
-        "SETUP.md optional line",
-    )
-    return _tidy(text)
-
-
-def scrub_commands(text: str) -> str:
-    text, found = _drop_section(text, "## Scheduled tasks")
-    if not found:
-        _warn("COMMANDS.md: 'Scheduled tasks' section not found")
-    text, found = _drop_section(text, "## Additions")
-    if not found:
-        _warn("COMMANDS.md: 'Additions' section not found")
-    text, _ = _drop_lines(text, (
-        "- Toastify lives at",
-        "- **If voice hears nothing:**",
-        "`launch-curator.ps1` and `spotify-window.ps1` are now unused",
-    ))
-    text, _ = _replace_once(
-        text,
-        "works for any of your ~40 playlists by name",
-        "works for any of your playlists by name",
-        "COMMANDS.md playlist count",
-    )
-    text, _ = _replace_once(
-        text,
-        "Ask Bionic to change it — there are no resize handles.",
-        "It is changed in the Theme panel's `window` field — there are no resize handles.",
-        "COMMANDS.md window-size hint",
-    )
-    return _tidy(text)
-
-
-def scrub_curator_gitignore(text: str) -> str:
-    text, dropped = _drop_lines(text, (
-        "toastify-watch.ps1",
-        "# personal launcher (hardcodes local paths + Toastify)",
-    ))
-    if not dropped:
-        _warn("curator/.gitignore: toastify-watch lines not found")
-    return text
-
-
-def scrub_gui(text: str) -> str:
-    text, _ = _replace_once(
-        text,
-        "Pick your headset or SteelSeries Sonar here; Apply restarts the listener.",
-        "Pick your headset or microphone here; Apply restarts the listener.",
-        "curator_gui.py mic tooltip",
-    )
-    return text
-
-
-def _placeholder_screenshot() -> bytes:
-    """Neutral mock of the player card (Nebula Glass look, no real listening data)."""
-    import io
-
-    from PIL import Image, ImageDraw, ImageFont
-
-    w, h = 600, 360
-    panel, panel2 = "#15122B", "#221C3E"
-    header, log_bg = "#0B0918", "#0C0A1B"
-    text_c, muted, accent, accent2 = "#F6F3FF", "#BAB2DC", "#22D3EE", "#F472B6"
-    ok, line_c = "#34D399", "#3a3566"
-    img = Image.new("RGB", (w, h), "#07060F")
-    d = ImageDraw.Draw(img)
-
-    def font(size: int, bold: bool = False):
-        try:
-            return ImageFont.truetype("segoeuib.ttf" if bold else "segoeui.ttf", size)
-        except OSError:
-            return ImageFont.load_default()
-
-    # soft nebula glow blobs behind the glass panels
-    for cx, cy, r, col in ((40, 30, 150, (60, 45, 110)), (560, 330, 160, (40, 65, 95)),
-                           (520, 20, 110, (90, 45, 80))):
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
-
-    # header: clock callout left, title centred, window buttons right
-    d.rectangle([0, 0, w, 40], fill=header)
-    d.text((14, 6), "6:10 PM", fill=text_c, font=font(11, True))
-    d.text((14, 24), "12/29/26", fill=muted, font=font(9))
-    # volume block beside the clock: the M mute button + the XX% readout
-    d.rounded_rectangle([66, 11, 84, 29], radius=3, fill=panel2, outline=line_c)
-    d.text((75, 20), "M", fill=muted, font=font(9, True), anchor="mm")
-    d.text((91, 20), "37%", fill=muted, font=font(9), anchor="lm")
-    d.text((w // 2, 20), "Curator", fill=text_c, font=font(14), anchor="mm")
-    d.ellipse([w - 92, 13, w - 78, 27], outline=muted)
-    d.text((w - 58, 20), "\u2013", fill=muted, font=font(11), anchor="mm")
-    d.text((w - 26, 20), "\u00d7", fill="#FB7185", font=font(11), anchor="mm")
-
-    # player card: its glass panel starts a clear 10 px below the 40 px header
-    # (the card itself sits at y=58; the panel reaches 8 px above it)
-    # player card only: it ends just below the progress bar (toolbar is its own bar)
-    d.rounded_rectangle([14, 50, w - 14, 155], radius=14, fill=panel, outline=line_c)
-    d.rounded_rectangle([34, 60, 115, 141], radius=10, fill=panel2, outline=line_c)
-    d.ellipse([66, 90, 78, 100], fill=muted)           # music note drawn from shapes
-    d.rectangle([76, 72, 79, 94], fill=muted)
-    d.polygon([(79, 72), (88, 76), (88, 82), (79, 79)], fill=muted)
-    d.text((127, 60), "Track title", fill=text_c, font=font(15, True))
-    d.text((127, 86), "Artist", fill=muted, font=font(10))
-    # up next (far right)
-    d.text((w - 34, 60), "Up Next... [1/2]", fill=muted, font=font(8), anchor="ra")
-    d.text((w - 68, 76), "Next song", fill=text_c, font=font(9), anchor="ra")
-    d.text((w - 68, 90), "Next artist", fill=muted, font=font(8), anchor="ra")
-    d.rounded_rectangle([w - 60, 74, w - 34, 100], radius=4, fill=panel2, outline=line_c)
-    # progress bar + needle + times
-    x0, x1, y = 127, w - 74, 136
-    d.rounded_rectangle([x0, y, x1, y + 4], radius=2, fill=text_c)
-    nx = int(x0 + (x1 - x0) * 0.28)
-    d.rectangle([nx - 1, y - 8, nx + 1, y + 4], fill="#000000")
-    d.text((nx, y - 10), "1:07", fill=text_c, font=font(8), anchor="mb")
-    d.text((w - 66, y + 2), "3:54", fill=text_c, font=font(9), anchor="lm")
-    # toolbar: its own bar below the player card - 8 px gap above and below
-    import math
-
-    d.rounded_rectangle([14, 163, w - 14, 199], radius=14, fill=panel, outline=line_c)
-    bx = 34
-    for label, col in (("Cmds", accent2), ("Theme", accent), ("", text_c),
-                       ("Debug", accent2), ("Log", accent2)):
-        bw = 38 + (8 if len(label) > 3 else 0)
-        d.rounded_rectangle([bx, 171, bx + bw, 191], radius=3, fill=panel2, outline=line_c)
-        if label:
-            d.text((bx + bw // 2, 181), label, fill=col, font=font(8), anchor="mm")
-        else:                                # the settings cog: ring + eight teeth
-            cx0, cy0 = bx + bw // 2, 181
-            d.ellipse([cx0 - 3, cy0 - 3, cx0 + 3, cy0 + 3], outline=text_c, width=2)
-            for step in range(0, 360, 45):
-                ang = math.radians(step)
-                d.line([cx0 + math.cos(ang) * 3, cy0 + math.sin(ang) * 3,
-                        cx0 + math.cos(ang) * 5, cy0 + math.sin(ang) * 5],
-                       fill=text_c, width=2)
-        bx += bw + 6
-    # transport cluster, player order: shuffle, back, play/pause disc, next, repeat
-    # (all 26 px wide, 7 px apart), then the Mic button at the far right
-    ty, rx = 181, w - 212
-    for i in range(5):                      # the five icon button faces
-        d.rounded_rectangle([rx + i * 33, 171, rx + i * 33 + 26, 191], radius=3,
-                            fill=panel2, outline=line_c)
-    sx, px, qx, nx, qqx = (rx + 13 + i * 33 for i in range(5))
-    # shuffle: two crossing arrows, drawn dim (off)
-    for yy in (-4, 4):
-        d.line([(sx - 5, ty - yy), (sx - 3, ty + yy), (sx + 3, ty + yy)], fill=muted, width=1)
-    # back: bar + left triangle
-    d.rectangle([px - 6, ty - 5, px - 4, ty + 5], fill=text_c)
-    d.polygon([(px + 5, ty - 5), (px + 5, ty + 5), (px - 2, ty)], fill=text_c)
-    # play: solid white disc with a dark cut-out triangle
-    d.ellipse([qx - 8, ty - 8, qx + 8, ty + 8], fill=text_c)
-    d.polygon([(qx - 2, ty - 4), (qx + 4, ty), (qx - 2, ty + 4)], fill=panel2)
-    # next: right triangle + bar
-    d.polygon([(nx - 5, ty - 5), (nx - 5, ty + 5), (nx + 2, ty)], fill=text_c)
-    d.rectangle([nx + 4, ty - 5, nx + 6, ty + 5], fill=text_c)
-    # repeat: looped rounded rect with the arrowhead at the bottom, drawn dim (off)
-    d.rounded_rectangle([qqx - 6, ty - 5, qqx + 6, ty + 4], radius=3, outline=muted, width=1)
-    d.polygon([(qqx - 1, ty + 4), (qqx + 3, ty + 1), (qqx + 3, ty + 7)], fill=muted)
-    mw = 34
-    mx = w - 14 - mw
-    d.rounded_rectangle([mx, 171, mx + mw, 191], radius=3, fill=panel2, outline=line_c)
-    d.text((mx + mw // 2, 181), "Mic", fill=accent2, font=font(8), anchor="mm")
-
-    # merged log + command shell: one panel, no divider, bottom rows fade gently
-    d.rounded_rectangle([14, 207, w - 14, 356], radius=14, fill=log_bg, outline=accent2)
-
-    def toward_bg(colour: str, factor: float) -> str:
-        r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
-        br, bg_, bb = (int(log_bg[i:i + 2], 16) for i in (1, 3, 5))
-        return "#%02X%02X%02X" % (
-            round(br + (r - br) * factor),
-            round(bg_ + (g - bg_) * factor),
-            round(bb + (b - bb) * factor),
-        )
-
-    rows = [("\u203a play a song", accent), ("  playing - result", ok),
-            ("\u203a queue another song", accent), ("  queued", ok)]
-    for i, (row, col) in enumerate(rows):
-        fade = (0.0, 0.0, 0.10, 0.45)[i]
-        d.text((36, 219 + i * 17), row, fill=toward_bg(col, 1.0 - fade), font=font(10))
-    d.text((34, 336), "\u203a", fill=accent, font=font(12), anchor="lm")
-    d.text((50, 336), "type a command", fill=muted, font=font(10), anchor="lm")
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
-    return buf.getvalue()
-
-
-TEXT_SUFFIXES = {".md", ".py", ".json", ".txt", ".yml", ".yaml", ".toml", ".ps1",
-                 ".cfg", ".ini"}
-TEXT_NAMES = {".gitignore", ".gitattributes"}
-
-
-def _is_text_file(rel: Path) -> bool:
-    return rel.suffix.lower() in TEXT_SUFFIXES or rel.name in TEXT_NAMES
-
-
-SCRUBBERS = {
-    "SETUP.md": scrub_setup,
-    "COMMANDS.md": scrub_commands,
-    "curator/curator_gui.py": scrub_gui,
-    "curator/.gitignore": scrub_curator_gitignore,
-}
-SCRUB_NOTES = {
-    "SETUP.md": "owner-status column + personal extras removed",
-    "COMMANDS.md": "scheduled tasks, additions, Toastify notes removed",
-    "curator/curator_gui.py": "mic tooltip made generic (Sonar -> microphone)",
-    "curator/.gitignore": "personal launcher (toastify-watch.ps1) entry removed",
-    "docs/screenshot.png": "neutral placeholder mock (no real track data)",
-}
-
-
 def build(root: Path) -> dict[str, bytes]:
+    """Every tracked file, as {posix relative path: bytes}."""
+    tracked = _git_files(root)
     files: dict[str, bytes] = {}
+    if tracked is not None:
+        for rp in tracked:
+            path = root / rp
+            if not path.is_file():
+                continue
+            if rp.startswith("curator/tools/") or rp.startswith("installer/Output/"):
+                continue
+            files[rp] = path.read_bytes()
+        return files
+
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
         rel = path.relative_to(root)
-        if _skip(rel):
+        if _fallback_skip(rel):
             continue
-        rp = rel.as_posix()
-        if rp == "docs/screenshot.png":
-            files[rp] = _placeholder_screenshot()
-            continue
-        data = path.read_bytes()
-        if rp in SCRUBBERS or _is_text_file(rel):
-            try:
-                text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-            except UnicodeDecodeError:
-                _warn(f"{rp}: not utf-8, copied unscrubbed")
-            else:
-                if rp in SCRUBBERS:
-                    text = SCRUBBERS[rp](text)
-                data = text.encode("utf-8")
-        files[rp] = data
+        files[rel.as_posix()] = path.read_bytes()
     return files
 
 
@@ -445,17 +164,11 @@ def sync(dest: Path, files: dict[str, bytes], check: bool) -> int:
         print(f"  {'would update' if check else 'updated'}: {', '.join(updated)}")
     if removed:
         print(f"  {verb}removed stale: {', '.join(removed)}")
-    scrubbed = [rp for rp in files if rp in SCRUB_NOTES]
-    print("  scrubbed (clean copy only):")
-    for rp in scrubbed:
-        print(f"    - {rp}: {SCRUB_NOTES[rp]}")
-    for w in _WARNINGS:
-        print(f"  WARNING: {w} - check the scrubber in make_clean_copy.py")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Build the sanitized local copy of Curator.")
+    ap = argparse.ArgumentParser(description="Build the clean local copy of Curator.")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT,
                     help=f"destination folder (default: {DEFAULT_OUT})")
     ap.add_argument("--check", action="store_true", help="dry run - report only")
@@ -465,10 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: refusing to write inside the repo ({dest})", file=sys.stderr)
         return 2
     files = build(ROOT)
-    rc = sync(dest, files, args.check)
-    if len(_WARNINGS) and not rc:
-        rc = 1
-    return rc
+    return sync(dest, files, args.check)
 
 
 if __name__ == "__main__":

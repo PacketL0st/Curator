@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """curator.py - feedback-driven Spotify playlist editing.
 
-Single file. The edit engine is standard library only; voice needs the few
-packages in requirements.txt (local speech recognition), Windows 10+.
+Single file, standard library only, Windows 10+. The optional Tkinter interface
+lives in curator_gui.py and uses the same engine.
 
 What it does
     Reads your playlists, and applies an "edit plan" (JSON) that you and the
@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import datetime
 import difflib
 import html
 import hashlib
@@ -86,49 +85,10 @@ LEGACY_TOKEN_PATH = HERE / ".spotify_token.json"
 BACKUP_DIR = HERE / "backups"
 
 DEFAULT_PORT = 8888
-# Hands-free activation phrases (Settings -> Activation Phrases; config.json
-# "wake_phrases"). Up to three; an install with no setting uses the built-in pair.
-DEFAULT_WAKE_PHRASES = ("system command", "hey spotify")
-MAX_WAKE_PHRASES = 3
 MAX_ITEMS_PER_WRITE = 100  # Spotify caps playlist writes at 100 URIs per request
 SEARCH_LIMIT = 10  # Spotify reduced the /search limit maximum from 50 to 10
-
-# Local speech-recognition models Curator offers (faster-whisper, CPU-only,
-# English). One table for the Setup panel, the first-run wizard and the docs.
-# size_mb = the one-time download from Hugging Face on first use (measured
-# 2026-12: 74.5 / 140.9 / 463.6 MB). The models are NOT bundled in the
-# installer, so the installer is the same size whichever one is chosen.
-SPEECH_MODELS = (
-    {"name": "tiny.en", "size_mb": 75, "speed": "fastest (~0.3 s)",
-     "notes": "the default - best fit for short commands", "recommended": True},
-    {"name": "base.en", "size_mb": 140, "speed": "~2x slower",
-     "notes": "copes better with noise and names", "recommended": False},
-    {"name": "small.en", "size_mb": 465, "speed": "~4x slower",
-     "notes": "most accurate, heavy for a short command", "recommended": False},
-)
-RECOMMENDED_MODEL = next(m["name"] for m in SPEECH_MODELS if m["recommended"])
-
-
-def speech_model(name: str) -> Optional[dict]:
-    """The SPEECH_MODELS row for `name`, or None for an unknown model."""
-    return next((m for m in SPEECH_MODELS if m["name"] == name), None)
-
-
-def speech_model_lines() -> list[str]:
-    """One readable line per model (name, download size, speed, notes).
-
-    The text the Setup panel, the first-run wizard and the installer all show,
-    so the sizes and the recommendation can never drift apart.
-    """
-    width = max(len(m["name"]) for m in SPEECH_MODELS)
-    lines = []
-    for m in SPEECH_MODELS:
-        line = (f"{m['name']:<{width}}   ~{m['size_mb']} MB   {m['speed']}   "
-                f"{m['notes']}")
-        if m["recommended"]:
-            line += "   <- RECOMMENDED"
-        lines.append(line)
-    return lines
+LIBRARY_MAX_AGE_DAYS = 14  # refresh the cached library index after this many days
+BACKUP_KEEP_DAYS = 30      # prune code backups older than this
 
 
 # --------------------------------------------------------------------------- #
@@ -198,7 +158,7 @@ def say_title(text: str, subtitle: str = "") -> None:
 
 
 def status(dot: str, label: str, note: str = "", paint=None) -> None:
-    """One compact status line, e.g. '○ paused  mic off'."""
+    """One compact status line, e.g. '○ paused'."""
     shown = (paint or value)(label)
     tail = f"   {muted(note)}" if note else ""
     print(f"  {muted(dot)}  {shown}{tail}")
@@ -229,41 +189,6 @@ class PlanError(Exception):
 # --------------------------------------------------------------------------- #
 # Config + tokens
 # --------------------------------------------------------------------------- #
-
-
-#: Hold-key choices for push-to-talk: key -> (virtual key, extended?, label)
-HOLD_KEYS = {
-    "numpad_enter": (0x0D, True, "Numpad Enter"),
-    "right_ctrl": (0xA3, None, "Right Ctrl"),
-    "f9": (0x78, None, "F9"),
-    "insert": (0x2D, None, "Insert"),
-    "scroll_lock": (0x91, None, "Scroll Lock"),
-}
-
-
-def list_input_devices() -> "list[tuple[int, str]]":
-    """(index, name) for every Windows capture device - for the settings list."""
-    import ctypes  # noqa: PLC0415 - only needed here
-    from ctypes import wintypes  # noqa: PLC0415
-
-    class WAVEINCAPSW(ctypes.Structure):
-        _fields_ = [("wMid", wintypes.WORD), ("wPid", wintypes.WORD),
-                    ("vDriverVersion", wintypes.DWORD), ("szPname", wintypes.WCHAR * 32),
-                    ("dwFormats", wintypes.DWORD), ("wChannels", wintypes.WORD),
-                    ("wReserved1", wintypes.WORD)]
-
-    try:
-        winmm = ctypes.windll.winmm
-        devices = []
-        for index in range(int(winmm.waveInGetNumDevs())):
-            caps = WAVEINCAPSW()
-            if winmm.waveInGetDevCapsW(index, ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
-                devices.append((index, caps.szPname.strip() or f"Device {index}"))
-            else:
-                devices.append((index, f"Device {index}"))
-        return devices
-    except Exception:  # noqa: BLE001 - no audio stack, no list
-        return []
 
 
 def save_config(data: dict) -> None:
@@ -297,8 +222,6 @@ def load_config() -> dict:
     config.setdefault("description_prefix", "Another banger...")
     # Kept so older configs that only set a title prefix do not start tagging names.
     config.setdefault("name_prefix", "")
-    # Hands-free activation phrases (up to three); validated and installed now.
-    config["wake_phrases"] = set_wake_phrases(config.get("wake_phrases"))
     return config
 
 
@@ -600,7 +523,7 @@ def cmd_logout(args: argparse.Namespace, session: Optional[Session] = None) -> i
 
 
 def _erase_targets(include_all: bool) -> list[Path]:
-    """Files Curator created on this PC: login token, library/play logs, backups.
+    """Files Curator created on this PC: login token, library cache, backups.
 
     --all also removes the two settings files (config.json, appearance.json).
     """
@@ -750,8 +673,8 @@ class Session:
             if status == 429:
                 wait = _retry_after(resp_headers)
                 # Only a small blip is worth sleeping through, once. Anything
-                # longer is treated as a lock so a voice command fails fast with
-                # the wait time instead of hanging in a retry loop (up to ~2 min
+                # longer is treated as a lock so the command fails fast with the
+                # wait time instead of hanging in a retry loop (up to ~2 min
                 # with the old 30 s threshold x4 attempts).
                 if wait > QUOTA_RIDE_OUT or attempt >= 1:
                     self.quota_until = time.monotonic() + wait
@@ -1715,6 +1638,26 @@ def _paged(
     return out
 
 
+def library_cache_path() -> Path:
+    """The cached library index written by `collect`."""
+    return HERE / "snapshots" / "collection.json"
+
+
+def library_cache_stale(max_age_days: int = LIBRARY_MAX_AGE_DAYS) -> bool:
+    """True when an existing library cache is older than `max_age_days`.
+
+    A missing cache is not "stale": the setup wizard or an explicit `collect`
+    creates it. Once it exists, the GUI refreshes it quietly in the background
+    when it ages out.
+    """
+    path = library_cache_path()
+    try:
+        age = time.time() - path.stat().st_mtime
+    except OSError:
+        return False
+    return age > max(1, int(max_age_days)) * 86400
+
+
 def cmd_collect(args: argparse.Namespace, session: Session,
                 progress: Optional[Callable[[str], None]] = None) -> int:
     """Cache the library. `progress(text)` gets short live status lines (wizard)."""
@@ -2000,205 +1943,17 @@ def cmd_alltime(args: argparse.Namespace, session: Optional[Session] = None) -> 
 
 
 # --------------------------------------------------------------------------- #
-# stats.fm: live playback + a local play log
+# Playback control
 # --------------------------------------------------------------------------- #
 
-STATSFM_API = "https://api.stats.fm/api/v1"
-PLAYS_PATH = HERE / "snapshots" / "plays.jsonl"
-
-
-def _statsfm_get(path: str) -> dict:
-    """stats.fm reads need no token for public profiles."""
-    url = path if path.startswith("http") else STATSFM_API + path
-    req = urllib.request.Request(
-        url, headers={"User-Agent": "bionic-curator/1.0", "Accept": "application/json"}
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8") or "{}")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:160]
-        raise SpotifyError(f"stats.fm returned {exc.code} for {path}: {detail}", exc.code) from exc
-    except urllib.error.URLError as exc:
-        raise SpotifyError(f"Could not reach stats.fm: {exc.reason}") from exc
-
-
-def _statsfm_user(config: dict) -> str:
-    user = str(config.get("statsfm_user") or "").strip()
-    if not user:
-        raise PlanError('No stats.fm user set. Add "statsfm_user" to config.json.')
-    return urllib.parse.quote(user)
-
-
-def _mmss(ms: int) -> str:
-    seconds = max(0, ms) // 1000
-    return f"{seconds // 60}:{seconds % 60:02d}"
-
-
-def cmd_now(args: argparse.Namespace, session: Session) -> int:
-    item = _statsfm_get(f"/users/{_statsfm_user(session.config)}/streams/current").get("item") or {}
-    track = item.get("track") or {}
-    if not track:
-        print("Nothing is playing right now.")
-        return 0
-    total = int(track.get("durationMs") or 0)
-    progress = int(item.get("progressMs") or 0)
-    pct = (progress / total * 100) if total else 0
-    artists = ", ".join(a.get("name", "") for a in (track.get("artists") or []))
-    live = bool(item.get("isPlaying"))
-    print()
-    print(f"  {accent('●')}  {value(track.get('name'))}  {muted('·')}  {muted(artists)}")
-    print(
-        f"     {value(_mmss(progress) + ' / ' + _mmss(total))}"
-        f"  {(ok('playing') if live else warn('paused'))}"
-        f"  {muted('·')}  {value(str(int(pct)) + '%')}"
-        f"  {muted('·')}  {muted(str(item.get('deviceName')))}"
-    )
-    print()
-    return 0
-
-
-def _load_seen(path: Path) -> set:
-    seen = set()
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                try:
-                    seen.add(str(json.loads(line).get("key")))
-                except json.JSONDecodeError:
-                    pass
-    return seen
-
-
-def _sync_once(session: Session, path: Path) -> tuple[int, int]:
-    data = _statsfm_get(f"/users/{_statsfm_user(session.config)}/streams/recent?limit=50")
-    items = data.get("items") or []
-    seen = _load_seen(path)
-    added = 0
-    with path.open("a", encoding="utf-8") as handle:
-        for item in items:
-            track = item.get("track") or {}
-            key = f"{item.get('endTime')}|{track.get('id')}"
-            if key in seen:
-                continue
-            seen.add(key)
-            record = {
-                "key": key,
-                "end_time": item.get("endTime"),
-                "played_ms": item.get("durationMs"),
-                "track_id": track.get("id"),
-                "title": track.get("name"),
-                "artists": [a.get("name") for a in (track.get("artists") or [])],
-                "track_ms": track.get("durationMs"),
-                "context": item.get("contextId"),
-                "platform": item.get("platform"),
-            }
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            added += 1
-    return added, len(seen)
-
-
-def cmd_sync(args: argparse.Namespace, session: Session) -> int:
-    path = Path(args.out)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    while True:
-        added, total = _sync_once(session, path)
-        print(f"[{time.strftime('%H:%M:%S')}] +{added} new plays ({total} stored) -> {path}")
-        if not args.every:
-            break
-        time.sleep(max(30, args.every))
-    return 0
-
-
-def cmd_playstats(args: argparse.Namespace, session: Optional[Session] = None) -> int:
-    path = Path(args.source)
-    if not path.exists():
-        raise PlanError(f"No play log at {path}. Run:  py -3 curator.py sync")
-    plays = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line:
-            try:
-                plays.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    if not plays:
-        print("Play log is empty.")
-        return 0
-
-    def when(play: dict) -> Optional[datetime.datetime]:
-        raw = str(play.get("end_time") or "").replace("Z", "+00:00")
-        try:
-            return datetime.datetime.fromisoformat(raw)
-        except ValueError:
-            return None
-
-    now = datetime.datetime.now(datetime.timezone.utc)
-    times = [t for t in (when(p) for p in plays) if t]
-    played = sum(int(p.get("played_ms") or 0) for p in plays)
-    today = sum(1 for t in times if (now - t).total_seconds() < 86400)
-    week = sum(1 for t in times if (now - t).total_seconds() < 604800)
-    say_title("play log", f"{len(plays)} plays")
-    print(
-        f"  {value(str(round(played / 60000)) + ' min')} {muted('listened')}"
-        f"   {muted('·')}   {value(str(today))} {muted('today')}"
-        f"   {muted('·')}   {value(str(week))} {muted('7d')}"
-    )
-    if times:
-        print(f"  {muted(str(min(times).date()) + ' → ' + str(max(times).date()) + ' UTC')}")
-    print()
-
-    counts: dict[str, list] = {}
-    short = 0
-    for play in plays:
-        label = f"{play.get('title') or '?'} — {', '.join(play.get('artists') or [])}"
-        bucket = counts.setdefault(label, [0, 0])
-        bucket[0] += 1
-        bucket[1] += int(play.get("played_ms") or 0)
-        track_ms = int(play.get("track_ms") or 0)
-        if track_ms and int(play.get("played_ms") or 0) / track_ms < 0.9:
-            short += 1
-
-    print(f"  {muted('top tracks')}")
-    print(f"  {rule()}")
-    for label, bucket in sorted(counts.items(), key=lambda kv: (-kv[1][0], -kv[1][1]))[:10]:
-        print(
-            f"  {value(f'{bucket[0]}x'.ljust(4))} {_short(label, 34).ljust(34)} "
-            f"{muted(f'{bucket[1] / 60000:.1f}m')}"
-        )
-    if short:
-        print()
-        print(f"  {warn('!')} {muted(f'{short} of {len(plays)} plays stopped before 90% — likely skips')}")
-    print()
-    print(
-        muted(
-            "  This log only covers plays captured since sync started. "
-            "Lifetime totals need the Spotify export."
-        )
-    )
-    print()
-    return 0
-
-
-# --------------------------------------------------------------------------- #
-# Playback control + voice
-# --------------------------------------------------------------------------- #
-
-LISTENER_PY = HERE / "listen_py.py"         # the only listener, ~140 ms startup
-MIC_CHECK_PS1 = HERE / "mic-check.ps1"          # backend for the `mic` command
 PLAYLIST_CACHE = HERE / "snapshots" / "playlists.json"
-VOICE_PHRASES_FILE = HERE / "snapshots" / "voice-phrases.txt"
 
-VOICE_HELP = [
+COMMAND_HELP = [
     ("playback", ["play", "pause", "stop", "next", "skip", "back", "replay",
                   "play last"]),
-    ("mic", [" / ".join(DEFAULT_WAKE_PHRASES)]
-            + [f"{phrase} <request>" for phrase in DEFAULT_WAKE_PHRASES]
-            + ["stop listening"]),
     ("music", ["play <playlist>", "play liked songs", "play song <title>",
                "play album <name>", "play artist <name>"]),
     ("mix", ["mix <n> <song>", "mix <song> playlist"]),
-    ("history", ["what did i play", "history"]),
     ("undo", ["undo"]),
     ("queue", ["queue <song>", "queue playlist <name>", "queue artist <name>",
                "skip queued", "clear queue"]),
@@ -2212,30 +1967,16 @@ VOICE_HELP = [
 ]
 
 
-def voice_help() -> list:
-    """VOICE_HELP with the mic row built from the activation phrases in force now.
+def command_help() -> list:
+    """The command reference shown by the Cmds button and `commands`."""
+    return [(group, list(examples)) for group, examples in COMMAND_HELP]
 
-    Settings -> Activation Phrases edits those, so the Commands card and
-    `voice --help` must list the user's own phrases, not the built-in pair.
-    """
-    phrases = wake_phrases()
-    rows = []
-    for group, examples in VOICE_HELP:
-        if group == "mic":
-            examples = ([" / ".join(phrases)]
-                        + [f"{phrase} <request>" for phrase in phrases]
-                        + ["stop listening"])
-        rows.append((group, examples))
-    return rows
 
-VOICE_MAP = {
+COMMAND_MAP = {
     "play": "play",
     "resume": "play",
     "pause": "pause",
     # "stop" pauses the song, exactly like "pause" (and its longer forms below).
-    # The microphone has its own phrase: "stop listening" (see below) - phrases
-    # match longest first, so the "stop" inside "stop listening" never fires
-    # pause; "stop" alone never turns voice activation off.
     "stop the music": "pause",
     "stop music": "pause",
     "stop playback": "pause",
@@ -2263,7 +2004,6 @@ VOICE_MAP = {
     "what is playing": "player",
     "shuffle on": "shuffleon",
     "shuffle off": "shuffleoff",
-    "stop listening": "quit",
     "skip queued": "skipqueued",
     "skip the queued song": "skipqueued",
     "remove last queued": "skipqueued",
@@ -2276,110 +2016,45 @@ VOICE_MAP = {
 }
 
 
+def _mmss(ms: int) -> str:
+    seconds = max(0, ms) // 1000
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def cmd_now(args: argparse.Namespace, session: Session) -> int:
+    """Show what the official Spotify player is playing right now."""
+    state = session.request("GET", "/me/player") or {}
+    item = state.get("item") or {}
+    if not item:
+        print("Nothing is playing right now.")
+        return 0
+    total = int(item.get("duration_ms") or 0)
+    progress = int(state.get("progress_ms") or 0)
+    pct = (progress / total * 100) if total else 0
+    artists = ", ".join(a.get("name", "") for a in (item.get("artists") or []))
+    live = bool(state.get("is_playing"))
+    device = (state.get("device") or {}).get("name")
+    print()
+    print(f"  {accent('●')}  {value(item.get('name'))}  {muted('·')}  {muted(artists)}")
+    print(
+        f"     {value(_mmss(progress) + ' / ' + _mmss(total))}"
+        f"  {(ok('playing') if live else warn('paused'))}"
+        f"  {muted('·')}  {value(str(int(pct)) + '%')}"
+        f"  {muted('·')}  {muted(str(device))}"
+    )
+    print()
+    return 0
+
+
 def _current(session: Session) -> tuple[dict, dict]:
     state = session.request("GET", "/me/player") or {}
     return state, (state.get("item") or {})
 
 
-# --------------------------------------------------------------------------- #
-# Client bridge: working with any Spotify client (e.g. Spotifast)
-# --------------------------------------------------------------------------- #
-# Curator drives playback through the Spotify Web API only. Third-party clients
-# built on librespot - Spotifast, for one - accept pause and queue writes but
-# answer 403 "Restriction violated" to play / next / previous / seek / volume.
-# When a player write is refused like that and Spotifast is the client playing
-# here, the same action is handed to Spotifast's own local CLI
-# (`spotifast.exe next`), which talks to the running instance directly. The
-# caller's read-back still decides the ✓ or ✗. Nothing in here runs for the
-# official Spotify client, or when the Web API write simply works.
-SPOTIFAST_EXE = (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Spotifast"
-                 / "spotifast.exe")
-#: Spotify desktop clients `launch` / `window` know about.
-CLIENT_EXES = ("spotify.exe", "spotifast.exe")
-
-
-def _client_to_start() -> tuple:
-    """(exe name, path or None) of the client `launch` should start.
-
-    A client that is already running is never started twice. Otherwise Spotifast
-    is used when its exe is installed, and the official client is opened through
-    its own `spotify:` link handler.
-    """
-    if SPOTIFAST_EXE.exists():
-        return "spotifast.exe", str(SPOTIFAST_EXE)
-    return "spotify.exe", None
-
-
-def _spotifast_verb(method: str, path: str, params: Optional[dict],
-                    body: Optional[dict]) -> Optional[tuple]:
-    """The Spotifast CLI call equal to a Web API player write, or None."""
-    params = params or {}
-    body = body or {}
-    if method == "PUT" and path == "/me/player/play":
-        uri = str(body.get("context_uri") or "")
-        offset = body.get("offset") or {}
-        if offset.get("uri"):
-            uri = str(offset["uri"])          # a track inside its album context
-        if not uri:
-            uris = body.get("uris") or []
-            uri = str(uris[0]) if len(uris) == 1 else ""
-        return ("play-uri", uri) if uri else ("play",)
-    if method == "PUT" and path == "/me/player/pause":
-        return ("pause",)
-    if method == "POST" and path == "/me/player/next":
-        return ("next",)
-    if method == "POST" and path == "/me/player/previous":
-        return ("previous",)
-    if method == "PUT" and path == "/me/player/seek" and "position_ms" in params:
-        return ("seek-to", max(0, int(params["position_ms"]) // 1000))
-    if method == "PUT" and path == "/me/player/volume" and "volume_percent" in params:
-        return ("volume", int(params["volume_percent"]))
-    if method == "PUT" and path == "/me/player/shuffle" and "state" in params:
-        return ("shuffle", "on" if str(params["state"]).lower() == "true" else "off")
-    if method == "PUT" and path == "/me/player/repeat" and "state" in params:
-        return ("repeat", str(params["state"]))
-    return None
-
-
-def _spotifast_active(session: Session) -> bool:
-    """True when Spotifast is running here and plays on the active device."""
-    if not SPOTIFAST_EXE.exists() or "spotifast.exe" not in _running({"spotifast.exe"}):
-        return False
-    try:
-        state = _player_state(session)
-    except SpotifyError:
-        return False
-    return "spotifast" in str((state.get("device") or {}).get("name") or "").casefold()
-
-
-def _spotifast_run(verb: tuple) -> bool:
-    """Run one Spotifast CLI verb; True when the CLI accepted it."""
-    try:
-        done = subprocess.run(
-            [str(SPOTIFAST_EXE), *[str(part) for part in verb]],
-            capture_output=True, timeout=8,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
-
-
 def _player_write(session: Session, method: str, path: str,
                   params: Optional[dict] = None, body: Optional[dict] = None) -> dict:
-    """A Web API player write, with the Spotifast CLI as the fallback on a 403.
-
-    Anything the API accepts - or refuses for another reason (404 no device, 429
-    quota, network) - behaves exactly as `session.request` always has.
-    """
-    try:
-        return session.request(method, path, params=params, body=body)
-    except SpotifyError as exc:
-        if exc.status != 403:
-            raise
-        verb = _spotifast_verb(method, path, params, body)
-        if verb and _spotifast_active(session) and _spotifast_run(verb):
-            return {}
-        raise
+    """A Spotify Web API player write."""
+    return session.request(method, path, params=params, body=body)
 
 
 def _start_playback(session: Session, body: dict) -> None:
@@ -2873,8 +2548,8 @@ def cmd_shuffle(args: argparse.Namespace, session: Session) -> int:
     return 0
 
 
-# Speech arrives as words ("mix twelve [SONG]"), typing as digits ("mix 12
-# [SONG]"), and the amount may come before or after the song. Both are read here.
+# Input may use number words ("mix twelve [SONG]") or digits ("mix 12 [SONG]"),
+# and the amount may come before or after the song. Both are read here.
 NUMBER_WORDS = {
     "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
@@ -2886,7 +2561,7 @@ NUMBER_WORDS = {
 
 
 def _take_number(tokens: list[str]) -> int:
-    """Pop a leading number from `tokens` - digits or spoken words. 0 if none.
+    """Pop a leading number from `tokens` - digits or number words. 0 if none.
 
     Handles "12", "twelve" and "twenty five" (a tens word followed by a unit).
     """
@@ -2909,21 +2584,21 @@ def _take_number(tokens: list[str]) -> int:
 
 
 def _match_phrase(text: str) -> Optional[str]:
-    """Find a command anywhere in the utterance.
+    """Find a command anywhere in the input line.
 
-    Recognition often prefixes garbage ("ququeue iqueue [SONG] by [ARTIST]").
-    We normalise, then look for the last usable match of each argument-taking
-    pattern, because the later occurrence is the clean one.
+    A pasted line may start with stray text ("ququeue iqueue [SONG] by
+    [ARTIST]"). We normalise, then look for the last usable match of each
+    argument-taking pattern, because the later occurrence is the clean one.
     """
     heard = " ".join(str(text).lower().split()).strip(" .,!?;:")
     if not heard:
         return None
-    # Safety net behind STT_PROMPT: Whisper writes a leading "queue" as "q",
-    # "q-" or "cue" ("Q-artist [ARTIST]"). Only rewritten at the start, so a
-    # song genuinely called "Q" in the middle of a phrase is left alone.
+    # A leading "queue" is sometimes written as "q", "q-" or "cue". Only
+    # rewritten at the start, so a song genuinely called "Q" in the middle of
+    # a phrase is left alone.
     heard = re.sub(r"^(?:queue|que|cue|q)[\s,\-:]+(?=\S)", "queue ", heard)
 
-    if re.fullmatch(r"(?:system commands?|commands|show commands|list commands|help)", heard):
+    if re.fullmatch(r"(?:commands|show commands|list commands|help)", heard):
         return "help"
 
     def after(keyword: str) -> Optional[str]:
@@ -2938,7 +2613,7 @@ def _match_phrase(text: str) -> Optional[str]:
         rest = heard[found[-1].end():].strip(" .,!?:;")
         return rest or None
 
-    # mix / undo / history: distinct words, matched before the play rules. A
+    # mix / undo: distinct words, matched before the play rules. A
     # playlist actually called "mix tape" is only at risk when the phrase starts
     # with "mix", which is the trade the command makes.
     started = re.match(r"^mix\s+(.+)$", heard)
@@ -2971,9 +2646,6 @@ def _match_phrase(text: str) -> Optional[str]:
         return "clearqueue"
     if re.search(r"\bundo\b", heard):
         return "undo"
-    if re.search(r"\b(?:history|what did i play|what have i played|played today|recent plays)\b",
-                 heard):
-        return "history"
     # "play song X" is explicit; check it before the replay phrases so a track
     # called "Replay" still plays: song:replay.
     rest = after("play song")
@@ -3027,10 +2699,10 @@ def _match_phrase(text: str) -> Optional[str]:
         return "mute:1"
     if re.search(r"\bunmute\b", heard):
         return "mute:0"
-    if re.search(r"\b(?:system commands?|commands|help)\b", heard):
+    if re.search(r"\b(?:commands|help)\b", heard):
         return "help"
     # plain commands: longest phrase wins, matched on word boundaries anywhere
-    for phrase, action in sorted(VOICE_MAP.items(), key=lambda kv: -len(kv[0])):
+    for phrase, action in sorted(COMMAND_MAP.items(), key=lambda kv: -len(kv[0])):
         if re.search(rf"\b{re.escape(phrase)}\b", heard):
             return action
     return None
@@ -3135,11 +2807,11 @@ FUZZY_MARGIN = 0.02   # ...but only if no *other* title is nearly as close
 def _fuzzy_collection_lookup(query: str, entries: list) -> Optional[tuple[str, str]]:
     """Closest title in the library when no word of the request matches at all.
 
-    Recognition writes "[SONG]" as "[MISHEARD SONG]"; not one token of that appears in
-    "[SONG]", so the exact scorer returns nothing while the titles differ by a
-    single letter. Only a clear winner is accepted: if a *different* title lands
-    within FUZZY_MARGIN of the best, the request is treated as ambiguous rather
-    than quietly playing the wrong song.
+    A mistyped title ("[MISHEARD SONG]") can share no word with "[SONG]", so the
+    exact scorer returns nothing while the titles differ by a single letter. Only
+    a clear winner is accepted: if a *different* title lands within FUZZY_MARGIN
+    of the best, the request is treated as ambiguous rather than quietly playing
+    the wrong song.
 
     A shared-bigram index narrows the 15k-title scan to a few hundred candidates
     before SequenceMatcher runs, so the fallback is ~15 ms instead of ~450 ms.
@@ -3215,9 +2887,8 @@ def _collection_lookup(text: str, fuzzy: bool = False) -> Optional[tuple[str, st
     `fuzzy` is only set for explicit "play/queue <song>" requests: there a near
     miss is worth correcting, while for a stray phrase it would be guessing.
 
-    Recognition mangles titles; matching against the library is far more
-    forgiving than a raw catalog search, and it can only offer songs the user
-    already has.
+    Library matching is far more forgiving than a raw catalog search for a
+    partially remembered title, and it can only offer songs the user already has.
     """
     query = str(text).strip()
     if len(query) < 4 or query.lower() in {"the", "and", "this", "that", "play", "what", "with"}:
@@ -3285,15 +2956,14 @@ def _playlist_index(session: Session) -> list:
     return pairs
 
 
-def _refresh_voice_phrases(session: Session) -> int:
-    """Write the playlist names the listener should be able to hear."""
+def _refresh_playlist_cache(session: Session) -> int:
+    """Cache the user's playlist names for fast local name matching."""
     pairs = _playlist_index(session)
     PLAYLIST_CACHE.parent.mkdir(parents=True, exist_ok=True)
     PLAYLIST_CACHE.write_text(
         json.dumps([{"name": n, "id": i} for n, i in pairs], ensure_ascii=False, indent=1),
         encoding="utf-8",
     )
-    VOICE_PHRASES_FILE.write_text("\n".join(n for n, _ in pairs), encoding="utf-8")
     return len(pairs)
 
 
@@ -3569,173 +3239,9 @@ def _play_context_search(session: Session, kind: str, name: str) -> str:
     return _started(session, f"playing {kind} {found.get('name')}")
 
 
-_JOB_HANDLE = None
-_JOB_K32 = None
-
-
-def _listener_job():
-    """A job object that kills the listener when this process dies.
-
-    Without it, a crash or a closed console leaves `listen.ps1` running and
-    holding the microphone, which makes every later session silent.
-    """
-    global _JOB_HANDLE, _JOB_K32
-    if _JOB_HANDLE is not None:
-        return _JOB_HANDLE, _JOB_K32
-    import ctypes
-    from ctypes import wintypes
-
-    class IO_COUNTERS(ctypes.Structure):
-        _fields_ = [(n, ctypes.c_ulonglong) for n in
-                    ("ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
-                     "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
-
-    class BASIC_LIMITS(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong),
-                    ("PerJobUserTimeLimit", ctypes.c_longlong),
-                    ("LimitFlags", wintypes.DWORD),
-                    ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t),
-                    ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t),
-                    ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD)]
-
-    class EXTENDED_LIMITS(ctypes.Structure):
-        _fields_ = [("BasicLimitInformation", BASIC_LIMITS),
-                    ("IoInfo", IO_COUNTERS),
-                    ("ProcessMemoryLimit", ctypes.c_size_t),
-                    ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    job = k32.CreateJobObjectW(None, None)
-    if not job:
-        return None, k32
-    info = EXTENDED_LIMITS()
-    info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
-    k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
-    _JOB_HANDLE, _JOB_K32 = job, k32
-    return job, k32
-
-
-def _attach_to_job(proc: subprocess.Popen) -> None:
-    try:
-        job, k32 = _listener_job()
-        if job:
-            k32.AssignProcessToJobObject(job, int(proc._handle))  # noqa: SLF001
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _start_listener(
-    device: int = 2,
-    auto: bool = True,
-    control: Optional[Path] = None,
-    threshold: int = 900,
-    silence_ms: int = 450,
-    min_speech_ms: int = 150,     # one syllable ("play") is ~200-250 ms
-    buffer_seconds: int = 8,
-    emit_wav: bool = False,
-) -> subprocess.Popen:
-    """Start the Python listener. It reaches READY in ~140 ms and keeps a pre-roll.
-
-    The old PowerShell listener is gone: nothing ever used its trigger-file mode,
-    and the Python one covers push-to-talk and voice-activity detection.
-    """
-    if not LISTENER_PY.exists():
-        raise PlanError(f"missing {LISTENER_PY.name}")
-    args = [sys.executable, str(LISTENER_PY), "--device", str(device),
-            "--seconds", str(buffer_seconds), "--threshold", str(threshold),
-            "--silence-ms", str(silence_ms), "--min-speech-ms", str(min_speech_ms)]
-    if auto:
-        args.append("--auto")
-    if control:
-        args += ["--control", str(control)]
-    if emit_wav:
-        args.append("--emit-wav")
-    proc = subprocess.Popen(
-        args,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,      # surface listener errors instead of losing them
-        stdin=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    _attach_to_job(proc)
-    return proc
-
-
 # --------------------------------------------------------------------------- #
-# Mixes, history, undo, skips
+# Mixes, queue and undo
 # --------------------------------------------------------------------------- #
-
-SKIPS_PATH = HERE / "snapshots" / "skips.jsonl"
-
-
-def _read_log(path: Path) -> list[dict]:
-    """Every parsable row of a jsonl log; bad lines are skipped, not fatal."""
-    if not path.exists():
-        return []
-    rows: list[dict] = []
-    try:
-        with path.open(encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-    except OSError:
-        return []
-    return rows
-
-
-def recent_plays(limit: int = 8) -> list[dict]:
-    """Newest entries from the local play log (written by `sync`)."""
-    return _read_log(PLAYS_PATH)[-limit:][::-1]
-
-
-def describe_play(row: dict) -> str:
-    """One 'HH:MM  title - artist' line for the history list."""
-    stamp = str(row.get("end_time") or "")[11:16]
-    artists = ", ".join(row.get("artists") or [])
-    title = row.get("title") or "?"
-    return f"{stamp}  {title} - {artists}" if artists else f"{stamp}  {title}"
-
-
-def log_skip(entry: dict) -> None:
-    """Record a track the user abandoned well before its end."""
-    try:
-        SKIPS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with SKIPS_PATH.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
-
-
-def skip_report(limit: int = 10) -> list[str]:
-    """Lines like '4 skips / 9 plays - Title - Artist', worst offenders first."""
-    skips: dict[str, int] = {}
-    for row in _read_log(SKIPS_PATH):
-        title = str(row.get("title") or "?")
-        artists = ", ".join(row.get("artists") or [])
-        skips[f"{title} - {artists}" if artists else title] = skips.get(
-            f"{title} - {artists}" if artists else title, 0) + 1
-    plays: dict[str, int] = {}
-    for row in _read_log(PLAYS_PATH):
-        title = str(row.get("title") or "?")
-        artists = ", ".join(row.get("artists") or [])
-        plays[f"{title} - {artists}" if artists else title] = plays.get(
-            f"{title} - {artists}" if artists else title, 0) + 1
-    ranked = sorted(skips.items(), key=lambda pair: (-pair[1], -plays.get(pair[0], 0)))
-    return [f"{count} skips / {plays.get(label, 0)} plays - {label}"
-            for label, count in ranked[:limit]]
 
 
 def _me_id(session: Session) -> str:
@@ -3772,7 +3278,7 @@ def _song_key(rec: dict) -> tuple:
 
 
 def _same_song(a: dict, b: dict) -> bool:
-    """True when two library records are the same song to the listener.
+    """True when two library records are the same song to the user.
 
     Same normalized title and primary artist. Length is deliberately NOT
     compared: the same recording drifts by a few seconds between releases (a
@@ -3802,7 +3308,7 @@ def mix_candidates(seed_text: str, count: int = 20) -> "tuple[str, list[str]]":
     """
     tracks = _collection_tracks()
     if not tracks:
-        raise PlanError("no library snapshot yet - run: py -3 curator.py sync")
+        raise PlanError("no library snapshot yet - run: py -3 curator.py collect")
     found = _collection_lookup(seed_text, fuzzy=True)
     if not found:
         raise PlanError(f"no song in your library matched {seed_text!r}")
@@ -3841,36 +3347,6 @@ def mix_candidates(seed_text: str, count: int = 20) -> "tuple[str, list[str]]":
         if len(uris) >= wanted:
             break
         take(uri)
-
-    if len(uris) < wanted:
-        # Thin by artist? Widen to artists the user actually listens to alongside
-        # the seed: whatever shares a playlist (the play log records the context)
-        # with any of the seed's artists. No extra API call, and it is real
-        # listening behaviour rather than a genre guess.
-        contexts = {row.get("context") for row in _read_log(PLAYS_PATH)
-                    if row.get("context")
-                    and {str(a).casefold() for a in (row.get("artists") or [])} & seed_artists}
-        neighbours: dict[str, int] = {}
-        if contexts:
-            for row in _read_log(PLAYS_PATH):
-                if row.get("context") in contexts:
-                    for artist in {str(a).casefold() for a in (row.get("artists") or [])}:
-                        if artist not in seed_artists:
-                            neighbours[artist] = neighbours.get(artist, 0) + 1
-        if neighbours:
-            extra: list[tuple[int, bool, int, str]] = []
-            for uri, rec in tracks.items():
-                if not uri.startswith("spotify:track:") or uri == seed_uri:
-                    continue
-                weight = sum(neighbours.get(str(a).casefold(), 0)
-                             for a in (rec.get("artists") or []))
-                if weight:
-                    extra.append((weight, uri in liked, -rank.get(uri, 10 ** 6), uri))
-            extra.sort(reverse=True)
-            for *_rest, uri in extra:
-                if len(uris) >= wanted:
-                    break
-                take(uri)
 
     if len(uris) < wanted:
         # Last resort so the playlist is never a 2-song stub: the user's most
@@ -3998,17 +3474,6 @@ def clear_queue(session: Session, limit: int = 25) -> str:
                  confirmed)
 
 
-def cmd_skips(args: argparse.Namespace, session: Optional[Session] = None) -> int:
-    """The songs this listener walks away from most often."""
-    rows = skip_report(12)
-    if not rows:
-        print("  no skips logged yet - the curator records one when a track is")
-        print("  abandoned before 85% and the next song starts")
-        return 0
-    say_title("skips", f"{len(rows)} tracks")
-    for row in rows:
-        print(f"  {value(row)}")
-    return 0
 
 
 def cmd_backup(args: argparse.Namespace, session: Optional[Session] = None) -> int:
@@ -4018,6 +3483,13 @@ def cmd_backup(args: argparse.Namespace, session: Optional[Session] = None) -> i
         note = "-" + re.sub(r"[^A-Za-z0-9_-]+", "", args.note)[:24]
     dest = BACKUP_DIR / f"code-{time.strftime('%Y%m%d-%H%M%S')}{note}.zip"
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - BACKUP_KEEP_DAYS * 86400
+    for old in BACKUP_DIR.glob("code-*.zip"):
+        try:
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+        except OSError:
+            pass
     count = 0
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as bundle:
         for pattern in ("*.py", "*.ps1", "*.md"):
@@ -4171,11 +3643,10 @@ def download_update(repo: str = UPDATE_REPO, branch: str = UPDATE_BRANCH,
 # The updater only ever writes files that are in the archive AND allowed here;
 # nothing outside the archive is touched and nothing is ever deleted.
 UPDATE_PROTECTED_FILES = {
-    "curator/config.json",                 # settings, Client ID, mic, hold key
+    "curator/config.json",                 # settings and Client ID
     "curator/.curator_token.json",         # Spotify login token
     "curator/.spotify_token.json",         # ...and the pre-rename token name
     "curator/appearance.json",             # the theme
-    "curator/toastify-watch.ps1",          # personal launcher script
     "AGENT_NOTES.md",
     ".curator-clean-copy",
 }
@@ -4282,9 +3753,7 @@ def cmd_update(args: argparse.Namespace, session: Optional[Session] = None) -> i
 
 
 def cmd_doctor(args: argparse.Namespace, session: Optional[Session] = None) -> int:
-    """Check everything the curator needs, and name the fix for anything missing."""
-    import ctypes          # only the mic probe needs it; keeps module import light
-
+    """Check everything Curator needs, and name the fix for anything missing."""
     say_title("doctor", "setup check")
     problems = 0
 
@@ -4298,31 +3767,19 @@ def cmd_doctor(args: argparse.Namespace, session: Optional[Session] = None) -> i
     check(f"windows {version.major}.{version.minor} build {version.build}",
           version.major >= 10, "Windows 10 or newer is required")
     check(f"python {sys.version.split()[0]}", sys.version_info >= (3, 10), "need 3.10+")
-    for module, fix in (("faster_whisper", "py -3 -m pip install --no-deps faster-whisper==1.2.1"),
-                        ("PIL", "py -3 -m pip install pillow")):
+    for module, fix in (("PIL", "py -3 -m pip install pillow"),):
         try:
             __import__(module)
             good = True
         except ImportError:
             good = False
         check(f"import {module}", good, fix)
-    check("listener listen_py.py", LISTENER_PY.exists(), "restore it from a backup")
     try:
         config = load_config()
         check("config.json", True)
     except Exception as exc:  # noqa: BLE001
         config = {}
         check("config.json", False, str(exc)[:60])
-    device = int(config.get("mic_device", 0))
-    try:
-        devices = int(ctypes.windll.winmm.waveInGetNumDevs())
-        check(f"microphones ({devices} found, using {device})", devices > device, "set mic_device")
-    except Exception as exc:  # noqa: BLE001
-        check("microphone probe", False, f"{type(exc).__name__}: {exc}"[:60])
-    model = str((config.get("local_stt") or {}).get("model") or "tiny.en")
-    cache = Path(os.environ.get("USERPROFILE", "")) / ".cache" / "huggingface" / "hub"
-    check(f"whisper model {model}", any(cache.glob(f"models--*faster-whisper-{model}*")),
-          "it downloads on first use")
     if session is None:
         try:
             session = Session(config)
@@ -4349,553 +3806,6 @@ def cmd_doctor(args: argparse.Namespace, session: Optional[Session] = None) -> i
     print(f"  {value(str(problems) + ' problem(s)')}" if problems else f"  {ok('all good')}")
     print()
     return 0 if not problems else 1
-
-
-def cmd_voice(args: argparse.Namespace, session: Session) -> int:
-    """Setup check and keyboard mode. Live listening lives in cmd_voice_manual."""
-    if getattr(args, "check", False):
-        say_title("voice", "setup check")
-        print(f"  {ok('✓')} listener  {muted(LISTENER_PY.name)}")
-        print(f"  {ok('✓')} python    {muted(sys.executable)}")
-        print()
-        return 0
-
-    print(f"  {muted('type a phrase — blank line quits')}")
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            break
-        action = _match_phrase(line)
-        if not action:
-            print(f"  {muted(line)}  {muted('·')}  {muted('no match')}")
-        elif action == "close":
-            return 0
-        elif action == "player":
-            cmd_player(args, session)
-        elif action.startswith("play:"):
-            print(f"  {_play_named(session, action[5:])}")
-        elif action.startswith("song:"):
-            print(f"  {_play_song(session, action[5:])}")
-        elif action.startswith("queue:"):
-            print(f"  {_queue_song(session, action[6:])}")
-        else:
-            print(f"  {_do(action, session)}")
-    return 0
-
-
-_WHISPER = {"model": None, "name": None, "warmed": None}
-_WHISPER_LOCK = threading.Lock()   # preload and the first clip share one load
-
-# Whisper renders "queue" as "Q", "Q-" or "cue" when it has no context, which
-# broke "queue artist [ARTIST]" and "queue playlist [PLAYLIST]" outright.
-# Priming it with the command vocabulary fixes those with no added latency
-# (measured: 3/3 queue phrases recovered, 0.30 s vs 0.31 s per clip, and no
-# hallucinated commands on 6 s of pure silence or room noise).
-STT_PROMPT = (
-    "play, pause, resume, next, back, skip, queue, queue song, queue playlist, "
-    "queue artist, play song, play album, play artist, play liked songs, volume, "
-    "louder, quieter, mute, unmute, repeat, shuffle, like this, unlike this, "
-    "what is playing, system command, hey spotify, stop, stop listening"
-)
-
-
-def _load_whisper_locked(name: str):
-    """Load the model while the caller already holds `_WHISPER_LOCK`."""
-    if _WHISPER["model"] is None or _WHISPER["name"] != name:
-        from faster_whisper import WhisperModel  # noqa: PLC0415
-
-        print(f"  {muted(f'loading whisper-{name}…')}")
-        # 8 threads was the sweet spot on a 16-core CPU (374 ms vs 455 ms
-        # with the default); more threads than that made a short clip slower.
-        threads = min(8, max(1, os.cpu_count() or 4))
-        _WHISPER["model"] = WhisperModel(name, device="cpu", compute_type="int8",
-                                         cpu_threads=threads)
-        _WHISPER["name"] = name
-        _WHISPER["warmed"] = None      # new model: first inference is cold again
-    return _WHISPER["model"]
-
-
-def _load_whisper(name: str):
-    """The faster-whisper model for `name`, loaded at most once even from many threads.
-
-    preload_local_stt() starts the load in the background at launch; a clip that
-    arrives while that load is still running waits here on the same lock instead
-    of loading a second copy of the model.
-    """
-    with _WHISPER_LOCK:
-        return _load_whisper_locked(name)
-
-
-def _warm_local_stt(name: str) -> None:
-    """Load the model and run one tiny silent inference under the model lock.
-
-    Loading alone leaves the first real decode paying buffer/kernel warm-up. A
-    half-second silent pass runs at launch in the background (ignored output),
-    so the first spoken clip is as fast as every later one. If anything goes
-    wrong the preload stays best-effort - the first clip simply loads it itself.
-    """
-    with _WHISPER_LOCK:
-        model = _load_whisper_locked(name)
-        if _WHISPER.get("warmed") == name:
-            return
-        try:
-            import numpy as np  # noqa: PLC0415
-
-            silence = np.zeros(8000, dtype=np.float32)      # 0.5 s at 16 kHz
-            segments, _info = model.transcribe(
-                silence, language="en", beam_size=1, vad_filter=False,
-                without_timestamps=True, condition_on_previous_text=False)
-            for _segment in segments:
-                pass
-        except Exception:  # noqa: BLE001 - warm-up is best-effort
-            return
-        _WHISPER["warmed"] = name
-
-
-def preload_local_stt(config: dict) -> None:
-    """Load and warm the model in the background so the first command isn't slow."""
-    cfg = config.get("local_stt") or {}
-    if not cfg.get("enabled"):
-        return
-    name = str(cfg.get("model") or RECOMMENDED_MODEL)
-
-    def load() -> None:
-        try:
-            _warm_local_stt(name)
-        except Exception as exc:  # noqa: BLE001 - best effort; a real clip reports the error
-            print(f"  local stt preload failed: {type(exc).__name__}: {str(exc)[:120]}")
-
-    threading.Thread(target=load, daemon=True).start()
-
-
-def hotword_titles(limit: int = 6) -> str:
-    """The user's own most-played titles, to bias the recognizer towards them.
-
-    Whisper mishears unfamiliar titles when the audio is even slightly noisy
-    ("[SONG]" came back as "[MISHEARD SONG]", and under heavier noise as "play [MISHEARD SONG]"). Priming it with the songs this listener actually plays fixes that
-    at the source - measured on a noisy clip: base prompt "play [MISHEARD SONG]", with
-    the title in the prompt "play, [SONG]".
-    """
-    tracks = _collection_tracks()
-    if not tracks:
-        return ""
-    ranked = sorted(_COLLECTION["rank"].items(), key=lambda pair: pair[1])[:limit]
-    titles: list[str] = []
-    seen: set[str] = set()
-    for uri, _position in ranked:
-        title = str((tracks.get(uri) or {}).get("title") or "").strip()
-        key = title.casefold()
-        if title and key not in seen:
-            seen.add(key)
-            titles.append(title)
-    return ", ".join(titles)
-
-
-#: Words that may come before "spotify" and still be the catchphrase.
-_WAKE_FILLERS = ("hey", "hay", "hi", "he", "a", "ay", "uh", "oh", "ok", "okay",
-                 "yeah", "yo", "um", "so", "and")
-
-
-def _sound_key(text: str) -> str:
-    """A crude sound-alike key: "spot if I", "spodify" and "Spotify" all give "sptf".
-
-    Lowercase letters only; "ph" reads as "f", d and t are the same sound (the
-    American flap in "spodify"), doubled letters collapse and every vowel except
-    a leading one is dropped. Used only to recognise the built-in wake words
-    ("hey spotify" / "system command") while they are configured, never for
-    song titles or custom phrases.
-    """
-    letters = re.sub(r"[^a-z]", "", str(text).lower()).replace("ph", "f").replace("d", "t")
-    letters = re.sub(r"(.)\1+", r"\1", letters)
-    return letters[:1] + re.sub(r"[aeiouy]", "", letters[1:])
-
-
-#: Sound keys of the filler words (see _sound_key), derived so they cannot drift.
-_FILLER_KEYS = {_sound_key(word) for word in _WAKE_FILLERS}
-
-#: Sound keys of the two built-in phrases. The fuzzy scans in split_wake only run
-#: while the matching built-in phrase is still one of the configured phrases.
-_SYSTEM_SOUND = _sound_key("system command")
-_SPOTIFY_SOUND = _sound_key("hey spotify")
-
-
-def normalize_wake_phrase(text) -> str:
-    """One activation phrase, cleaned: lower-case, single spaces, trimmed.
-
-    Empty when it cannot wake anything (fewer than two letters or digits: "",
-    " ", "a", "??").
-    """
-    phrase = " ".join(str(text or "").lower().replace(",", " ").split())
-    phrase = phrase.strip(" .-!?:;'\"")
-    if sum(char.isalnum() for char in phrase) < 2:
-        return ""
-    return phrase[:40]
-
-
-def _wake_phrase_regex(phrases) -> "re.Pattern":
-    """One pattern matching any of `phrases` the way a transcript writes them.
-
-    Case-blind; a comma or space between the words ("Hey, Spotify!"), a plural
-    last word ("system commands") and run-together words ("heyspotify") all
-    match. Longest phrase first, so "hey spotify" wins over a shorter "hey".
-    """
-    alternatives = []
-    for phrase in sorted(phrases, key=lambda item: len(str(item)), reverse=True):
-        words = [re.escape(word) for word in re.findall(r"[^\W_]+", str(phrase).lower())]
-        if not words:
-            continue
-        words[-1] += "s?"                 # escaped first, so the ? stays a quantifier
-        alternatives.append(r"[\s,]*".join(words))
-    if not alternatives:
-        return re.compile(r"(?!x)x")          # matches nothing
-    return re.compile(r"\b(?:" + "|".join(alternatives) + r")\b", re.IGNORECASE)
-
-
-#: Activation phrases in force; (re)set by set_wake_phrases (load_config and
-#: Settings -> Activation Phrases). The built-in pair applies until one does.
-_WAKE_PHRASES: tuple = tuple(DEFAULT_WAKE_PHRASES)
-#: Shared with the GUI: any configured activation phrase, as a transcript writes it.
-WAKE_RE = _wake_phrase_regex(_WAKE_PHRASES)
-#: Fuzzy sound-alike scans for the built-ins, on while that phrase is configured.
-_FUZZY_SYSTEM = True
-_FUZZY_SPOTIFY = True
-
-
-def wake_phrases() -> list:
-    """The activation phrases in force right now, in the order they were saved."""
-    return list(_WAKE_PHRASES)
-
-
-def set_wake_phrases(phrases) -> list:
-    """Install the activation phrases (up to MAX_WAKE_PHRASES) and return them.
-
-    Each is cleaned by normalize_wake_phrase, de-duplicated case-blind, and
-    anything past the third is dropped. A list with nothing usable brings the
-    defaults back, so the mic can never be left with no way to wake it.
-    """
-    global WAKE_RE, _WAKE_PHRASES, _FUZZY_SYSTEM, _FUZZY_SPOTIFY
-    if isinstance(phrases, str):
-        phrases = [phrases]
-    cleaned: list = []
-    for item in phrases or ():
-        phrase = normalize_wake_phrase(item)
-        if phrase and phrase not in cleaned:
-            cleaned.append(phrase)
-    cleaned = cleaned[:MAX_WAKE_PHRASES] or list(DEFAULT_WAKE_PHRASES)
-    _WAKE_PHRASES = tuple(cleaned)
-    WAKE_RE = _wake_phrase_regex(_WAKE_PHRASES)
-    keys = [_sound_key(phrase) for phrase in _WAKE_PHRASES]
-    _FUZZY_SYSTEM = any(key.startswith(_SYSTEM_SOUND) for key in keys)
-    _FUZZY_SPOTIFY = any(key.endswith("sptf") for key in keys)
-    return cleaned
-
-
-def stt_prompt() -> str:
-    """STT_PROMPT plus any custom activation phrases, for Whisper's initial prompt.
-
-    The built-in pair is already in STT_PROMPT. Priming Whisper with a user's own
-    phrase is what lets it recognise "hey jarvis" at all.
-    """
-    base = _norm(STT_PROMPT)
-    extra = [phrase for phrase in _WAKE_PHRASES if _norm(phrase) not in base]
-    return STT_PROMPT + (", " + ", ".join(extra) if extra else "")
-
-
-#: What may follow "spot" in a real mis-hearing of "spotify": the "i-f" tail.
-#: "spot of" leaves "of", "spotted" leaves "et", "spiteful" has no spot start.
-_SPOTIFY_TAIL_RE = re.compile(r"[ia]?f[iy]?")
-
-
-def _wake_letters(text: str) -> str:
-    """Lower-case a-z only, ph read as f, d read as t, doubled letters collapsed."""
-    letters = re.sub(r"[^a-z]", "", str(text).lower()).replace("ph", "f").replace("d", "t")
-    return re.sub(r"(.)\1+", r"\1", letters)
-
-
-def _looks_like_spotify(letters: str) -> bool:
-    """True when `letters` has the "spot-i-f" shape of the word spotify.
-
-    Covers the real recognizer spellings: spotify, spotifi, spotiphy, "spot if I"
-    (spotifi), "spot a fi" (spotafi), spodify (d read as t -> spotify). The old
-    s-p-t-f consonant-skeleton test also accepted ordinary phrases and woke the
-    mic on them: "a spot of tea" (spotof), "spit of rain", "spotted", "spite".
-    Those leave something other than the short i-f tail after "spot".
-    """
-    if not letters.startswith("spot"):
-        return False
-    tail = letters[4:]
-    return bool(tail) and _SPOTIFY_TAIL_RE.fullmatch(tail) is not None
-
-
-def _wake_is_spotify(joined: str) -> bool:
-    """True when the letters sound like "spotify" (optionally after a filler)."""
-    letters = _wake_letters(joined)
-    if _looks_like_spotify(letters):
-        return True
-    for filler in _WAKE_FILLERS:
-        if letters.startswith(filler) and len(letters) > len(filler):
-            if _looks_like_spotify(letters[len(filler):]):
-                return True
-    return False
-
-
-def split_wake(text: str) -> Optional[tuple]:
-    """Split an utterance around a wake phrase: (before, request), or None.
-
-    "hey spotify play [SONG]" -> ("", "play [SONG]"); "system command" ->
-    ("", ""); "play spotify playlist" -> None (a bare "spotify" only counts at
-    the start of what was said). The configured activation phrases (default
-    "system command", "hey spotify"; Settings -> Activation Phrases) go through
-    WAKE_RE. For the built-in two, while still configured, a sound-alike scan
-    then catches what speech recognition actually writes down for them: "hey
-    spotifi", "hey spot if I", "a spotify", "spodify", "heyspotify", "hey
-    spot" and a clipped first syllable ("spotify ...", "spotify play [SONG]"),
-    plus "systems command" / "system comand". Custom phrases match as heard
-    (case, punctuation, spacing and a plural last word aside).
-    """
-    low = " ".join(str(text).lower().split())
-    match = WAKE_RE.search(low)
-    if match:
-        before = low[:match.start()].strip(" ,.-!?:")
-        after = low[match.end():].strip(" ,.-!?:")
-        return before, after
-    tokens = list(re.finditer(r"[a-z0-9']+", low))
-    if not tokens:
-        return None
-
-    def split_at(first: int, last: int) -> tuple:
-        before = low[:tokens[first].start()].strip(" ,.-!?:")
-        after = low[tokens[last].end():].strip(" ,.-!?:")
-        return before, after
-
-    # "system command(s)": tolerance for systems / sistem / comand / one word.
-    # Only while "system command" is still a configured phrase - a custom set
-    # that dropped it must not wake on it.
-    if _FUZZY_SYSTEM:
-        for index, token in enumerate(tokens):
-            key = _sound_key(token.group(0))
-            if key.startswith("sstmcmnt"):
-                return split_at(index, index)
-            if key in ("sstm", "sstms") and index + 1 < len(tokens):
-                nxt = _sound_key(tokens[index + 1].group(0))
-                if nxt in ("cmnt", "cmnts"):
-                    return split_at(index, index + 1)
-
-    # "hey spotify" and its sound-alikes: only at the start of the utterance,
-    # so ordinary speech that merely mentions Spotify never activates the mic;
-    # only while "hey spotify" is still a configured phrase.
-    for start in range(len(tokens) if _FUZZY_SPOTIFY else 0):
-        if start and _sound_key(tokens[start].group(0)) not in _FILLER_KEYS:
-            break
-        joined = ""
-        for end in range(start, min(start + 4, len(tokens))):
-            joined += tokens[end].group(0)
-            if len(joined) > 16:
-                break
-            hit = _wake_is_spotify(joined)
-            if not hit and end == start + 1:
-                # "hey spot": a clipped "spotify" right after a real hey-word.
-                # The second word must be a "spot..." form: a bare s-p-t
-                # skeleton also caught "hey speed", "hey spit", "he sped",
-                # "hi speed" and "hey spout", then ran the rest as a command.
-                first = tokens[start].group(0).lower()
-                second = tokens[end].group(0).lower()
-                hit = (re.fullmatch(r"h[ae]y+", first) is not None
-                       and _wake_letters(second) in ("spot", "spots", "spoti", "spoty"))
-            if hit:
-                # "spot if i" hits on "spot if"; take the dangling "i" too
-                while end + 1 < len(tokens) and len(joined) < 16:
-                    wider = joined + tokens[end + 1].group(0)
-                    if not _wake_is_spotify(wider):
-                        break
-                    joined, end = wider, end + 1
-                return split_at(start, end)
-    return None
-
-
-def _prompt_echo(text: str, prompt: str = STT_PROMPT) -> bool:
-    """True when a transcript is really the prompt being read back.
-
-    Whisper echoes its `initial_prompt` when the clip is mostly noise - at heavy
-    noise the plain command prompt produced "play, resume, play, resume,", which
-    the matcher would happily act on. Only a four-token-plus line made entirely
-    of the fixed command vocabulary counts as an echo.
-
-    Two things must never be mistaken for an echo:
-      * anything containing a wake phrase ("system command ..." or "hey
-        spotify ...") - that is a deliberate request, and dropping it is why
-        "system command play [SONG]" used to vanish whenever "[SONG]" was in
-        the hotwords;
-      * hotword song titles - those are content, not prompt noise, so the check
-        uses STT_PROMPT's vocabulary rather than the augmented prompt.
-    """
-    if WAKE_RE.search(str(text)):
-        return False
-    words = _norm(text).split()
-    if len(words) < 4:
-        return False
-    allowed = set(_norm(STT_PROMPT).split())
-    return all(word in allowed for word in words)
-
-
-def _clip_samples(wav: Path):
-    """16 kHz mono 16-bit PCM WAV -> float32 samples, or None for any other format.
-
-    faster-whisper decodes a file path through PyAV, which costs ~34 ms for a
-    2.8 s clip. The listener already writes exactly 16 kHz mono 16-bit PCM, so
-    reading those bytes directly hands the model the identical samples
-    (measured: diff 0.0 vs decode_audio) and skips the decode.
-    """
-    try:
-        import wave  # noqa: PLC0415
-        import numpy as np  # noqa: PLC0415
-        with wave.open(str(wav), "rb") as handle:
-            if (handle.getnchannels(), handle.getsampwidth(), handle.getframerate(),
-                    handle.getcomptype()) != (1, 2, 16000, "NONE"):
-                return None
-            raw = handle.readframes(handle.getnframes())
-    except Exception:  # noqa: BLE001 - anything unusual goes through the path decode
-        return None
-    if not raw:
-        return None
-    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-
-
-def _local_transcribe(wav: Path, config: dict,
-                      extra_prompt: str = "") -> Optional[str]:
-    """Offline transcription with faster-whisper. Free, no account, no upload."""
-    cfg = config.get("local_stt") or {}
-    if not cfg.get("enabled"):
-        return None
-    name = str(cfg.get("model") or RECOMMENDED_MODEL)
-    try:
-        model = _load_whisper(name)
-    except ImportError:
-        print(f"  {warn('local stt')}  {muted('faster-whisper is not installed')}")
-        return None
-    except Exception as exc:  # noqa: BLE001 - download or load failure
-        print(f"  {warn('local stt')}  {muted(str(exc)[:120])}")
-        return None
-    prompt = stt_prompt() + (", " + extra_prompt.strip()[:160] if extra_prompt else "")
-    samples = _clip_samples(Path(wav))       # skip the PyAV decode for our own clips
-    try:
-        segments, _info = model.transcribe(
-            samples if samples is not None else str(wav),
-            language="en",
-            beam_size=1,
-            vad_filter=False,
-            without_timestamps=True,
-            condition_on_previous_text=False,
-            initial_prompt=prompt,
-        )
-        text = " ".join(seg.text.strip() for seg in segments).strip()
-        if text and _prompt_echo(text, prompt):
-            return None                    # noise read back as the prompt
-    except Exception as exc:  # noqa: BLE001
-        print(f"  {warn('local stt')}  {muted(str(exc)[:120])}")
-        return None
-    return text or None
-
-
-def _cloud_transcribe(wav: Path, config: dict,
-                      extra_prompt: str = "") -> Optional[str]:
-    """One POST to the transcription endpoint. Returns text, or None if unavailable."""
-    cfg = config.get("cloud_stt") or {}
-    key = str(cfg.get("api_key") or "").strip()
-    if not key:
-        return None
-    model = str(cfg.get("model") or "whisper-1")
-    prompt = stt_prompt() + (", " + extra_prompt.strip()[:160] if extra_prompt else "")
-    try:
-        audio = wav.read_bytes()
-    except OSError:
-        return None
-    if not audio:
-        return None
-
-    boundary = "----curator" + secrets.token_hex(8)
-    body = b"".join(
-        [
-            f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n{model}\r\n'.encode(),
-            f'--{boundary}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\njson\r\n'.encode(),
-            (
-                f'--{boundary}\r\nContent-Disposition: form-data; name="prompt"'
-                f'\r\n\r\n{prompt}\r\n'
-            ).encode(),
-            (
-                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
-                f'filename="{wav.name}"\r\nContent-Type: audio/wav\r\n\r\n'
-            ).encode(),
-            audio,
-            b"\r\n",
-            f"--{boundary}--\r\n".encode(),
-        ]
-    )
-    request = urllib.request.Request(
-        "https://api.openai.com/v1/audio/transcriptions",
-        data=body,
-        headers={
-            "Authorization": f"Bearer {key}",
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        text = str(payload.get("text") or "").strip()
-        return text or None
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:120]
-        print(f"  {warn('cloud stt')}  {muted(f'{exc.code}: {detail}')}")
-        return None
-    except urllib.error.URLError as exc:
-        print(f"  {warn('cloud stt')}  {muted(str(exc.reason))}")
-        return None
-
-
-def cmd_mic(args: argparse.Namespace, session: Optional[Session] = None) -> int:
-    """Speak for a few seconds and see whether SAPI receives any audio at all."""
-    if not MIC_CHECK_PS1.exists():
-        raise PlanError(f"missing {MIC_CHECK_PS1.name}")
-    powershell = os.path.join(
-        os.environ.get("SystemRoot", r"C:\Windows"),
-        "System32", "WindowsPowerShell", "v1.0", "powershell.exe",
-    )
-    seconds = str(getattr(args, "seconds", 6))
-    say_title("microphone", f"{seconds}s test")
-    print(f"  {muted('speak normally now…')}")
-    print()
-    try:
-        out = subprocess.run(
-            [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(MIC_CHECK_PS1), "-Seconds", seconds],
-            capture_output=True, text=True, timeout=int(seconds) + 30, encoding="utf-8", errors="replace",
-        ).stdout
-    except subprocess.TimeoutExpired:
-        raise PlanError("the microphone test did not finish") from None
-
-    vals = dict(
-        line.split("=", 1) for line in out.splitlines() if "=" in line and not line.startswith(" ")
-    )
-    heard = vals.get("HEARD", "").strip()
-    matches = int(float(vals.get("MATCHES", "0") or 0))
-    device = vals.get("DEVICE", "unknown").strip()
-    device_comm = vals.get("DEVICE_COMM", "").strip()
-
-    print(f"  {muted('sapi input    ')}  {value(device)}")
-    if device_comm and device_comm != device:
-        print(f"  {muted('comms input   ')}  {muted(device_comm)}")
-    m = f"{matches} match" if matches == 1 else f"{matches} matches"
-    print(f"  {muted('recognised    ')}  {value(m)}")
-    if heard:
-        print(f"  {muted('heard         ')}  {value(heard)}")
-    print()
-    if matches == 0:
-        print(f"  {err('no speech recognised')}")
-        print(f"  {muted('say: microphone test')}  {muted('— clearly, while this runs')}")
-        return 1
-    print(f"  {ok('microphone and recogniser are working')}")
-    return 0
 
 
 def cmd_window(args: argparse.Namespace, session: Optional[Session] = None) -> int:
@@ -4954,8 +3864,9 @@ def cmd_window(args: argparse.Namespace, session: Optional[Session] = None) -> i
             return 1
         # Match by owning process, not title: other Chromium apps (Bionic, Discord)
         # also use the same window class, and their titles can contain "spotify".
-        # Official Spotify is Chromium (Chrome_WidgetWin_1); Spotifast is not, so
-        # its process alone decides which window is the player.
+        # Official Spotify is Chromium (Chrome_WidgetWin_1). Matching the
+        # process and the window class avoids other Chromium apps (Bionic,
+        # Discord) whose titles can contain "spotify".
         pid = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -4968,13 +3879,12 @@ def cmd_window(args: argparse.Namespace, session: Optional[Session] = None) -> i
             if not k32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
                 return 1
             exe = path.value.lower()
-            if exe.endswith("spotify.exe"):
-                cls = ctypes.create_unicode_buffer(256)
-                user32.GetClassNameW(hwnd, cls, 256)
-                if cls.value != "Chrome_WidgetWin_1":
-                    return 1
-            elif not exe.endswith("spotifast.exe"):
-                return 1          # not a Spotify client window
+            if not exe.endswith("spotify.exe"):
+                return 1          # not the official Spotify client
+            cls = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, cls, 256)
+            if cls.value != "Chrome_WidgetWin_1":
+                return 1
         finally:
             k32.CloseHandle(handle)
         r = RECT()
@@ -5029,211 +3939,6 @@ def cmd_window(args: argparse.Namespace, session: Optional[Session] = None) -> i
     if not getattr(args, "quiet", False):
         print(f"  spotify {label} on monitor 2: {size} at {work.left},{work.top}")
     return 0 if place.showCmd == 3 else 1
-
-
-# --------------------------------------------------------------------------- #
-# One-process launcher
-# --------------------------------------------------------------------------- #
-
-
-def _running(exe_names: set) -> set:
-    """Which of these exe names are running? Toolhelp snapshot: ~5ms, no child process."""
-    if os.name != "nt":
-        return set()
-    import ctypes
-    from ctypes import wintypes
-
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", ctypes.c_long),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", wintypes.WCHAR * 260),
-        ]
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
-    k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W)]
-    k32.CloseHandle.argtypes = [ctypes.c_void_p]
-
-    snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
-    if not snap or snap == 0xFFFFFFFFFFFFFFFF:
-        return set()
-    found: set = set()
-    entry = PROCESSENTRY32W()
-    entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-    try:
-        more = k32.Process32FirstW(snap, ctypes.byref(entry))
-        while more:
-            name = entry.szExeFile.lower()
-            if name in exe_names:
-                found.add(name)
-                if found == exe_names:
-                    break
-            more = k32.Process32NextW(snap, ctypes.byref(entry))
-    finally:
-        k32.CloseHandle(snap)
-    return found
-
-
-def _wait_for(exe: str, names: set, seconds: float = 5.0) -> bool:
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        if exe in _running(names):
-            return True
-        time.sleep(0.25)
-    return exe in _running(names)
-
-
-def cmd_launch(args: argparse.Namespace, session: Optional[Session] = None) -> int:
-    """Spotify -> (place window) -> Toastify -> voice, all in this one process."""
-    try:                                  # title before the prompt so the window is identifiable
-        import ctypes
-
-        ctypes.windll.kernel32.SetConsoleTitleW("Curator")
-    except Exception:  # noqa: BLE001
-        pass
-
-    try:
-        return _launch(args, session)
-    except Exception as exc:  # noqa: BLE001 - never vanish without a trace
-        import traceback
-
-        log = HERE / "snapshots" / "launch.log"
-        try:
-            log.parent.mkdir(parents=True, exist_ok=True)
-            log.write_text(
-                time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + traceback.format_exc(),
-                encoding="utf-8",
-            )
-        except OSError:
-            pass
-        print()
-        print(f"  {err('launch failed')}  {exc}")
-        print(f"  {muted('traceback written to')} {log}")
-        print(f"  {muted('press Enter to close')}")
-        try:
-            input()
-        except (EOFError, KeyboardInterrupt):
-            pass
-        return 1
-
-
-PID_FILE = HERE / "snapshots" / "curator.pid"
-
-
-def _close_previous_instance() -> Optional[int]:
-    """Kill the curator started earlier (and, via its job object, its listener)."""
-    if not PID_FILE.exists():
-        return None
-    try:
-        previous = int(PID_FILE.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return None
-    if previous == os.getpid():
-        return None
-
-    import ctypes
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    probe = k32.OpenProcess(0x1000, False, previous)      # QUERY_LIMITED_INFORMATION
-    if not probe:
-        return None                                        # already gone
-    try:
-        path = ctypes.create_unicode_buffer(1024)
-        size = ctypes.c_ulong(1024)
-        if not k32.QueryFullProcessImageNameW(probe, 0, path, ctypes.byref(size)):
-            return None
-        if not path.value.lower().endswith("python.exe"):
-            return None                                    # PID got reused: leave it be
-    finally:
-        k32.CloseHandle(probe)
-
-    killer = k32.OpenProcess(0x0001, False, previous)      # PROCESS_TERMINATE
-    if not killer:
-        return None
-    try:
-        k32.TerminateProcess(killer, 0)
-    finally:
-        k32.CloseHandle(killer)
-    return previous
-
-
-def _launch(args: argparse.Namespace, session: Optional[Session] = None) -> int:
-    mode = "voice"          # always opens with voice; no prompt any more
-
-    PID_FILE.parent.mkdir(parents=True, exist_ok=True)
-    closed = _close_previous_instance()
-    PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
-    if closed:
-        time.sleep(0.6)      # let the old window disappear first
-
-    print()
-    print(f"  {accent('●')}  {value('Curator v1')}")
-    print(f"  {rule()}")
-    print()
-    print(f"  {err('Recording: Audio')}")
-    print()
-
-    names = {"toastify.exe", *CLIENT_EXES}
-
-    # 1. Spotify - whichever client this PC has: a client that is already running,
-    #    else Spotifast when it is installed, else the official client's link.
-    running = _running(names)
-    client = next((exe for exe in CLIENT_EXES if exe in running), "")
-    if not client:
-        client, client_path = _client_to_start()
-        client_name = "Spotifast" if client == "spotifast.exe" else "Spotify"
-        print(f"  {accent('→')} starting {client_name}")
-        try:
-            os.startfile(client_path or "spotify:")
-        except OSError as exc:
-            print(f"  {warn('!')} could not launch {client_name}: {exc}")
-    spotify_up = _wait_for(client, names)
-    print(f"  {muted('[1]')} Spotify   {ok('running') if spotify_up else warn('not detected')}")
-
-    # 2. maximise on the second display
-    if spotify_up:
-        try:
-            cmd_window(argparse.Namespace(quiet=True), None)
-            print(f"  {muted('[2]')} Maximized Spotify on Monitor 2")
-        except (SpotifyError, PlanError) as exc:
-            print(f"  {muted('[2]')} {warn(str(exc))}")
-
-    # 3. Toastify
-    toastify = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Toastify", "Toastify.exe")
-    if "toastify.exe" not in _running(names) and os.path.exists(toastify):
-        print(f"  {accent('→')} starting Toastify")
-        try:
-            os.startfile(toastify)
-        except OSError as exc:
-            print(f"  {warn('!')} could not launch Toastify: {exc}")
-    toast_up = _wait_for("toastify.exe", names)
-    print(f"  {muted('[3]')} Toastify  {ok('running') if toast_up else warn('not detected')}")
-
-    # 4. voice
-    if mode == "voice":
-        if spotify_up:                      # Spotify can re-apply its window state
-            try:
-                cmd_window(argparse.Namespace(quiet=True), None)
-            except (SpotifyError, PlanError):
-                pass
-        print(f"  {muted('[4]')} Curator   {ok('running')}")
-        print()
-        voice_args = argparse.Namespace(typed=False, check=False)
-        return cmd_voice_manual(voice_args, session or Session(load_config()))
-
-    print(f"  {muted('[4]')} {muted('skipped')}")
-    time.sleep(0.8)
-    return 0
 
 
 # --------------------------------------------------------------------------- #
@@ -5624,336 +4329,6 @@ def _configure_output() -> None:
         sys.stderr = _AsciiStream(sys.stderr)
 
 
-def _console_hwnd():
-    try:
-        import ctypes
-
-        return ctypes.windll.kernel32.GetConsoleWindow()
-    except Exception:  # noqa: BLE001
-        return 0
-
-
-def _window_focused(hwnd) -> bool:
-    try:
-        import ctypes
-
-        return bool(hwnd) and ctypes.windll.user32.GetForegroundWindow() == hwnd
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def cmd_voice_manual(args: argparse.Namespace, session: Session) -> int:
-    """Speak, press Enter, and only what is in the buffer gets processed."""
-    if getattr(args, "typed", False) or getattr(args, "check", False):
-        return cmd_voice(args, session)
-
-    try:
-        import msvcrt
-    except ImportError:  # pragma: no cover
-        raise PlanError("voice needs a console; use 'voice --typed'") from None
-
-    try:
-        count = _refresh_voice_phrases(session)
-        say_title("voice", f"ready · {count} playlists")
-    except SpotifyError as exc:
-        say_title("voice", "ready")
-        print(f"  {warn('!')} playlist names unavailable: {muted(str(exc))}")
-
-    print(f"  {muted('speak, then')} {value('[ENTER]')} {muted('to process')}   {muted('·')}   {value('[Q]')} {muted('to stop listening')}")
-    print()
-
-    trigger = HERE / "snapshots" / "process.trigger"
-    trigger.parent.mkdir(parents=True, exist_ok=True)
-    if trigger.exists():
-        trigger.unlink()
-
-    import queue
-    import threading
-
-    def pump(proc, sink):
-        try:
-            for raw in proc.stdout:
-                sink.put(raw)
-        except Exception:  # noqa: BLE001
-            pass
-
-
-    pending = {"action": None}
-
-    def log_attempt(heard, action, outcome):
-        try:
-            path = HERE / "snapshots" / "voice-log.jsonl"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({
-                    "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    "heard": heard,
-                    "action": action,
-                    "outcome": str(outcome),
-                }, ensure_ascii=False) + "\n")
-        except OSError:
-            pass
-
-    def act(phrase):
-        action = _match_phrase(phrase)
-
-        if pending["action"]:
-            wanted = pending["action"]
-            pending["action"] = None
-            if phrase.strip().lower().startswith(("confirm", "yes", "do it")):
-                action = wanted
-            else:
-                print(f"  {muted('cancelled')}  {muted(wanted)}")
-                log_attempt(phrase, wanted, "cancelled")
-                return None
-        if action in ("close", "skipqueued") and session.config.get("confirm_destructive", True):
-            pending["action"] = action
-            what = "close the curator" if action == "close" else "skip the queued track"
-            print(f"  {warn('confirm')}  {muted('say')} {value('confirm')} {muted('to ' + what)}")
-            log_attempt(phrase, action, "awaiting confirm")
-            return None
-        if action == "close":
-            return "close"
-        if action == "quit":
-            return "pause"
-        if not action:
-            # not a command: maybe it is a song title from their own library
-            found = _collection_lookup(phrase)
-            if found:
-                uri, label = found
-                try:
-                    _play_one_track(session, uri)
-                    print(f"  {ok('▸')}  {muted(phrase)}  {muted('→')}  {ok('playing ' + label)}")
-                    return None
-                except SpotifyError as exc:
-                    print(f"  {err('✗')}  {muted(phrase)}  {muted('→')}  {err(str(exc))}")
-                    return None
-            print(f"  {muted('heard')}  {phrase}  {muted('·')}  {muted('no action')}")
-            return None
-        if action == "player":
-            cmd_player(args, session)
-            return None
-        if action == "help":
-            print(f"  {muted('voice commands')}")
-            print(f"  {rule()}")
-            for group, phrases in voice_help():
-                print(f"  {value(group.ljust(12))} {muted(' · '.join(phrases))}")
-            return None
-        try:
-            if action.startswith("play:"):
-                result = _play_named(session, action[5:])
-            elif action.startswith("song:"):
-                result = _play_song(session, action[5:])
-            elif action.startswith("queue:"):
-                result = _queue_song(session, action[6:])
-            elif action.startswith("seek:"):
-                result = _seek(session, int(action[5:]) * 1000)
-            elif action.startswith("repeat:"):
-                result = _repeat(session, action[7:])
-            elif action.startswith("volset:"):
-                result = _set_volume(session, int(action[7:]))
-            elif action.startswith("mute:"):
-                result = _mute(session, action[5:] == "1")
-            elif action.startswith(("album:", "artist:")):
-                kind, _, name = action.partition(":")
-                result = _play_context_search(session, kind, name)
-            else:
-                result = _do(action, session)
-            print(f"  {ok('▸')}  {muted(phrase)}  {muted('→')}  {ok(result)}")
-        except (SpotifyError, PlanError) as exc:
-            print(f"  {err('✗')}  {muted(phrase)}  {muted('→')}  {err(str(exc))}")
-        return None
-
-    idle_after = float(session.config.get("idle_seconds", 10))
-    preload_local_stt(session.config)
-    control = HERE / "snapshots" / "voice.control"
-    control.parent.mkdir(parents=True, exist_ok=True)
-    if control.exists():
-        control.unlink()
-
-    def enter_idle() -> bool:
-        """Release the mic and wait. Returns True when the user wants to quit."""
-        try:
-            control.write_text("pause", encoding="utf-8")
-        except OSError:
-            pass
-        print()
-        status("○", "idle", "mic released  ·  [ENTER] to listen  ·  [Q] quits", paint=warn)
-        while True:
-            if msvcrt.kbhit():
-                key = msvcrt.getwch()
-                if key == "\x03" or key.lower() == "q":
-                    return True
-                try:
-                    control.write_text("resume", encoding="utf-8")
-                except OSError:
-                    pass
-                print(f"  {accent('›')} {muted('listening')}")
-                return False
-            time.sleep(0.02)
-
-    while True:
-        cloud = bool((session.config.get("cloud_stt") or {}).get("api_key"))
-        local = bool((session.config.get("local_stt") or {}).get("enabled"))
-        proc = _start_listener(
-            int(session.config.get("mic_device", 0)),
-            auto=True,
-            control=control,
-            threshold=int(session.config.get("voice_threshold", 900)),
-            silence_ms=int(session.config.get("voice_silence_ms", 450)),
-            min_speech_ms=int(session.config.get("voice_min_speech_ms", 150)),
-            buffer_seconds=int(session.config.get("voice_buffer_seconds", 8)),
-            emit_wav=cloud or local,
-        )
-        lines: "queue.Queue" = queue.Queue()
-        threading.Thread(target=pump, args=(proc, lines), daemon=True).start()
-        paused = False
-        quit_now = False
-        print(
-            f"  {accent('●')}  {muted('recording')}  {muted('·')}  "
-            f"{value('[ESC]')} {muted('stops listening')}  {muted('·')}  "
-            f"{muted('type a command +')} {value('[ENTER]')}"
-        )
-        typed = ""
-        low_runs = 0         # consecutive silent fires, for the audio sanity warning
-        warned = False
-        typing_hold = 0.0        # idle is held off for 30s after a keystroke
-        last = time.time()
-        try:
-            while True:
-                try:
-                    line = lines.get(timeout=0.02)   # poll keys at ~50 Hz so typing feels instant
-                except queue.Empty:
-                    if time.time() - last > idle_after and time.time() > typing_hold:
-                        if enter_idle():
-                            quit_now = True
-                            break
-                        last = time.time()
-                        continue
-                    if proc.poll() is not None:
-                        break
-                    if msvcrt.kbhit():
-                        key = msvcrt.getwch()
-                        if key == "\x03":
-                            raise KeyboardInterrupt
-                        if key == "\x1b":            # Esc -> idle (mic released), not quit
-                            if enter_idle():
-                                quit_now = True
-                                break
-                            last = time.time()
-                            continue
-                        if key in ("\r", "\n"):
-                            text = typed.strip()
-                            typed = ""
-                            typing_hold = 0.0      # line finished: idle timer live again
-                            print()
-                            if text:
-                                if text.lower() in ("q", "quit", "exit"):
-                                    quit_now = True
-                                    break
-                                outcome = act(text)
-                                if outcome == "close":
-                                    return 0
-                            continue
-                        if key == "\b":
-                            if typed:
-                                typed = typed[:-1]
-                                sys.stdout.write("\b \b")
-                                sys.stdout.flush()
-                            typing_hold = time.time() + 30
-                            last = time.time()
-                            continue
-                        if key.isprintable():
-                            typed += key
-                            sys.stdout.write(key)
-                            sys.stdout.flush()
-                            typing_hold = time.time() + 30   # don't idle while typing
-                            last = time.time()
-                    continue
-                last = time.time()
-                line = line.strip()
-                if line.startswith("LEVEL="):
-                    value_text = line[6:].strip()
-                    low_runs = low_runs + 1 if value_text.isdigit() and int(value_text) < 120 else 0
-                    if low_runs == 3 and not warned:
-                        warned = True
-                        print(f"  {warn('no audio detected')}  {muted('check the mic device or mute')}")
-                    continue
-                if line.startswith("WAV="):
-                    clip = Path(line[4:].strip())
-                    hotwords = hotword_titles()   # bias towards the user's own songs
-                    spoken = (_local_transcribe(clip, session.config, hotwords)
-                              or _cloud_transcribe(clip, session.config, hotwords))
-                    if spoken:
-                        outcome = act(spoken)
-                        log_attempt(spoken, _match_phrase(spoken), outcome)
-                        if outcome == "close":
-                            return 0
-                        if outcome == "pause":
-                            paused = True
-                            break
-                    continue
-                if not line or line in ("END", "PAUSED", "RESUMED"):
-                    continue
-                if line.startswith("DICT="):
-                    line = line[5:].strip()
-                    if not line:
-                        continue
-                if typed:
-                    # A typed line is mid-entry: say nothing at all. Printing here
-                    # lands in the middle of the user's line and looks like an
-                    # interruption, because a console cannot redraw the buffer.
-                    continue
-                low = line.lower()
-                if "exception" in low or line.startswith(("At ", "Add-Type", "+")):
-                    if not typed:
-                        print(f"  {err('listener')}  {muted(line[:120])}")
-                    continue
-                outcome = act(line)
-                log_attempt(line, _match_phrase(line), outcome)
-                if outcome == "close":
-                    return 0
-                if outcome == "pause":
-                    paused = True
-                    break
-        except KeyboardInterrupt:
-            break
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-        if quit_now or not paused:
-            break
-
-        print()
-        status("○", "idle", f"mic released after {int(idle_after)}s  ·  [ENTER] to listen  ·  [Q] quits", paint=warn)
-        hwnd = _console_hwnd()
-        was_focused = _window_focused(hwnd)
-        resume = False
-        quit_here = False
-        while True:
-            if msvcrt.kbhit():
-                key = msvcrt.getwch()
-                if key == "\x03" or key.lower() == "q":
-                    quit_here = True
-                    break
-                resume = True
-                break
-            now = _window_focused(hwnd)
-            if now and not was_focused:   # window regained focus -> listen again
-                resume = True
-                break
-            was_focused = now
-            time.sleep(0.2)
-        if quit_here:
-            break
-        if resume:
-            print(f"  {accent('›')} {muted('resuming')}")
-            print()
-
-    print(f"  {muted('closed')}  {muted('microphone released')}")
-    return 0
-
-
 HELP_GROUPS = [
     ("playback", [
         ("player", "what is playing now"),
@@ -5963,10 +4338,6 @@ HELP_GROUPS = [
         ("like [--remove]", "like or unlike the playing track"),
         ("volume --set 40 | --down", "change volume"),
         ("shuffle on|off", "toggle shuffle"),
-    ]),
-    ("voice", [
-        ("voice [--typed] [--check]", "listen for spoken commands"),
-        ("mic [--seconds N]", "test the microphone and recogniser"),
     ]),
     ("your music", [
         ("query \"text\" [--online]", "search your own collection"),
@@ -5981,15 +4352,12 @@ HELP_GROUPS = [
         ("apply NAME --file F --yes", "apply an edit (backs up first)"),
         ("undo NAME --yes", "restore a backup"),
     ]),
-    ("stats", [
-        ("now", "what is playing (stats.fm)"),
-        ("sync", "append new plays to the log"),
-        ("playstats", "summarise the play log"),
+    ("library", [
+        ("now", "what is playing right now"),
         ("collect", "cache library, playlists, ranking"),
         ("alltime --top 100", "score an all-time top-N"),
     ]),
     ("setup", [
-        ("launch", "start Spotify, Toastify and voice"),
         ("window", "maximise Spotify on the second display"),
         ("login", "authorise or re-authorise"),
         ("logout", "disconnect: delete the stored login token"),
@@ -6053,12 +4421,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="permit a recipe that asks for a public playlist",
     )
 
-    sub.add_parser("now", help="what is playing right now (via stats.fm)")
-
-    p_mic = sub.add_parser("mic", help="test whether the default microphone is delivering audio")
-    p_mic.add_argument("--seconds", type=int, default=6)
-
-    sub.add_parser("launch", help="start Spotify, Toastify and (optionally) voice in one process")
+    sub.add_parser("now", help="what is playing right now")
 
     p_query = sub.add_parser("query", help="search your own collection for songs")
     p_query.add_argument("term")
@@ -6067,8 +4430,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_query.add_argument("--source", default="snapshots/collection.json")
 
     sub.add_parser("window", help="restore, move and maximise the Spotify window on the second display")
-    sub.add_parser("doctor", help="check python, dependencies, model, token and audio setup")
-    sub.add_parser("skips", help="songs skipped most often, from the local logs")
+    sub.add_parser("doctor", help="check python, dependencies, token and player setup")
     p_backup = sub.add_parser("backup", help="zip the code so a change can be reverted")
     p_backup.add_argument("--note", default="", help="short label stored in the archive name")
     p_rollback = sub.add_parser("rollback", help="restore code from a backup")
@@ -6101,17 +4463,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_song = sub.add_parser("song", help="search for a track and play it")
     p_song.add_argument("query")
-
-    p_voice = sub.add_parser("voice", help="listen for spoken commands")
-    p_voice.add_argument("--typed", action="store_true", help="read commands from the keyboard instead")
-    p_voice.add_argument("--check", action="store_true", help="verify the listener setup and exit")
-
-    p_sync = sub.add_parser("sync", help="append new plays from stats.fm to a local log")
-    p_sync.add_argument("--out", default=str(PLAYS_PATH))
-    p_sync.add_argument("--every", type=int, default=0, help="keep polling every N seconds (Ctrl+C to stop)")
-
-    p_pstats = sub.add_parser("playstats", help="summarise the local play log")
-    p_pstats.add_argument("--source", default=str(PLAYS_PATH))
 
     p_collect = sub.add_parser("collect", help="cache your library, playlists and affinity ranking")
     p_collect.add_argument("--out", default="snapshots/collection.json")
@@ -6188,15 +4539,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.cmd == "login":
             return cmd_login(args, config)
         # These commands never touch the API; don't pay for token loading.
-        no_auth = {"launch", "window", "alltime", "playstats", "mic", "doctor",
-                   "skips", "backup", "rollback", "update"}
+        no_auth = {"window", "alltime", "doctor", "backup", "rollback", "update"}
         session = None if args.cmd in no_auth else Session(config)
         handlers = {
             "me": cmd_me,
             "playlists": cmd_playlists,
             "now": cmd_now,
-            "mic": cmd_mic,
-            "launch": cmd_launch,
             "window": cmd_window,
             "query": cmd_query,
             "player": cmd_player,
@@ -6208,11 +4556,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "like": cmd_like,
             "volume": cmd_volume,
             "shuffle": cmd_shuffle,
-            "voice": cmd_voice_manual,
             "song": lambda a, s: (print(_play_song(s, a.query)) or 0),
-            "sync": cmd_sync,
-            "playstats": cmd_playstats,
-            "skips": cmd_skips,
             "doctor": cmd_doctor,
             "backup": cmd_backup,
             "rollback": cmd_rollback,

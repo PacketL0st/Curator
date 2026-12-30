@@ -45,10 +45,13 @@ Everything lives inside the Curator folder (`curator/` by default):
 | File / folder | What it holds | Notes |
 | --- | --- | --- |
 | `curator/.curator_token.json` | Your Spotify OAuth access and refresh token | Encrypted at rest with Windows DPAPI, readable only by your Windows user account |
-| `curator/config.json` | Your Client ID, optional stats.fm username, input device, keybindings, wake phrases, other settings | Your input - never uploaded |
+| `curator/config.json` | Your Client ID and settings (description prefix, confirm-destructive, debug on startup, auto-update, headless) | Your input - never uploaded |
 | `curator/appearance.json` | Theme and visual settings | Your input - never uploaded |
-| `curator/snapshots/` | Library index (`collection.json`), play log (`plays.jsonl`), skip log (`skips.jsonl`), cached album context and playlist list, the `alltime` ranking output, local logs, voice phrases | Built from your Spotify data so commands answer fast |
-| `curator/backups/` | Copies of playlists taken just before an edit, so `undo` works | Spotify data |
+| `curator/snapshots/collection.json` | Library index: Liked Songs, your playlists, Spotify's long-term affinity ranking | Built from your Spotify data so commands answer fast |
+| `curator/snapshots/playlists.json`, `album-context.json` | Cached playlist list and album contexts for fast playback | Rebuilt automatically when stale |
+| `curator/snapshots/alltime-*.json` | Output of the `alltime` ranking (top list + recipe) | Only written when you run `alltime` |
+| `curator/snapshots/gui.log`, `debug.log`, `focus.log`, `startup-error.log` | Local diagnostic logs | Only written on your PC; `debug.log` only when the Debug log is on |
+| `curator/backups/` | Copies of playlists taken just before an edit, so `undo` works; zipped code backups | Spotify data / your own code; code backups older than 30 days are pruned automatically |
 
 Nothing in this table is shared, synced or uploaded. The token is the only credential
 stored, and it cannot be read outside your Windows account.
@@ -60,10 +63,7 @@ stored, and it cannot be read outside your Windows account.
 | Destination | When | What is sent |
 | --- | --- | --- |
 | Spotify (`api.spotify.com`, `accounts.spotify.com`) | When Curator reads or changes your library, playlists or playback, or signs you in | Your token and the request itself (HTTPS only) |
-| stats.fm (`api.stats.fm`) | Only if you set a `statsfm_user` in `config.json` and use `now`, `sync` or `playstats` | The public stats.fm username |
 | GitHub | Only when auto-update is on or you run `update` | An HTTPS download of the newest release |
-| Hugging Face | Once, when local speech recognition downloads its model | The model download request |
-| OpenAI | Only if you deliberately configure a cloud transcription key | Recorded audio of your voice commands |
 
 No other network connections are made.
 
@@ -71,10 +71,9 @@ No other network connections are made.
 
 ## How long data is kept
 
-Your data stays on your PC until **you** delete it. There is no automatic expiry, so
-a library index or play log you built months ago is still there until you remove it.
-Recommended: re-run `collect` after big library changes, and use the commands below
-whenever you want everything gone.
+Your data stays on your PC until **you** delete it. The library index is refreshed in
+the background when it is older than 14 days; code backups older than 30 days are
+pruned automatically. Playlist backups stay until you erase them or run more edits.
 
 ---
 
@@ -84,7 +83,7 @@ whenever you want everything gone.
 | --- | --- |
 | **Disconnect your Spotify account** | `py -3 curator.py logout` - deletes the stored token immediately; Curator can no longer reach your account. To also revoke the app itself, remove it at <https://www.spotify.com/account/apps/> |
 | **Delete everything Curator stored** | `py -3 curator.py erase` - deletes the token, `snapshots/` and `backups/` on the spot (asks first; add `--yes` to skip). Add `--all` to also delete `config.json` and `appearance.json` |
-| **Stop using optional extras** | Clear `statsfm_user` in `config.json` (stats.fm), untick Auto-Update in Setup (GitHub), or switch voice recognition back to local (OpenAI) |
+| **Stop auto-updates** | Untick **Auto-Update** in Settings (or set `auto_update` to `false` in `config.json`) - Curator then makes no GitHub requests |
 | **Remove the app entirely** | Disconnect and erase as above, then delete the Curator folder (and the shortcuts the installer made) |
 
 Deletion is immediate and complete: nothing is held on any server, so nothing is

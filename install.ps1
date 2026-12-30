@@ -124,9 +124,8 @@ if (-not (Test-Path $VenvPython)) {
     }
 }
 
-Say "Installing Curator's packages (the first time takes about a minute)..."
-# one pip run for everything: --no-deps keeps faster-whisper's onnxruntime out
-& $VenvPython -m pip install --disable-pip-version-check --no-deps "faster-whisper==1.2.1" -r (Join-Path $Root "requirements.txt")
+Say "Installing Curator's packages..."
+& $VenvPython -m pip install --disable-pip-version-check -r (Join-Path $Root "requirements.txt")
 if ($LASTEXITCODE -ne 0) {
     Fail "Could not install Curator's packages. Check your internet connection and run install.bat again."
 }
@@ -157,7 +156,7 @@ if (-not $NoShortcut) {
             $shortcut.Arguments = $lnkArgs
             $shortcut.WorkingDirectory = $CuratorDir
             $shortcut.IconLocation = $lnkIcon
-            $shortcut.Description = "Curator - voice control for Spotify"
+            $shortcut.Description = "Curator - control and organize Spotify"
             $shortcut.Save()
             $made++
         } catch {
