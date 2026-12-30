@@ -86,6 +86,52 @@ Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\curator\__pycache__"
 
 [Code]
+var
+  ModelPage: TInputOptionWizardPage;
+
+procedure InitializeWizard;
+begin
+  { Voice recognition model: the same choice the first-run wizard (step 5) offers.
+    Keep the sizes and the recommendation in sync with SPEECH_MODELS in
+    curator\curator.py. The models are NOT bundled: this installer is the same
+    size whichever one is picked - the size shown is the one-time download on
+    first use (into the user's Hugging Face cache). }
+  ModelPage := CreateInputOptionPage(wpSelectTasks,
+    'Voice recognition model',
+    'Which model should Curator use to turn your voice into text?',
+    'Curator recognises speech on this PC - no account, no cloud. The model is downloaded once, the first time Curator listens, so this installer is the same size whichever one you pick. The sizes below are that one-time download. You can change this later in the app (Setup, or the first-run wizard).',
+    True, False);
+  ModelPage.Add('tiny.en  -  ~75 MB download  -  fastest (~0.3 s)  -  RECOMMENDED: best fit for short commands');
+  ModelPage.Add('base.en  -  ~140 MB download  -  ~2x slower  -  copes better with noise and names');
+  ModelPage.Add('small.en  -  ~465 MB download  -  ~4x slower  -  most accurate, heavy for short commands');
+  ModelPage.Values[0] := True;   { tiny.en is the recommended default }
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ConfigPath: String;
+  Model: String;
+  Choice: Integer;
+begin
+  if CurStep <> ssPostInstall then exit;
+  { Remember a non-default choice for the first launch: the default (tiny.en) is
+    already what config.example.json sets, so nothing is written for it. Silent
+    installs write nothing, and an existing config.json is never touched
+    (upgrades keep the user's settings). }
+  if WizardSilent() then exit;
+  Choice := ModelPage.SelectedValueIndex;
+  if Choice = 1 then
+    Model := 'base.en'
+  else if Choice = 2 then
+    Model := 'small.en'
+  else
+    exit;
+  ConfigPath := ExpandConstant('{app}\curator\config.json');
+  if FileExists(ConfigPath) then exit;
+  SaveStringToFile(ConfigPath,
+    '{"local_stt": {"enabled": true, "model": "' + Model + '"}}' + #13#10, False);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;

@@ -72,6 +72,11 @@ else has a working default. Pick one of the three paths below.
    download) - so installing is a plain file copy (about 15 seconds): no admin
    prompt, no system Python, no internet, and the progress bar is the whole install.
    It makes Start Menu and desktop shortcuts and starts Curator.
+   One page asks which **voice recognition model** to use, with the size of each
+   download and the recommendation (`tiny.en`). The models are not bundled, so
+   the installer is the same size whichever you pick (see the table under
+   [Setup panel](#setup-panel-setup-button)); a non-default choice is saved for
+   the first launch. Silent installs skip the page and use `tiny.en`.
 3. The **first-run wizard** opens by itself (below).
 
 ### 2. From the folder - `install.bat`
@@ -85,7 +90,7 @@ it only updates. The first-run wizard opens by itself.
 
 ![Curator Setup wizard](docs/setup-wizard.png)
 
-One window, four numbered steps, about 3 minutes - you only do this once:
+One window, five numbered steps, about 3 minutes - you only do this once:
 
 | Step | What you do | Where the information comes from |
 | --- | --- | --- |
@@ -93,6 +98,7 @@ One window, four numbered steps, about 3 minutes - you only do this once:
 | **2. Paste your Client ID** | Copy the app's **Client ID** from the dashboard, paste, **Save** | The Spotify app's page (32 letters and numbers; no secret needed) |
 | **3. Sign in with Spotify** | Click **Sign in with Spotify**, approve in the browser | Your Spotify account (Premium for playback control) |
 | **4. Index your library** (recommended, optional) | Click **Index Library** (~30 seconds; can be skipped and run later with `py -3 curator.py collect`) | Read automatically from your Spotify library |
+| **5. Voice recognition model** | Pick one (or keep the recommended `tiny.en`) - see the table under [Setup panel](#setup-panel-setup-button) | Downloaded once on first use; the installer is the same size whichever you pick |
 
 ### Manual setup (if you prefer doing it yourself)
 
@@ -195,11 +201,16 @@ Insert / Scroll Lock), "works from any app", whisper model, wake level, pause
 length, **Debug on Startup**, **Auto-Update**, **Headless**. **Apply** writes
 `config.json` and restarts the listener. Every setting has a hover tooltip.
 
-| Whisper model | Size | Speed | Use |
+| Whisper model | Download | Speed | Use |
 | --- | --- | --- | --- |
-| `tiny.en` | ~75 MB | fastest (~0.3 s) | default |
-| `base.en` | ~145 MB | ~2x slower | better with noise and names |
-| `small.en` | ~480 MB | ~4x slower | most accurate, heavy for short commands |
+| `tiny.en` | ~75 MB | fastest (~0.3 s) | **recommended** - the default, best fit for short commands |
+| `base.en` | ~140 MB | ~2x slower | copes better with noise and names |
+| `small.en` | ~465 MB | ~4x slower | most accurate, heavy for short commands |
+
+The models are **not bundled in the installer** - it is the same size whichever
+one you pick. The chosen model downloads once, on first use (into your Hugging
+Face cache). The same three choices are offered by the installer, the first-run
+wizard (step 5) and Setup, and can be changed at any time.
 
 ### Voice behaviour
 
@@ -212,6 +223,10 @@ length, **Debug on Startup**, **Auto-Update**, **Headless**. **Apply** writes
   The built-in pair keeps its sound-alike tolerance while configured; a custom
   phrase is matched as heard and is added to the recognition prompt.
 - **Mic** button: voice activation off/on (amber = push-to-talk only).
+- **Checkmarks**: every action that writes to Spotify is read back afterwards and
+  its result line ends in **✓** when Spotify confirms it (`Liked it ✓`) or **✗**
+  in amber when it does not (`Liked it ✗`) - your cue that the click or command
+  did not land. A line without a mark could not be checked (e.g. offline).
 
 ### Headless (tray only)
 
@@ -374,11 +389,11 @@ py -3 curator\tests\test_voice.py
 py -3 curator\tests\test_gui_smoke.py
 ```
 
-- `selftest`: offline engine checks. `test_matcher` (28): command matching, queue,
-  playback, undo. `test_voice` (78): echo filter, endpoint, wake-phrase matching
-  and the configurable activation phrases, ring buffer, quota lock, whisper
-  loading. `test_gui_smoke` (136): the real Tk window, panels, editor, wizard,
-  log rows.
+- `selftest`: offline engine checks. `test_matcher` (39): command matching, queue,
+  playback, undo, confirmed writes. `test_voice` (80): echo filter, endpoint,
+  wake-phrase matching and the configurable activation phrases, ring buffer,
+  quota lock, whisper loading. `test_gui_smoke` (142): the real Tk window, panels,
+  editor, wizard (incl. the voice-model step), log rows.
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
   every window off-screen before it is first shown, so a test run never opens a
   visible window, adds a taskbar button or changes focus.

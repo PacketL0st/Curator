@@ -84,6 +84,25 @@ class EndpointTests(unittest.TestCase):
         self.assertIn("start", [kind for _at, kind in events])
         self.assertIn("fire", [kind for _at, kind in events])
 
+    def test_a_one_syllable_command_fires_with_the_default_filter(self):
+        # "play" is ~250 ms of speech; the old 300 ms noise filter dropped it,
+        # which is why short commands were intermittently ignored. 13 ticks at
+        # the listener's 20 ms loop = 260 ms of speech.
+        self.assertEqual(listen_py.Endpoint().min_speech_ms, 150)
+        endpoint = listen_py.Endpoint()               # defaults: 900 / 450 / 150
+        events = self.drive(endpoint, [2000] * 13 + [0] * 30, step=0.02)
+        self.assertEqual([kind for _at, kind in events if kind == "fire"], ["fire"])
+        old = listen_py.Endpoint(threshold=900, silence_ms=450, min_speech_ms=300)
+        events = self.drive(old, [2000] * 13 + [0] * 30, step=0.02)
+        self.assertIn("discard", [kind for _at, kind in events],
+                      "the old 300 ms filter really did drop it")
+
+    def test_a_click_is_still_discarded(self):
+        endpoint = listen_py.Endpoint()
+        events = self.drive(endpoint, [2000, 2000] + [0] * 30, step=0.02)
+        self.assertIn("discard", [kind for _at, kind in events])
+        self.assertNotIn("fire", [kind for _at, kind in events])
+
 
 class MatcherAdditionsTests(unittest.TestCase):
     def test_one_breath_system_command_matches_play(self):
@@ -830,29 +849,37 @@ class SeekTests(unittest.TestCase):
             self.calls.append((method, path, kw))
             if method == "GET":
                 return {"progress_ms": self.progress}
+            if path == "/me/player/seek":
+                self.progress = kw["params"]["position_ms"]   # the read-back agrees
             return {}
+
+    @staticmethod
+    def seek_call(session):
+        """The seek write itself (the confirmation GETs come after it)."""
+        return next(c for c in session.calls
+                    if c[0] == "PUT" and c[1] == "/me/player/seek")
 
     def test_offset_moves_relative_to_the_position(self):
         s = self.FakeSession(60_000)
-        sc._seek(s, 30_000)
-        self.assertEqual(s.calls[-1][2]["params"]["position_ms"], 90_000)
+        self.assertEqual(sc._seek(s, 30_000), f"at 1:30 {sc.CONFIRMED_MARK}")
+        self.assertEqual(self.seek_call(s)[2]["params"]["position_ms"], 90_000)
         s = self.FakeSession(5_000)
         sc._seek(s, -15_000)
-        self.assertEqual(s.calls[-1][2]["params"]["position_ms"], 0)
+        self.assertEqual(self.seek_call(s)[2]["params"]["position_ms"], 0)
 
     def test_zero_restarts_the_track(self):
         # restart / start over arrive as seek:0 - a delta of 0 used to leave the
         # track exactly where it was
         s = self.FakeSession(120_000)
         sc._seek(s, 0)
-        self.assertEqual(s.calls[-1][2]["params"]["position_ms"], 0)
+        self.assertEqual(self.seek_call(s)[2]["params"]["position_ms"], 0)
 
     def test_do_replay_seeks_to_zero(self):
         s = self.FakeSession(120_000)
         message = sc._do("replay", s)
-        self.assertEqual(s.calls[-1][:2], ("PUT", "/me/player/seek"))
-        self.assertEqual(s.calls[-1][2]["params"], {"position_ms": 0})
+        self.assertEqual(self.seek_call(s)[2]["params"], {"position_ms": 0})
         self.assertIn("from the start", message)
+        self.assertTrue(message.endswith(sc.CONFIRMED_MARK), message)
 
 
 class LibraryTests(unittest.TestCase):

@@ -175,12 +175,16 @@ class Endpoint:
       "fire"    speech >= min_speech followed by >= silence_ms of silence
       "discard" a burst shorter than min_speech ended (drop it, do not linger)
       ""        nothing yet
+
+    min_speech_ms defaults to 150: a one-syllable command ("play", "next",
+    "pause") measures ~200-250 ms, so the old 300 ms noise filter silently
+    dropped them - the intermittent "I said play and nothing happened".
     """
 
     MAX_STEP_MS = 250.0      # a stalled loop must not count as seconds of silence
 
     def __init__(self, threshold: int = 900, silence_ms: int = 450,
-                 min_speech_ms: int = 300):
+                 min_speech_ms: int = 150):
         self.threshold = int(threshold)
         self.silence_limit_ms = float(silence_ms)
         self.min_speech_ms = float(min_speech_ms)
@@ -203,7 +207,10 @@ class Endpoint:
         if level >= self.threshold:
             if not self.speaking:
                 self.speaking = True
-                self.speech_ms = 0.0
+                # The chunk that opened the burst was heard during `step` - count
+                # it, or every phrase lost its first frame and a one-syllable
+                # command sat just under the speech threshold.
+                self.speech_ms = step
                 self.silence_ms = 0.0
                 return "start"
             self.speech_ms += step
@@ -265,7 +272,7 @@ def main() -> int:
                         help="hands-free: fire on speech followed by silence")
     parser.add_argument("--threshold", type=int, default=900)
     parser.add_argument("--silence-ms", type=int, default=450)
-    parser.add_argument("--min-speech-ms", type=int, default=300)
+    parser.add_argument("--min-speech-ms", type=int, default=150)
     args = parser.parse_args()
 
     if not claim_single_instance():

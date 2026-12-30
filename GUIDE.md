@@ -61,7 +61,7 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | **`Log`** | expands the log from its compact rows (5 by default; 5 / 10 / 99 under **Theme ▸ Access ▸ log rows**) to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back in the spot the window grew from. Stays expanded through a Theme Apply |
 | **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row (drawn as `<<  ||  >>` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next and back are Spotify's own skips only** (`next` / `previous`): Curator never starts a playlist, album or radio context and never picks what plays next, so the queue, autoplay and Spotify's recommendations stay exactly as Spotify has them. If Spotify has nothing next (end of queue / context) it says `nothing next - Spotify's queue ends here` and changes nothing. **`▶`** while paused resumes Spotify's own context untouched; with nothing at all to resume it starts Liked Songs so the button is never a dead press (see *How playback and the queue behave* in §4) |
 | **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued, with a small faded cover (`[cd]` in the map). Plain `Up Next...` when nothing is queued. If the now-playing or up-next title approaches the edge of its column, it shortens with `...` and fades into the card instead of clipping |
-| **log** | last commands + results. 5 rows at a time, or up to 99 with **Log**. Wheel scrolls back, `↑`/`↓` recall + scroll. Shares one continuous panel with the input box (no divider line); the panel background fades from the log colour to the input colour across the gap between the two boxes, so they blend instead of meeting at a band, while the input area stays a touch lighter than the log so the two zones still read as separate; the lowest rows fade gently toward the panel (max 50%) as they approach the command line - no row is ever hidden. A spoken or typed command shows as **one** row (`› command`): the raw heard line is replaced by it, whatever the capitalisation |
+| **log** | last commands + results. 5 rows at a time, or up to 99 with **Log**. Wheel scrolls back, `↑`/`↓` recall + scroll. Shares one continuous panel with the input box (no divider line); the panel background fades from the log colour to the input colour across the gap between the two boxes, so they blend instead of meeting at a band, while the input area stays a touch lighter than the log so the two zones still read as separate; the lowest rows fade gently toward the panel (max 50%) as they approach the command line - no row is ever hidden. A spoken or typed command shows as **one** row (`› command`): the raw heard line is replaced by it, whatever the capitalisation. Every action that writes to Spotify is read back: the result ends in **✓** when Spotify confirms it (`Liked it ✓`) or **✗** shown in amber when it does not (`Liked it ✗`); a line with no mark could not be checked |
 | **input** | type a command and press Enter. `↑`/`↓` walk this session |
 
 The six button boxes and the three transport boxes on the toolbar all share one
@@ -159,8 +159,11 @@ and the Commands card, the Mic tooltip and `voice --help` show the phrases in fo
   (`LISTEN_SECONDS` in `curator_gui.py`). Inside the window whatever you say is the
   request - no catchphrase needed. Each request heard, and speech above the wake
   level, restarts the 15 s so it cannot cut you off mid-request.
-- After **15 s of quiet** the window closes by itself (log: `Loop Closed`) and the
-  mic is back to listening for a wake phrase only.
+- After **15 s of quiet** the window closes by itself and the mic is back to
+  listening for a wake phrase only. A window you opened with the phrase alone
+  (log: `Loop Opened - Listening`) closes with `Loop Closed`; a one-breath request
+  (`system command play ...`) opens and closes quietly - the request's own result
+  row is the feedback, so no lone `Loop Closed` appears.
 - Anything heard outside the window that is not a wake phrase is ignored and
   not even written to the log.
 - Saying `system command` or `hey spotify` again inside the window just resets the 15 s. It never
@@ -320,8 +323,8 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (78),
-`test_matcher.py` (28), `test_gui_smoke.py` (136), plus `py -3 curator\curator.py selftest`.
+**Tests:** `py -3 curator\tests\test_voice.py` (80),
+`test_matcher.py` (39), `test_gui_smoke.py` (142), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly
@@ -338,10 +341,10 @@ puts the windows back on your desktop when deliberately working on visuals).
 | `mic_device` | 0 | capture device index (0 = default) |
 | `voice_threshold` | 900 | how loud speech must be for hands-free mode |
 | `voice_silence_ms` | 450 | pause (ms) that ends an utterance (hands-free only); below 400 can cut you off |
-| `voice_min_speech_ms` | 300 | shortest sound treated as speech; shorter bursts are discarded |
+| `voice_min_speech_ms` | 150 | shortest sound treated as speech; shorter bursts are discarded. 150 lets a one-syllable command like `play` (~200-250 ms) through - the old 300 silently dropped it now and then; the burst's opening chunk counts too |
 | `voice_buffer_seconds` | 8 | how much audio the ring keeps |
 | `confirm_destructive` | true | ask before `close` / `skip queued` |
-| `local_stt.model` | tiny.en | `base.en` is ~2x slower with no measured gain |
+| `local_stt.model` | tiny.en | `tiny.en` ~75 MB (recommended), `base.en` ~140 MB (~2x slower, better with noise and names), `small.en` ~465 MB (~4x slower). Downloaded once on first use; not bundled in the installer |
 | `debug_on_startup` | false | true = open the live debug log (and its Debug window) automatically on every launch; same as the **Debug on Startup** checkbox in Setup |
 | `wake_phrases` | `["system command", "hey spotify"]` | hands-free activation phrases, up to 3, set in **Setup ▸ Activation Phrases**. Cleaned on load: lower-case, trimmed, de-duplicated, fewer than 2 letters/digits ignored; nothing usable = the defaults come back. The built-in pair keeps its sound-alike matching while configured; custom phrases match as heard (case, punctuation, spacing, plural last word) |
 | `auto_update` | false | true = at every launch check GitHub for a newer version and install it in the background (it runs next launch). Never touches `config.json`, the login token, `appearance.json`, `snapshots/` or `backups/`. If there is no connection at launch the check is skipped quietly and Curator starts normally - it can never block launch; same as the **auto-update** checkbox in Setup |

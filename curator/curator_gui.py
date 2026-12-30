@@ -2036,6 +2036,7 @@ class CuratorApp:
         self._allow_next = True
         self._voice_on = True        # listening hands-free for a wake phrase (Mic)
         self._wake = False           # hands-free input window open? (wake phrase heard)
+        self._wake_announced = False # True once "Loop Opened" was written for this loop
         self._listen_until = 0.0     # monotonic deadline; each heard request pushes it out
         self._voice_threshold = int(self.session.config.get("voice_threshold", 900))
         self._voice_lock = threading.Lock()   # one listener at a time, always
@@ -2397,6 +2398,7 @@ class CuratorApp:
         self.log.tag_configure("ok", foreground=OK)
         self.log.tag_configure("err", foreground=ERR)
         self.log.tag_configure("info", foreground=ACCENT)
+        self.log.tag_configure("warn", foreground=WARN)
         self._build_fade_tags()
         self.log.configure(state="disabled")
         self.log.bind("<MouseWheel>", self._log_wheel)   # scroll back through results
@@ -2793,8 +2795,15 @@ class CuratorApp:
         self.dot.create_image(RING // 2, RING // 2, image=self._dot_img)
 
     def write(self, text: str, tag: str) -> None:
-        """Append one feedback row to the merged list (sentence case)."""
-        self._feed_add(f"  {sentence_case(text)}", tag)
+        """Append one feedback row to the merged list (sentence case).
+
+        A ✓ result stays green ("ok"); a write Spotify's read-back did not
+        confirm ends in ✗ and is shown amber ("warn") instead.
+        """
+        row = sentence_case(text)
+        if tag == "ok" and row.rstrip().endswith(sc.UNCONFIRMED_MARK):
+            tag = "warn"
+        self._feed_add(f"  {row}", tag)
 
     def _feed_add(self, text: str, tag: str) -> None:
         """Add a row; the whole session stays scrollable, newest at the bottom.
@@ -2844,7 +2853,7 @@ class CuratorApp:
     def _feed_colours(self) -> dict:
         """Text colour of each feedback tag (for blending the fade shades)."""
         return {"heard": MUTED, "cmd": ACCENT, "muted": MUTED, "ok": OK,
-                "err": ERR, "info": ACCENT}
+                "err": ERR, "info": ACCENT, "warn": WARN}
 
     def _build_fade_tags(self) -> None:
         """(Re)create the per-colour fade tags for the current theme."""
@@ -3350,25 +3359,33 @@ class CuratorApp:
                 "On: it records from any app. The key is not swallowed there, so the "
                 "other app still receives it.")
 
+        model_names = [m["name"] for m in sc.SPEECH_MODELS]
+        model_sizes = ", ".join(f"{m['name']} ~{m['size_mb']} MB" for m in sc.SPEECH_MODELS)
         line, _name = row(
             "Whisper Model",
             "The speech-recognition model that turns a recorded clip into text - "
             "it runs on this PC, no account and no cloud.\n"
-            "tiny.en is the fastest; base.en copes better with noise and names; "
-            "small.en is the most accurate but much slower. Changing it downloads "
-            "that model once, and Apply restarts the listener with it.")
+            f"Download sizes (once, on first use): {model_sizes}.\n"
+            f"{sc.RECOMMENDED_MODEL} is recommended: fastest and the best fit for "
+            "short commands. Changing the model downloads it once, and Apply "
+            "restarts the listener with it.")
         model_var, model_widget = pick(
-            line, ["tiny.en", "base.en", "small.en"],
-            str((config.get("local_stt") or {}).get("model") or "tiny.en"))
+            line, model_names,
+            str((config.get("local_stt") or {}).get("model") or sc.RECOMMENDED_MODEL))
         Tooltip(model_widget,
-                "tiny.en - fastest (~0.3 s), ~75 MB, what this app ships with.\n"
-                "base.en - about 2x slower, noticeably better with noise and names.\n"
-                "small.en - most accurate, roughly 4x slower on CPU; heavy for a 500 ms "
-                "command.\nSwitching downloads the model once (no account needed).")
+                "\n".join(
+                    f"{m['name']}{' (recommended)' if m['recommended'] else ''} - "
+                    f"~{m['size_mb']} MB, {m['speed']}, {m['notes']}."
+                    for m in sc.SPEECH_MODELS)
+                + "\nSwitching downloads the model once (no account needed); the "
+                  "installer is the same size for every model.")
         tk.Label(body, bg=BG, fg=blend(MUTED, BG, 0.75), justify="left", wraplength=300,
                  font=("Segoe UI", 7),
-                 text="tiny.en fastest  \u00b7  base.en better on noise, ~2x slower  "
-                      "\u00b7  small.en most accurate, ~4x slower").pack(anchor="w")
+                 text=f"{sc.RECOMMENDED_MODEL} recommended (fastest, ~"
+                      f"{sc.speech_model(sc.RECOMMENDED_MODEL)['size_mb']} MB)  \u00b7  "
+                      + "  \u00b7  ".join(f"{m['name']} ~{m['size_mb']} MB"
+                                           for m in sc.SPEECH_MODELS
+                                           if not m["recommended"])).pack(anchor="w")
 
         line, _name = row(
             "Wake Level",
@@ -3663,10 +3680,20 @@ class CuratorApp:
                 if action == "prev":
                     result = sc._do("prev", self.session)     # Spotify's own previous
                 else:
+                    before_uri = ((sc._player_state(self.session).get("item") or {})
+                                  .get("uri") or "")
                     self.session.request("POST", "/me/player/previous")
                     self.session.request("PUT", "/me/player/seek",
                                          params={"position_ms": 0})
-                    result = self._replay_message(previous)
+
+                    def went_back() -> bool:
+                        state = sc._player_state(self.session)
+                        uri = (state.get("item") or {}).get("uri") or ""
+                        return (uri == previous or (uri and uri != before_uri)
+                                or int(state.get("progress_ms") or 0) < 1500)
+
+                    result = sc._mark(self._replay_message(previous),
+                                      sc._settles(went_back))
                 self._push_undo("track", uri=snap["uri"])
                 self.events.put(("ok", result))
                 moved["ok"] = True
@@ -3703,7 +3730,8 @@ class CuratorApp:
         sc._play_one_track(self.session, uri)
         if undo_uri is not None:
             self._push_undo("track", uri=undo_uri)
-        self.events.put(("ok", message))
+        confirmed = sc._settles(lambda: sc._is_playing(self.session))
+        self.events.put(("ok", sc._mark(message, confirmed)))
 
     @staticmethod
     def is_offline_error(exc) -> bool:
@@ -3801,9 +3829,16 @@ class CuratorApp:
         self._write_control("levels" if on else "quiet")
         if note is None:
             note = WAKE_NOTE if on else ""
+        if on:
+            # "Loop Closed" only closes a loop that wrote "Loop Opened": a
+            # one-breath wake ("system command play") opens quietly, so it
+            # closes quietly too - no orphan "Loop Closed" row.
+            self._wake_announced = bool(note)
         self.debug(f"hands-free window {'OPEN' if on else 'CLOSED'} ({note or 'silent'})")
         if note:
             self.write(note, "info")
+        if not on:
+            self._wake_announced = False
         self._sync_mic_btn()
 
     def wake_up(self, announce: bool = True) -> None:
@@ -3822,6 +3857,7 @@ class CuratorApp:
             self._listen_until = time.monotonic() + LISTEN_SECONDS
             self.debug(f"activation again: hands-free window extended to {LISTEN_SECONDS:.0f} s")
             if announce:
+                self._wake_announced = True
                 self.write(WAKE_NOTE, "info")
 
     def restart_listener(self) -> None:
@@ -4267,7 +4303,7 @@ class CuratorApp:
                 control=self.control,
                 threshold=self._voice_threshold,
                 silence_ms=int(cfg.get("voice_silence_ms", 450)),
-                min_speech_ms=int(cfg.get("voice_min_speech_ms", 300)),
+                min_speech_ms=int(cfg.get("voice_min_speech_ms", 150)),
                 buffer_seconds=int(cfg.get("voice_buffer_seconds", 8)),
                 emit_wav=local or cloud,
             )
@@ -5688,7 +5724,7 @@ class CuratorApp:
                     self.next_art.configure(image=payload, text="")
                 elif kind == "heard":
                     self.write(payload, "heard")
-                elif kind in ("ok", "err", "info"):
+                elif kind in ("ok", "err", "info", "warn"):
                     self.write(payload, kind)
                 elif kind == "state":
                     self.set_status(*payload)
@@ -5708,7 +5744,8 @@ class CuratorApp:
             pass
         if (self._wake and not self._holding
                 and time.monotonic() >= self._listen_until):
-            self.set_wake(False, LOOP_CLOSED_NOTE)
+            # quiet open (one-breath wake) -> quiet close: no orphan "Loop Closed"
+            self.set_wake(False, LOOP_CLOSED_NOTE if self._wake_announced else "")
         self._sync_visibility()          # minimised / restored -> back off / refresh
         if self._debug_on:
             self._debug_drain()          # draw new debug lines on the Tk thread

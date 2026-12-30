@@ -582,6 +582,44 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(gui.LOOP_CLOSED_NOTE, "Loop Closed")
         self.assertEqual(gui.WAKE_NOTE, "Loop Opened - Listening")
 
+    def test_quiet_wake_closes_without_an_orphan_loop_closed_row(self):
+        # "system command play" opens the window quietly (the request itself is the
+        # feedback), so its timeout must not write a lone "Loop Closed" row.
+        before = len(self.app.feed)
+        self.app.wake_up(announce=False)
+        self.assertTrue(self.app._wake)
+        self.root.update(); self.app.pump(); self.root.update()
+        self.assertEqual(len(self.app.feed), before, "a quiet wake writes no row")
+        self.app._listen_until = time.monotonic() - 1
+        self.app.pump()
+        self.assertFalse(self.app._wake)
+        self.assertEqual(len(self.app.feed), before, "nor does it write 'Loop Closed'")
+
+    def test_announced_wake_after_a_quiet_one_still_writes_both_rows(self):
+        before = len(self.app.feed)
+        self.app.wake_up(announce=False)
+        self.app.set_wake(False)                  # quiet close resets the flag
+        self.app.wake_up(announce=True)
+        self.root.update(); self.app.pump(); self.root.update()
+        self.app._listen_until = time.monotonic() - 1
+        self.app.pump()
+        new = [text.strip() for text, _tag in self.app.feed[before:]]
+        self.assertEqual(new, [gui.WAKE_NOTE, gui.LOOP_CLOSED_NOTE])
+
+    def test_confirmed_writes_stay_green_and_unconfirmed_ones_turn_amber(self):
+        self.app.write(f"liked it {gui.sc.CONFIRMED_MARK}", "ok")
+        text, tag = self.app.feed[-1]
+        self.assertEqual(tag, "ok", "a confirmed write keeps the green ok tag")
+        self.assertEqual(text.strip(), f"Liked it {gui.sc.CONFIRMED_MARK}")
+        self.app.write(f"liked it {gui.sc.UNCONFIRMED_MARK}", "ok")
+        text, tag = self.app.feed[-1]
+        self.assertEqual(tag, "warn", "an unconfirmed write ends in ✗ and is amber")
+        self.assertEqual(text.strip(), f"Liked it {gui.sc.UNCONFIRMED_MARK}")
+        self.assertEqual(self.app._feed_colours()["warn"], gui.WARN)
+        # other tags are never recoloured just because of the mark
+        self.app.write(f"liked it {gui.sc.UNCONFIRMED_MARK} again", "err")
+        self.assertEqual(self.app.feed[-1][1], "err")
+
     def test_a_heard_request_pushes_the_deadline_out(self):
         original = gui.sc._do
         gui.sc._do = lambda action, session: action
@@ -697,31 +735,15 @@ class WindowSmokeTests(unittest.TestCase):
         # autoplay) and the hand-queued songs intact; the Curator never replaces
         # the context just to step back.
         calls: list[tuple] = []
-        original = self.app.session.request
-        self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
-        try:
-            self.app._track_history = [("spotify:track:old", "Old"),
-                                       ("spotify:track:new", "New")]
-            self.app._track_state = {"uri": "spotify:track:new"}
-            self.app.playback("prev")
-            for _ in range(20):
-                self.root.update(); time.sleep(0.02)
-            self.app.pump()
-        finally:
-            self.app.session.request = original
-        mutations = [(m, p) for m, p, _k in calls if m != "GET"]
-        self.assertEqual(mutations, [("POST", "/me/player/previous")])
-        self.assertIn("Previous track", self.app.feed[-1][0])
-
-    def test_prev_falls_back_to_the_remembered_song_when_refused(self):
-        # Spotify's previous is refused (start of a context): only then does the
-        # app replay the song it saw playing a moment ago, by URI.
-        calls: list[tuple] = []
+        state = {"item": {"uri": "spotify:track:new"}, "progress_ms": 1000,
+                 "is_playing": True}
 
         def request(method, path, **kw):
             calls.append((method, path, kw))
             if method == "POST" and path == "/me/player/previous":
-                raise gui.sc.SpotifyError("Restriction violated", status=403)
+                state.update(item={"uri": "spotify:track:old"}, progress_ms=0)
+            if method == "GET" and path == "/me/player":
+                return dict(state)
             return {}
 
         original = self.app.session.request
@@ -731,7 +753,43 @@ class WindowSmokeTests(unittest.TestCase):
                                        ("spotify:track:new", "New")]
             self.app._track_state = {"uri": "spotify:track:new"}
             self.app.playback("prev")
-            for _ in range(20):
+            for _ in range(30):
+                self.root.update(); time.sleep(0.02)
+            self.app.pump()
+        finally:
+            self.app.session.request = original
+        mutations = [(m, p) for m, p, _k in calls if m != "GET"]
+        self.assertEqual(mutations, [("POST", "/me/player/previous")])
+        self.assertIn("Previous track", self.app.feed[-1][0])
+        self.assertTrue(self.app.feed[-1][0].rstrip().endswith(gui.sc.CONFIRMED_MARK),
+                        "the read-back confirmed the skip")
+
+    def test_prev_falls_back_to_the_remembered_song_when_refused(self):
+        # Spotify's previous is refused (start of a context): only then does the
+        # app replay the song it saw playing a moment ago, by URI.
+        calls: list[tuple] = []
+
+        playing = {"on": False}
+
+        def request(method, path, **kw):
+            calls.append((method, path, kw))
+            if method == "POST" and path == "/me/player/previous":
+                raise gui.sc.SpotifyError("Restriction violated", status=403)
+            if method == "PUT" and path == "/me/player/play":
+                playing["on"] = True
+            if method == "GET" and path == "/me/player":
+                return {"is_playing": playing["on"],
+                        "item": {"uri": "spotify:track:old"}}
+            return {}
+
+        original = self.app.session.request
+        self.app.session.request = request
+        try:
+            self.app._track_history = [("spotify:track:old", "Old"),
+                                       ("spotify:track:new", "New")]
+            self.app._track_state = {"uri": "spotify:track:new"}
+            self.app.playback("prev")
+            for _ in range(30):
                 self.root.update(); time.sleep(0.02)
             self.app.pump()
         finally:
@@ -765,10 +823,17 @@ class WindowSmokeTests(unittest.TestCase):
     def test_replay_falls_back_to_the_remembered_song_when_refused(self):
         calls: list[tuple] = []
 
+        playing = {"on": False}
+
         def request(method, path, **kw):
             calls.append((method, path, kw))
             if method == "POST" and path == "/me/player/previous":
                 raise gui.sc.SpotifyError("Restriction violated", status=403)
+            if method == "PUT" and path == "/me/player/play":
+                playing["on"] = True
+            if method == "GET" and path == "/me/player":
+                return {"is_playing": playing["on"],
+                        "item": {"uri": "spotify:track:old"}}
             return {}
 
         original = self.app.session.request
@@ -778,7 +843,7 @@ class WindowSmokeTests(unittest.TestCase):
                                        ("spotify:track:new", "New Song")]
             self.app._track_state = {"uri": "spotify:track:new"}
             self.app.playback("replay")
-            for _ in range(20):
+            for _ in range(30):
                 self.root.update(); time.sleep(0.02)
             self.app.pump()
         finally:
@@ -916,10 +981,11 @@ class WindowSmokeTests(unittest.TestCase):
             self.app.undo_last_action()
         finally:
             self.app.session.request = original
-        self.assertEqual(calls[0], ("PUT", "/me/player/seek", {"params": {"position_ms": 65000}}))
-        self.assertEqual(calls[1], ("PUT", "/me/player/repeat", {"params": {"state": "off"}}))
-        self.assertEqual(calls[2], ("PUT", "/me/player/volume",
-                                    {"params": {"volume_percent": 40}}))
+        puts = [call for call in calls if call[0] == "PUT"]   # the read-backs are GETs
+        self.assertEqual(puts[0], ("PUT", "/me/player/seek", {"params": {"position_ms": 65000}}))
+        self.assertEqual(puts[1], ("PUT", "/me/player/repeat", {"params": {"state": "off"}}))
+        self.assertEqual(puts[2], ("PUT", "/me/player/volume",
+                                   {"params": {"volume_percent": 40}}))
 
     def test_undo_of_a_queued_song_skips_it_the_moment_it_starts(self):
         calls: list[tuple] = []
@@ -2606,6 +2672,78 @@ class SetupWizardTests(unittest.TestCase):
             wizard.results.put(("collect", True, ""))
             wizard._poll()
             self.assertIn("Library indexed", wizard.step4_status.cget("text"))
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+    def test_speech_models_table_names_sizes_and_a_recommendation(self):
+        models = gui.sc.SPEECH_MODELS
+        self.assertEqual([m["name"] for m in models], ["tiny.en", "base.en", "small.en"])
+        self.assertEqual(gui.sc.RECOMMENDED_MODEL, "tiny.en")
+        self.assertEqual(sum(1 for m in models if m["recommended"]), 1,
+                         "exactly one model is marked recommended")
+        self.assertEqual([m["size_mb"] for m in models], [75, 140, 465],
+                         "download sizes shown in the installer and the wizard")
+        self.assertTrue(all(m["size_mb"] > 0 and m["speed"] and m["notes"]
+                            for m in models))
+        lines = gui.sc.speech_model_lines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn("~75 MB", lines[0])
+        self.assertIn("RECOMMENDED", lines[0])
+        self.assertIn("~140 MB", lines[1])
+        self.assertNotIn("RECOMMENDED", lines[1])
+        self.assertIn("~465 MB", lines[2])
+
+    def test_save_speech_model_keeps_other_settings_and_turns_local_stt_on(self):
+        gui.sc.CONFIG_PATH.write_text(json.dumps(
+            {"client_id": self.GOOD, "mic_device": 3,
+             "local_stt": {"enabled": False, "model": "tiny.en"}}), encoding="utf-8")
+        self.assertEqual(self.sw.save_speech_model("base.en"), "base.en")
+        data = json.loads(gui.sc.CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(data["local_stt"], {"enabled": True, "model": "base.en"})
+        self.assertEqual(data["client_id"], self.GOOD)
+        self.assertEqual(data["mic_device"], 3)
+        with self.assertRaises(ValueError):
+            self.sw.save_speech_model("giant.en")
+
+    def test_wizard_offers_the_model_breakdown_and_saves_the_choice(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"no display: {exc}")
+        try:
+            wizard = self.sw.SetupWizard(root, run_mainloop=False)
+            root.geometry(f"+{OFF_X}+{OFF_Y}")
+            root.update_idletasks()
+            self.assertEqual(wizard.model_var.get(), "tiny.en",
+                             "the recommended model is preselected")
+            labels = {name: str(btn.cget("text"))
+                      for name, btn in wizard.model_buttons.items()}
+            self.assertEqual(set(labels), {"tiny.en", "base.en", "small.en"})
+            self.assertIn("~75 MB", labels["tiny.en"])
+            self.assertIn("recommended", labels["tiny.en"])
+            self.assertIn("~140 MB", labels["base.en"])
+            self.assertIn("~465 MB", labels["small.en"])
+            wizard.model_var.set("small.en")
+            wizard._save_model()
+            self.assertEqual(wizard.step5_status.cget("fg"), self.sw.OK)
+            self.assertIn("~465 MB", wizard.step5_status.cget("text"))
+            data = json.loads(gui.sc.CONFIG_PATH.read_text(encoding="utf-8"))
+            self.assertEqual(data["local_stt"], {"enabled": True, "model": "small.en"})
+            root.destroy()
+            # reopening the wizard shows the saved choice, not the default
+            again = tk.Tk()
+            try:
+                second = self.sw.SetupWizard(again, run_mainloop=False)
+                again.geometry(f"+{OFF_X}+{OFF_Y}")
+                self.assertEqual(second.model_var.get(), "small.en")
+            finally:
+                try:
+                    again.destroy()
+                except tk.TclError:
+                    pass
         finally:
             try:
                 root.destroy()

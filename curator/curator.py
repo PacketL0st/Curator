@@ -92,6 +92,43 @@ MAX_WAKE_PHRASES = 3
 MAX_ITEMS_PER_WRITE = 100  # Spotify caps playlist writes at 100 URIs per request
 SEARCH_LIMIT = 10  # Spotify reduced the /search limit maximum from 50 to 10
 
+# Local speech-recognition models Curator offers (faster-whisper, CPU-only,
+# English). One table for the Setup panel, the first-run wizard and the docs.
+# size_mb = the one-time download from Hugging Face on first use (measured
+# 2026-12: 74.5 / 140.9 / 463.6 MB). The models are NOT bundled in the
+# installer, so the installer is the same size whichever one is chosen.
+SPEECH_MODELS = (
+    {"name": "tiny.en", "size_mb": 75, "speed": "fastest (~0.3 s)",
+     "notes": "the default - best fit for short commands", "recommended": True},
+    {"name": "base.en", "size_mb": 140, "speed": "~2x slower",
+     "notes": "copes better with noise and names", "recommended": False},
+    {"name": "small.en", "size_mb": 465, "speed": "~4x slower",
+     "notes": "most accurate, heavy for a short command", "recommended": False},
+)
+RECOMMENDED_MODEL = next(m["name"] for m in SPEECH_MODELS if m["recommended"])
+
+
+def speech_model(name: str) -> Optional[dict]:
+    """The SPEECH_MODELS row for `name`, or None for an unknown model."""
+    return next((m for m in SPEECH_MODELS if m["name"] == name), None)
+
+
+def speech_model_lines() -> list[str]:
+    """One readable line per model (name, download size, speed, notes).
+
+    The text the Setup panel, the first-run wizard and the installer all show,
+    so the sizes and the recommendation can never drift apart.
+    """
+    width = max(len(m["name"]) for m in SPEECH_MODELS)
+    lines = []
+    for m in SPEECH_MODELS:
+        line = (f"{m['name']:<{width}}   ~{m['size_mb']} MB   {m['speed']}   "
+                f"{m['notes']}")
+        if m["recommended"]:
+            line += "   <- RECOMMENDED"
+        lines.append(line)
+    return lines
+
 
 # --------------------------------------------------------------------------- #
 # Style: semantic colours + block-letter banners
@@ -2108,6 +2145,73 @@ def _require_track(session: Session) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Write confirmation
+# --------------------------------------------------------------------------- #
+#: Added to the end of a result line once Spotify's own read-back shows the
+#: write landed ("liked it ✓") ... and when it shows it did not ("liked it ✗").
+CONFIRMED_MARK = "✓"
+UNCONFIRMED_MARK = "✗"
+#: How often and how long a read-back polls before giving up. Spotify answers a
+#: write before its read side catches up; the first check usually passes.
+VERIFY_DELAY = 0.15
+VERIFY_TRIES = 4
+
+
+def _mark(result: str, confirmed: Optional[bool]) -> str:
+    """`result` plus its confirmation mark: ✓ when the read-back agrees, ✗ when
+    it does not. None (nothing could be checked) leaves the line unmarked."""
+    if confirmed is None:
+        return result
+    return f"{result} {CONFIRMED_MARK if confirmed else UNCONFIRMED_MARK}"
+
+
+def _settles(check: Callable[[], bool], tries: Optional[int] = None,
+             delay: Optional[float] = None) -> bool:
+    """True as soon as `check()` passes - polled briefly, because a write's read
+    side lags behind it.
+
+    A read that fails (offline, quota lock) counts as "not confirmed": the
+    action's own result stands, it simply goes unmarked.
+    """
+    count = VERIFY_TRIES if tries is None else max(1, tries)
+    pause = VERIFY_DELAY if delay is None else delay
+    for attempt in range(count):
+        try:
+            if check():
+                return True
+        except SpotifyError:
+            pass
+        if attempt + 1 < count and pause > 0:
+            time.sleep(pause)
+    return False
+
+
+def _player_state(session: Session) -> dict:
+    """GET /me/player as a dict ({} when nothing is active)."""
+    return session.request("GET", "/me/player") or {}
+
+
+def _is_playing(session: Session) -> bool:
+    return bool(_player_state(session).get("is_playing"))
+
+
+def _device_volume(session: Session) -> Optional[int]:
+    value = (_player_state(session).get("device") or {}).get("volume_percent")
+    return int(value) if value is not None else None
+
+
+def _queued_uris(session: Session) -> list:
+    """URIs waiting in Spotify's queue, in order."""
+    state = session.request("GET", "/me/player/queue") or {}
+    return [t.get("uri") for t in (state.get("queue") or []) if t.get("uri")]
+
+
+def _started(session: Session, result: str) -> str:
+    """`result` for a start request, marked once Spotify reports it playing."""
+    return _mark(result, _settles(lambda: _is_playing(session)))
+
+
+# --------------------------------------------------------------------------- #
 # Playing one track inside a context
 # --------------------------------------------------------------------------- #
 # The desktop client ignores `PUT /me/player/play {"uris": [one track]}`: it
@@ -2228,17 +2332,6 @@ def _start_liked_songs(session: Session) -> None:
     _start_playback(session, {"context_uri": f"spotify:user:{uid}:collection"})
 
 
-def _playback_started(session: Session, tries: int = 3, delay: float = 0.5) -> bool:
-    """True once /me/player shows a track playing - polled a few times."""
-    for attempt in range(max(1, tries)):
-        state = session.request("GET", "/me/player") or {}
-        if state.get("is_playing") and (state.get("item") or {}).get("uri"):
-            return True
-        if attempt + 1 < tries:
-            time.sleep(delay)
-    return False
-
-
 def _resume_playback(session: Session) -> str:
     """`play`: resume Spotify's current context; start tracks if there is none.
 
@@ -2250,15 +2343,23 @@ def _resume_playback(session: Session) -> str:
         play): it is resumed inside its album, so Spotify carries on after it;
       * nothing playing at all (the queue ran out, or Spotify has no session):
         Liked Songs is started as a real context, which Spotify autoplays on.
+
+    Every path ends by reading /me/player back: the line gets its ✓ only when
+    is_playing is true. Spotify sometimes answers the resume with 204 and plays
+    nothing (another device took the session, the desktop app was mid-pause) -
+    that used to show "Play" over silence. Now it retries the explicit way (the
+    paused track inside its album) and, if still nothing plays, says so with ✗.
     """
-    state = session.request("GET", "/me/player") or {}
+    state = _player_state(session)
     item = state.get("item") or {}
     uri = item.get("uri") or ""
     context = (state.get("context") or {}).get("uri") or ""
+    progress = int(state.get("progress_ms") or 0)
     if uri and not context:
         try:
-            _play_one_track(session, uri, position_ms=int(state.get("progress_ms") or 0))
-            return "play"
+            _play_one_track(session, uri, position_ms=progress)
+            if _settles(lambda: _is_playing(session)):
+                return _mark("play", True)
         except SpotifyError:
             pass                        # fall through to the plain resume
     try:
@@ -2267,18 +2368,33 @@ def _resume_playback(session: Session) -> str:
         if exc.status != 404:
             raise
         _start_playback(session, {})
-    if uri or _playback_started(session):
-        return "play"
+    if _settles(lambda: _is_playing(session)):
+        return _mark("play", True)
+    # Accepted, but nothing is playing: retry explicitly once. A paused context
+    # is resumed inside its album (never replaced - its queue/autoplay stay).
+    if uri:
+        try:
+            _play_one_track(session, uri, position_ms=progress)
+            if _settles(lambda: _is_playing(session)):
+                return _mark("play", True)
+        except SpotifyError:
+            pass
+        return _mark("play", False)
     # Nothing was playing and resuming started nothing: give Spotify a real
     # context to play. Liked Songs keeps going and autoplays when it ends.
-    _start_liked_songs(session)
-    return "play - nothing was playing, so started liked songs"
+    try:
+        _start_liked_songs(session)
+    except (SpotifyError, PlanError):
+        return _mark("play", False)
+    return _mark("play - nothing was playing, so started liked songs",
+                 _settles(lambda: _is_playing(session)))
 
 
 def _set_volume(session: Session, target: int) -> str:
     target = max(0, min(100, int(target)))
     session.request("PUT", "/me/player/volume", params={"volume_percent": target})
-    return f"volume {target}%"
+    return _mark(f"volume {target}%",
+                 _settles(lambda: _device_volume(session) == target))
 
 
 def _do(action: str, session: Session, amount: int = 10) -> str:
@@ -2288,31 +2404,49 @@ def _do(action: str, session: Session, amount: int = 10) -> str:
         return _resume_playback(session)
     if action == "pause":
         session.request("PUT", "/me/player/pause")
-        return "pause"
-    if action == "next":
-        session.request("POST", "/me/player/next")
-        return "next track"
-    if action == "prev":
-        try:
-            session.request("POST", "/me/player/previous")
-        except SpotifyError as exc:
-            if getattr(exc, "status", 0) == 403:
-                raise PlanError("Spotify won't go back from here - this is the start "
-                                "of the playlist, or a single track was played") from exc
-            raise
-        return "previous track"
+        return _mark("pause", _settles(lambda: not _is_playing(session)))
+    if action in ("next", "prev"):
+        before = _player_state(session)
+        before_uri = (before.get("item") or {}).get("uri") or ""
+        before_ms = int(before.get("progress_ms") or 0)
+        if action == "next":
+            session.request("POST", "/me/player/next")
+        else:
+            try:
+                session.request("POST", "/me/player/previous")
+            except SpotifyError as exc:
+                if getattr(exc, "status", 0) == 403:
+                    raise PlanError("Spotify won't go back from here - this is the start "
+                                    "of the playlist, or a single track was played") from exc
+                raise
+
+        def moved() -> bool:
+            state = _player_state(session)
+            uri = (state.get("item") or {}).get("uri") or ""
+            now_ms = int(state.get("progress_ms") or 0)
+            # a new track, or the same one restarted (repeat-one / one-track context)
+            return (uri != before_uri or now_ms + 500 < before_ms
+                    or (now_ms < 1500 <= before_ms))
+
+        return _mark("next track" if action == "next" else "previous track",
+                     _settles(moved))
     if action == "replay":
         # Restart the track that is playing. The GUI first tries the previous song it
         # remembers; the CLI has no session memory, so there replay = from the top.
         session.request("PUT", "/me/player/seek", params={"position_ms": 0})
-        return "replaying this track from the start"
+        return _mark("replaying this track from the start",
+                     _settles(lambda: int(_player_state(session).get("progress_ms") or 0)
+                              < 1500))
     if action in ("like", "unlike"):
         uri = _require_track(session)
-        if action == "like":
-            session.request("PUT", "/me/library", params={"uris": uri})
-            return "liked it"
-        session.request("DELETE", "/me/library", params={"uris": uri})
-        return "removed from liked"
+        want = action == "like"
+        session.request("PUT" if want else "DELETE", "/me/library", params={"uris": uri})
+
+        def saved() -> bool:
+            found = session.request("GET", "/me/library/contains", params={"uris": uri})
+            return bool(found and found[0]) == want
+
+        return _mark("liked it" if want else "removed from liked", _settles(saved))
     if action in ("volup", "voldown"):
         state, _ = _current(session)
         current = int((state.get("device") or {}).get("volume_percent") or 50)
@@ -2322,7 +2456,8 @@ def _do(action: str, session: Session, amount: int = 10) -> str:
     if action in ("shuffleon", "shuffleoff"):
         on = action == "shuffleon"
         session.request("PUT", "/me/player/shuffle", params={"state": "true" if on else "false"})
-        return "shuffle " + ("on" if on else "off")
+        return _mark("shuffle " + ("on" if on else "off"),
+                     _settles(lambda: bool(_player_state(session).get("shuffle_state")) == on))
     raise PlanError(f"unknown action {action!r}")
 
 
@@ -2805,7 +2940,7 @@ def _play_named(session: Session, wanted: str) -> str:
     target = " ".join(wanted.lower().split())
     if target in ("liked songs", "liked", "likes", "my liked songs"):
         _start_liked_songs(session)
-        return "playing liked songs"
+        return _started(session, "playing liked songs")
 
     pairs: list = []
     if PLAYLIST_CACHE.exists():
@@ -2821,7 +2956,7 @@ def _play_named(session: Session, wanted: str) -> str:
     pick = exact[0] if exact else (partial[0] if len(partial) == 1 else None)
     if pick:
         _start_playback(session, {"context_uri": f"spotify:playlist:{pick[1]}"})
-        return f"playing {pick[0]}"
+        return _started(session, f"playing {pick[0]}")
 
     # their own library first: faster and only offers songs they have. A near
     # miss is corrected here ("[MISHEARD SONG]" -> "[SONG]") because the request was
@@ -2830,7 +2965,7 @@ def _play_named(session: Session, wanted: str) -> str:
     if found:
         uri, label = found
         _play_one_track(session, uri)
-        return f"playing {label}"
+        return _started(session, f"playing {label}")
 
     # otherwise a catalog search ("play [SONG]" for a song not in the library)
     try:
@@ -2838,13 +2973,13 @@ def _play_named(session: Session, wanted: str) -> str:
     except PlanError as exc:
         raise PlanError(f"no playlist or track matched {wanted!r}") from exc
     _play_one_track(session, track.uri, track.album_uri, track.track_number)
-    return f"playing {track.label}"
+    return _started(session, f"playing {track.label}")
 
 
 def _play_song(session: Session, query: str) -> str:
     track = search_track(session, query)
     _play_one_track(session, track.uri, track.album_uri, track.track_number)
-    return f"playing {track.label}"
+    return _started(session, f"playing {track.label}")
 
 
 QUEUE_CONTEXT_LIMIT = 20        # tracks added when queueing a playlist/artist
@@ -2949,8 +3084,9 @@ def _queue_context(session: Session, kind: str, name: str) -> str:
     if not uris:
         raise PlanError(f"nothing playable found for {label}")
     if _start_or_queue(session, uris):
-        return f"nothing was playing - started {label} ({len(uris)} songs)"
-    return f"queued {len(uris)} from {label}"
+        return _started(session, f"nothing was playing - started {label} ({len(uris)} songs)")
+    return _mark(f"queued {len(uris)} from {label}",
+                 _settles(lambda: uris[-1] in _queued_uris(session)))
 
 
 _LAST_QUEUED = {"uri": None, "label": None, "batch": []}
@@ -2987,7 +3123,7 @@ def _queue_song(session: Session, query: str) -> str:
         # its album context instead - Spotify keeps playing after it.
         _play_one_track(session, track.uri, track.album_uri, track.track_number)
         _LAST_QUEUED.update(uri=track.uri, label=track.label, batch=[track.uri])
-        return f"nothing was playing - started {track.label}"
+        return _started(session, f"nothing was playing - started {track.label}")
     try:
         session.request("POST", "/me/player/queue", params={"uri": track.uri})
     except SpotifyError as exc:
@@ -3000,7 +3136,8 @@ def _queue_song(session: Session, query: str) -> str:
     _LAST_QUEUED["uri"] = track.uri
     _LAST_QUEUED["label"] = track.label
     _LAST_QUEUED["batch"] = [track.uri]
-    return f"queued {track.label}"
+    return _mark(f"queued {track.label}",
+                 _settles(lambda: track.uri in _queued_uris(session)))
 
 
 def _skip_queued(session: Session) -> str:
@@ -3022,22 +3159,30 @@ def _skip_queued(session: Session) -> str:
             "delete it in the queue panel"
         )
     session.request("POST", "/me/player/next")
-    return f"skipped {label}"
+    return _mark(f"skipped {label}",
+                 _settles(lambda: ((_player_state(session).get("item") or {})
+                                   .get("uri") or "") != uri))
 
 
 def _seek(session: Session, delta_ms: int) -> str:
-    state = session.request("GET", "/me/player") or {}
+    state = _player_state(session)
     position = int(state.get("progress_ms") or 0)
     # 0 means "restart" (the matcher sends seek:0 for restart / start over); an
     # offset of 0 would otherwise leave the track exactly where it was.
     target = 0 if delta_ms == 0 else max(0, position + delta_ms)
     session.request("PUT", "/me/player/seek", params={"position_ms": target})
-    return f"at {_mmss(target)}"
+
+    def landed() -> bool:
+        # playback keeps running, so allow 2 s of drift (and a clamp at the end)
+        return abs(int(_player_state(session).get("progress_ms") or 0) - target) <= 2000
+
+    return _mark(f"at {_mmss(target)}", _settles(landed))
 
 
 def _repeat(session: Session, mode: str) -> str:
     session.request("PUT", "/me/player/repeat", params={"state": mode})
-    return f"repeat {mode}"
+    return _mark(f"repeat {mode}",
+                 _settles(lambda: str(_player_state(session).get("repeat_state") or "") == mode))
 
 
 _LAST_VOLUME = {"value": 60}
@@ -3060,7 +3205,7 @@ def _play_context_search(session: Session, kind: str, name: str) -> str:
         raise PlanError(f"no {kind} matched {name!r}")
     found = items[0]
     _start_playback(session, {"context_uri": found["uri"]})
-    return f"playing {kind} {found.get('name')}"
+    return _started(session, f"playing {kind} {found.get('name')}")
 
 
 _JOB_HANDLE = None
@@ -3129,7 +3274,7 @@ def _start_listener(
     control: Optional[Path] = None,
     threshold: int = 900,
     silence_ms: int = 450,
-    min_speech_ms: int = 300,
+    min_speech_ms: int = 150,     # one syllable ("play") is ~200-250 ms
     buffer_seconds: int = 8,
     emit_wav: bool = False,
 ) -> subprocess.Popen:
@@ -3357,10 +3502,23 @@ def build_mix(session: Session, seed_text: str, count: int = 20) -> str:
         session.request("POST", f"/playlists/{playlist_id}/items", body={"uris": uris})
     except SpotifyError:               # older accounts still expose /tracks
         session.request("POST", f"/playlists/{playlist_id}/tracks", body={"uris": uris})
+    # Read the playlist back: ✓ once it reports at least the songs just added.
+    # When Spotify does not report a total at all the line stays unmarked.
+    total: Optional[int] = None
+
+    def loaded() -> bool:
+        nonlocal total
+        data = session.request("GET", f"/playlists/{playlist_id}") or {}
+        total = next((value for value in ((data.get("tracks") or {}).get("total"),
+                                          (data.get("items") or {}).get("total"))
+                      if isinstance(value, int)), None)
+        return total is not None and total >= len(uris)
+
+    confirmed: Optional[bool] = True if _settles(loaded) else (None if total is None else False)
     if private:
-        return f"made private playlist '{title}' with {len(uris)} songs"
-    return (f"made '{title}' with {len(uris)} songs - Spotify left it PUBLIC and the "
-            f"token cannot change or delete it (run: py -3 curator.py login)")
+        return _mark(f"made private playlist '{title}' with {len(uris)} songs", confirmed)
+    return _mark(f"made '{title}' with {len(uris)} songs - Spotify left it PUBLIC and the "
+                 f"token cannot change or delete it (run: py -3 curator.py login)", confirmed)
 
 
 def queue_mix(session: Session, seed_text: str, count: int = 20) -> str:
@@ -3374,8 +3532,9 @@ def queue_mix(session: Session, seed_text: str, count: int = 20) -> str:
     if not uris:
         raise PlanError(f"nothing to queue for {seed_text!r}")
     if _start_or_queue(session, uris):
-        return f"nothing was playing - started {len(uris)} songs like {seed_title}"
-    return f"queued {len(uris)} songs like {seed_title}"
+        return _started(session, f"nothing was playing - started {len(uris)} songs like {seed_title}")
+    return _mark(f"queued {len(uris)} songs like {seed_title}",
+                 _settles(lambda: uris[-1] in _queued_uris(session)))
 
 
 def unqueue_tracks(session: Session, uris: list) -> tuple:
@@ -3425,7 +3584,9 @@ def clear_queue(session: Session, limit: int = 25) -> str:
             break
         skipped += 1
         time.sleep(0.12)          # keep under the player rate limit
-    return f"skipped through {skipped} queued song(s) - Spotify has no clear-queue API"
+    confirmed = _settles(lambda: not _queued_uris(session), tries=3)
+    return _mark(f"skipped through {skipped} queued song(s) - Spotify has no clear-queue API",
+                 confirmed)
 
 
 def cmd_skips(args: argparse.Namespace, session: Optional[Session] = None) -> int:
@@ -3855,7 +4016,7 @@ def preload_local_stt(config: dict) -> None:
     cfg = config.get("local_stt") or {}
     if not cfg.get("enabled"):
         return
-    name = str(cfg.get("model") or "base")
+    name = str(cfg.get("model") or RECOMMENDED_MODEL)
 
     def load() -> None:
         try:
@@ -4133,7 +4294,7 @@ def _local_transcribe(wav: Path, config: dict,
     cfg = config.get("local_stt") or {}
     if not cfg.get("enabled"):
         return None
-    name = str(cfg.get("model") or "base")
+    name = str(cfg.get("model") or RECOMMENDED_MODEL)
     try:
         model = _load_whisper(name)
     except ImportError:
@@ -5159,7 +5320,7 @@ def cmd_voice_manual(args: argparse.Namespace, session: Session) -> int:
             control=control,
             threshold=int(session.config.get("voice_threshold", 900)),
             silence_ms=int(session.config.get("voice_silence_ms", 450)),
-            min_speech_ms=int(session.config.get("voice_min_speech_ms", 300)),
+            min_speech_ms=int(session.config.get("voice_min_speech_ms", 150)),
             buffer_seconds=int(session.config.get("voice_buffer_seconds", 8)),
             emit_wav=cloud or local,
         )

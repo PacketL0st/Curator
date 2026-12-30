@@ -249,11 +249,15 @@ class PlayResumeTests(AlbumCacheCase):
 
         def __init__(self):
             self.calls = []
+            self.playing = False
 
         def request(self, method, path, params=None, body=None, _retry_auth=True):
             self.calls.append((method, path, params, body))
+            if method == "PUT" and path == "/me/player/play":
+                self.playing = True
             if method == "GET" and path == "/me/player":
-                return {"is_playing": False, "item": {"uri": "spotify:track:cur"},
+                return {"is_playing": self.playing,
+                        "item": {"uri": "spotify:track:cur"},
                         "context": {"uri": "spotify:playlist:p1"}, "progress_ms": 1000}
             return {}
 
@@ -294,14 +298,14 @@ class PlayResumeTests(AlbumCacheCase):
 
     def test_play_resumes_normally(self):
         fake = self.PausedOnPlaylist()
-        self.assertEqual(sc._do("play", fake), "play")
-        self.assertEqual(fake.calls, [("GET", "/me/player", None, None),
-                                      ("PUT", "/me/player/play", None, None)])
+        self.assertEqual(sc._do("play", fake), "play ✓")
+        writes = [call[:2] for call in fake.calls if call[0] != "GET"]
+        self.assertEqual(writes, [("PUT", "/me/player/play")])
         self.assertFalse(any(call[3] for call in fake.calls), "a resume sends no body")
 
     def test_play_wakes_a_device_when_none_is_active(self):
         fake = self.IdleNoDevice()
-        self.assertEqual(sc._do("play", fake), "play")
+        self.assertEqual(sc._do("play", fake), "play ✓")
         plays = [c for c in fake.calls if c[1] == "/me/player/play"]
         self.assertEqual(plays[-1][2], {"device_id": "dev1"})
         self.assertFalse(any(c[1] == "/me" for c in fake.calls),
@@ -309,9 +313,10 @@ class PlayResumeTests(AlbumCacheCase):
 
     def test_play_starts_liked_songs_when_nothing_resumes(self):
         fake = self.IdleDead()
-        with mock.patch.object(sc, "_playback_started", return_value=False):
+        with mock.patch.object(sc, "_is_playing", return_value=False):
             result = sc._do("play", fake)
         self.assertIn("liked songs", result)
+        self.assertTrue(result.endswith(sc.UNCONFIRMED_MARK), result)
         plays = [c for c in fake.calls if c[1] == "/me/player/play"]
         self.assertEqual(plays[-1][3], {"context_uri": "spotify:user:u1:collection"})
 
@@ -321,18 +326,22 @@ class PlayResumeTests(AlbumCacheCase):
         class Contextless:
             def __init__(self):
                 self.calls = []
+                self.playing = False
 
             def request(self, method, path, params=None, body=None, _retry_auth=True):
                 self.calls.append((method, path, params, body))
+                if method == "PUT" and path == "/me/player/play":
+                    self.playing = True
                 if method == "GET" and path == "/me/player":
-                    return {"is_playing": False, "item": {"uri": "spotify:track:T1"},
+                    return {"is_playing": self.playing,
+                            "item": {"uri": "spotify:track:T1"},
                             "context": None, "progress_ms": 42000}
                 if path == "/tracks/T1":
                     return {"album": {"uri": "spotify:album:A1"}, "track_number": 3}
                 return {}
 
         fake = Contextless()
-        self.assertEqual(sc._do("play", fake), "play")
+        self.assertEqual(sc._do("play", fake), "play ✓")
         plays = [c for c in fake.calls if c[1] == "/me/player/play"]
         self.assertEqual(plays[-1][3], {"context_uri": "spotify:album:A1",
                                        "offset": {"uri": "spotify:track:T1"},
@@ -357,6 +366,7 @@ class TrackPlaybackTests(AlbumCacheCase):
             self.search_items = search_items or []
             self.fail_offset_uri = fail_offset_uri
             self.fail_track = fail_track
+            self.queue = []
 
         def request(self, method, path, params=None, body=None, _retry_auth=True):
             self.calls.append((method, path, params, body))
@@ -374,14 +384,21 @@ class TrackPlaybackTests(AlbumCacheCase):
             if method == "PUT" and path == "/me/player/play":
                 if self.fail_offset_uri and (body or {}).get("offset", {}).get("uri"):
                     raise sc.SpotifyError("Invalid offset", 400)
+                self.playing = True          # Spotify starts playing (read-back sees it)
                 return {}
+            if method == "POST" and path == "/me/player/queue":
+                self.queue.append((params or {}).get("uri"))
+                return {}
+            if method == "GET" and path == "/me/player/queue":
+                return {"queue": [{"uri": uri} for uri in self.queue]}
             return {}
 
         def plays(self):
             return [c[3] for c in self.calls if c[1] == "/me/player/play"]
 
         def queued(self):
-            return [c[2]["uri"] for c in self.calls if c[1] == "/me/player/queue"]
+            return [c[2]["uri"] for c in self.calls
+                    if c[0] == "POST" and c[1] == "/me/player/queue"]
 
     TRACK = "spotify:track:T1"
 
@@ -459,18 +476,214 @@ class TrackPlaybackTests(AlbumCacheCase):
 
 class VolumeTests(unittest.TestCase):
     class Fake:
-        def __init__(self):
+        def __init__(self, echoes=True):
             self.sent = None
+            self.volume = None
+            self.echoes = echoes           # False: Spotify never reflects the write
 
         def request(self, method, path, params=None, body=None, _retry_auth=True):
-            self.sent = params
+            if method == "PUT" and path == "/me/player/volume":
+                self.sent = params
+                self.volume = params["volume_percent"]
+                return {}
+            if method == "GET" and path == "/me/player":
+                seen = self.volume if self.echoes else 37
+                return {"device": {"volume_percent": seen}}
             return {}
 
     def test_clamps(self):
         for target, expected in ((50, 50), (150, 100), (-20, 0), (0, 0), (100, 100)):
             fake = self.Fake()
-            sc._set_volume(fake, target)
+            result = sc._set_volume(fake, target)
             self.assertEqual(fake.sent["volume_percent"], expected, target)
+            self.assertEqual(result, f"volume {expected}% {sc.CONFIRMED_MARK}")
+
+    def test_unconfirmed_volume_gets_the_cross(self):
+        fake = self.Fake(echoes=False)
+        with mock.patch.object(sc, "VERIFY_DELAY", 0):
+            result = sc._set_volume(fake, 50)
+        self.assertEqual(result, f"volume 50% {sc.UNCONFIRMED_MARK}")
+
+
+class ConfirmationTests(unittest.TestCase):
+    """Write actions are read back from Spotify and marked ✓ / ✗ on the result line."""
+
+    TRACK = "spotify:track:A"
+
+    class Fake:
+        def __init__(self, *, playing=False, state=None, library=None,
+                     repeat_state="off", shuffle_state=False, echoes=True):
+            self.state = state if state is not None else {
+                "item": {"uri": ConfirmationTests.TRACK}, "is_playing": playing,
+                "progress_ms": 1000, "device": {"volume_percent": 50},
+                "repeat_state": repeat_state, "shuffle_state": shuffle_state}
+            self.library = set(library or [])
+            self.queue: list = []
+            self.echoes = echoes          # False: Spotify never reflects the write
+            self.calls: list = []
+
+        def request(self, method, path, params=None, body=None, _retry_auth=True):
+            self.calls.append((method, path, params, body))
+            if method == "GET" and path == "/me/player":
+                return dict(self.state)
+            if method == "GET" and path == "/me/library/contains":
+                return [params["uris"] in self.library]
+            if path == "/me/library":
+                if self.echoes:
+                    (self.library.add if method == "PUT" else self.library.discard)(
+                        params["uris"])
+                return {}
+            if method == "PUT" and path == "/me/player/pause":
+                if self.echoes:
+                    self.state["is_playing"] = False
+                return {}
+            if method == "POST" and path in ("/me/player/next", "/me/player/previous"):
+                if self.echoes:
+                    self.state["item"] = {"uri": "spotify:track:next"}
+                    self.state["progress_ms"] = 0
+                return {}
+            if method == "PUT" and path == "/me/player/seek":
+                if self.echoes:
+                    self.state["progress_ms"] = params["position_ms"]
+                return {}
+            if method == "PUT" and path == "/me/player/repeat":
+                if self.echoes:
+                    self.state["repeat_state"] = params["state"]
+                return {}
+            if method == "PUT" and path == "/me/player/shuffle":
+                if self.echoes:
+                    self.state["shuffle_state"] = params["state"] == "true"
+                return {}
+            if method == "POST" and path == "/me/player/queue":
+                if self.echoes:
+                    self.queue.append(params["uri"])
+                return {}
+            if method == "GET" and path == "/me/player/queue":
+                return {"queue": [{"uri": uri} for uri in self.queue]}
+            return {}
+
+    def setUp(self):
+        self._delay = sc.VERIFY_DELAY
+        sc.VERIFY_DELAY = 0            # no sleeping in tests
+
+    def tearDown(self):
+        sc.VERIFY_DELAY = self._delay
+
+    def test_mark_helpers(self):
+        self.assertEqual(sc._mark("liked it", True), "liked it ✓")
+        self.assertEqual(sc._mark("liked it", False), "liked it ✗")
+        self.assertEqual(sc._mark("liked it", None), "liked it")
+        self.assertTrue(sc._settles(lambda: True))
+        self.assertFalse(sc._settles(lambda: False, tries=2))
+        calls = []
+
+        def raises_then_passes():
+            calls.append(1)
+            if len(calls) < 2:
+                raise sc.SpotifyError("offline")
+            return True
+
+        self.assertTrue(sc._settles(raises_then_passes, tries=3), "a read error is not confirmed")
+
+    def test_like_and_unlike_are_confirmed_by_a_read_back(self):
+        fake = self.Fake()
+        self.assertEqual(sc._do("like", fake), f"liked it {sc.CONFIRMED_MARK}")
+        self.assertIn(("GET", "/me/library/contains"),
+                      [call[:2] for call in fake.calls])
+        self.assertEqual(sc._do("unlike", fake), f"removed from liked {sc.CONFIRMED_MARK}")
+
+    def test_a_write_spotify_ignores_is_marked_not_confirmed(self):
+        fake = self.Fake(echoes=False)
+        self.assertEqual(sc._do("like", fake), f"liked it {sc.UNCONFIRMED_MARK}")
+        self.assertEqual(sc._do("pause", self.Fake(playing=True, echoes=False)),
+                         f"pause {sc.UNCONFIRMED_MARK}")
+
+    def test_pause_confirmed(self):
+        self.assertEqual(sc._do("pause", self.Fake(playing=True)),
+                         f"pause {sc.CONFIRMED_MARK}")
+
+    def test_next_and_prev_confirm_the_track_changed(self):
+        self.assertEqual(sc._do("next", self.Fake()), f"next track {sc.CONFIRMED_MARK}")
+        self.assertEqual(sc._do("prev", self.Fake()), f"previous track {sc.CONFIRMED_MARK}")
+        self.assertEqual(sc._do("next", self.Fake(echoes=False)),
+                         f"next track {sc.UNCONFIRMED_MARK}")
+
+    def test_replay_confirms_the_position_went_to_the_start(self):
+        fake = self.Fake(state={"item": {"uri": self.TRACK}, "progress_ms": 90000})
+        self.assertEqual(sc._do("replay", fake),
+                         f"replaying this track from the start {sc.CONFIRMED_MARK}")
+
+    def test_seek_repeat_and_shuffle(self):
+        fake = self.Fake()
+        self.assertEqual(sc._seek(fake, 30000), f"at 0:31 {sc.CONFIRMED_MARK}")
+        self.assertEqual(sc._repeat(fake, "song"), f"repeat song {sc.CONFIRMED_MARK}")
+        self.assertEqual(sc._do("shuffleon", fake), f"shuffle on {sc.CONFIRMED_MARK}")
+        self.assertEqual(sc._do("shuffleoff", fake), f"shuffle off {sc.CONFIRMED_MARK}")
+
+    def test_queued_song_is_confirmed_in_the_queue(self):
+        class Searchable(ConfirmationTests.Fake):
+            def request(self, method, path, params=None, body=None, _retry_auth=True):
+                if method == "GET" and path == "/search":
+                    return {"tracks": {"items": [{
+                        "uri": "spotify:track:T9", "id": "T9", "name": "Worth It",
+                        "artists": [{"name": "Corbin"}], "duration_ms": 200000,
+                        "track_number": 1, "album": {"name": "A", "uri": "spotify:album:A"}}]}}
+                return super().request(method, path, params, body, _retry_auth)
+
+        ok = Searchable()
+        self.assertEqual(sc._queue_song(ok, "worth it"),
+                         f"queued Worth It — Corbin {sc.CONFIRMED_MARK}")
+        mute = Searchable(echoes=False)
+        self.assertTrue(sc._queue_song(mute, "worth it").endswith(sc.UNCONFIRMED_MARK))
+
+
+class PlayRetryTests(AlbumCacheCase):
+    """`play` accepted by Spotify but not started: retry explicitly, then tell the truth."""
+
+    class Fake:
+        def __init__(self, *, body_starts=True):
+            self.playing = False
+            self.body_starts = body_starts     # False: nothing ever starts
+            self.calls = []
+
+        def request(self, method, path, params=None, body=None, _retry_auth=True):
+            self.calls.append((method, path, params, body))
+            if method == "GET" and path == "/me/player":
+                return {"is_playing": self.playing,
+                        "item": {"uri": "spotify:track:T1"},
+                        "context": {"uri": "spotify:playlist:p1"},
+                        "progress_ms": 42000}
+            if path == "/tracks/T1":
+                return {"album": {"uri": "spotify:album:A1"}, "track_number": 3}
+            if method == "PUT" and path == "/me/player/play":
+                # the plain resume (no body) is silently ignored; an explicit
+                # context request starts playback - the real desktop-client quirk
+                if self.body_starts and body:
+                    self.playing = True
+                return {}
+            return {}
+
+    def setUp(self):
+        super().setUp()
+        self._delay = sc.VERIFY_DELAY
+        sc.VERIFY_DELAY = 0
+
+    def tearDown(self):
+        sc.VERIFY_DELAY = self._delay
+        super().tearDown()
+
+    def test_an_ignored_resume_is_retried_as_the_album_and_confirmed(self):
+        fake = self.Fake()
+        self.assertEqual(sc._do("play", fake), f"play {sc.CONFIRMED_MARK}")
+        plays = [c[3] for c in fake.calls if c[1] == "/me/player/play"]
+        self.assertIsNone(plays[0], "the plain resume goes first")
+        self.assertEqual(plays[1], {"context_uri": "spotify:album:A1",
+                                    "offset": {"uri": "spotify:track:T1"},
+                                    "position_ms": 42000})
+
+    def test_nothing_actually_playing_is_reported_not_hidden(self):
+        fake = self.Fake(body_starts=False)
+        self.assertEqual(sc._do("play", fake), f"play {sc.UNCONFIRMED_MARK}")
 
 
 if __name__ == "__main__":
