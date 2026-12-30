@@ -35,11 +35,11 @@ py -3 curator.py voice
 
 **Phrases:** play · resume · pause · next · skip · previous · back · **replay** (also: play last · last song · play it again) · like this · save this · unlike this · louder · quieter · volume up · volume down · what is playing · shuffle on · shuffle off · **stop** · stop listening · **close** · **shut down** · **play liked songs** · **play <playlist name>** · **play song <title>** · **queue <song>** · **queue playlist <name>** · **queue artist <name>**
 
-The **Cmds** button - or typing/saying `commands`, `show commands`, `list commands` or `help` - opens the reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it. **`system command` does not open it**: it is the activation voice command - heard hands-free (voice activation is on by default) it opens the hands-free input window for **15 s** (`LISTEN_SECONDS`) and the next thing you say is the request, no catchphrase needed; the window closes itself after 15 s of quiet and the mic goes back to listening for `system command` only. `system command <request>` runs the request. There is no `wake on` / `wake off` command.
+The **Cmds** button - or typing/saying `commands`, `show commands`, `list commands` or `help` - opens the reference window: one row per group, built from `VOICE_HELP` in the engine so it cannot drift from the matcher. Esc or ✕ closes it. **Neither `system command` nor `hey spotify` opens it**: they are the two interchangeable activation voice commands - heard hands-free (voice activation is on by default) either opens the hands-free input window for **15 s** (`LISTEN_SECONDS`) and the next thing you say is the request, no catchphrase needed; the window closes itself after 15 s of quiet and the mic goes back to listening for a wake phrase only. `system command <request>` / `hey spotify <request>` runs the request. There is no `wake on` / `wake off` command.
 
 `queue playlist` / `queue artist` add the first **20** tracks one at a time, because Spotify's queue endpoint accepts single tracks only.
 
-- `stop` / `stop listening` pauses the mic (in the GUI it turns voice activation off until the Mic button or a typed `system command`); it never pauses the song - `pause` (or `stop music` / `stop the music` / `stop playback`) pauses playback.
+- `stop` / `stop listening` pauses the mic (in the GUI it turns voice activation off until the Mic button or a typed `system command` / `hey spotify`); it never pauses the song - `pause` (or `stop music` / `stop the music` / `stop playback`) pauses playback.
 - `close` / `shut down` / `exit` ends the program **and closes the window**.
 - `play <playlist>` works for any of your ~40 playlists by name; the listener reloads those names at startup.
 
@@ -72,23 +72,23 @@ Borderless: no OS title bar, so the header carries **– minimise** and **✕ cl
 
 ### Headless mode (tray only)
 
-**Setup ▸ headless** (`config.json` `"headless": true`) or `pythonw curator\curator_gui.py --headless` starts Curator with **no window at all**: just its icon in the system tray (the same logo, `curator/branding/curator.ico`) and voice commands. Hands-free `system command` works as usual; the hold key works from any app (there is no window to focus); typed input, the panels and the Debug window are off (the debug log still writes to `snapshots/debug.log` when enabled). Right-click the tray icon ▸ **Exit** closes it - tray Exit runs the same quit path as ✕ and stops the listener. Launching Curator again (window or headless) closes the running one, even when its window is hidden. Needs `pystray` (in `requirements.txt`).
+**Setup ▸ headless** (`config.json` `"headless": true`) or `pythonw curator\curator_gui.py --headless` starts Curator with **no window at all**: just its icon in the system tray (the same logo, `curator/branding/curator.ico`) and voice commands. Hands-free `system command` / `hey spotify` works as usual; the hold key works from any app (there is no window to focus); typed input, the panels and the Debug window are off (the debug log still writes to `snapshots/debug.log` when enabled). Right-click the tray icon ▸ **Exit** closes it - tray Exit runs the same quit path as ✕ and stops the listener. Launching Curator again (window or headless) closes the running one, even when its window is hidden. Needs `pystray` (in `requirements.txt`).
 
 Under the track sits the toolbar: **Mic**, **Cmds** (Commands window), **Theme** (Appearance), **Setup** (voice + startup settings), **Debug** and **Log**, with the transport (**back**, **play/pause**, **next**) at the far right.
 
-**Mic** turns **voice activation** off/on: lit = listening hands-free for `system command`, quiet amber = push-to-talk only. It is on at launch; turning it off also closes any open input window (`mic off - push-to-talk only`), and `stop` (or `stop listening`) does the same. Saying `system command` writes one log row, `System Command - Listening`. **While the mic is off, a spoken `system command` is not heard** - click **Mic** (or type `system command`, or hold numpad Enter and speak) before using voice again.
+**Mic** turns **voice activation** off/on: lit = listening hands-free for `system command` or `hey spotify`, quiet amber = push-to-talk only. It is on at launch; turning it off also closes any open input window (`mic off - push-to-talk only`), and `stop` (or `stop listening`) does the same. Saying either wake phrase writes one log row, `System Command - Listening`. **While the mic is off, a spoken wake phrase is not heard** - click **Mic** (or type `system command` / `hey spotify`, or hold numpad Enter and speak) before using voice again.
 
 ### Push to talk (numpad Enter)
 
 **Hold numpad Enter → talk → release.** The request is recognised on release and only what you said while the key was down is sent (the buffer is flushed the moment the key goes down, so an earlier sentence can't leak into it). The header reads **Recording** (red) while held, then goes blank again — there is no "listening" state to show.
 
-**This is the normal way voice is taken.** Voice activation is on at launch: the listener runs hands-free (the GUI sends it the `levels` control command when it is ready, which also starts the level stream for the mic ring; `quiet` stops that stream while staying armed, `arm` is armed with no stream) and watches for `system command` only - ambient conversation cannot trigger a command. **Mic** sends `idle` and returns to push-to-talk only. The hands-free input window that `system command` opens closes itself after 15 s of quiet.
+**This is the normal way voice is taken.** Voice activation is on at launch: the listener runs hands-free (the GUI sends it the `levels` control command when it is ready, which also starts the level stream for the mic ring; `quiet` stops that stream while staying armed, `arm` is armed with no stream) and watches for a wake phrase (`system command` or `hey spotify`) only - ambient conversation cannot trigger a command. **Mic** sends `idle` and returns to push-to-talk only. The hands-free input window that a wake phrase opens closes itself after 15 s of quiet.
 
 | Key | Does |
 | --- | --- |
 | **numpad Enter** (held) | records; sending happens on release |
 | **main Enter** | still submits the text box — unaffected |
-| **Mic** button | voice activation off/on: lit = listening for `system command`, amber = push-to-talk only |
+| **Mic** button | voice activation off/on: lit = listening for `system command` / `hey spotify`, amber = push-to-talk only |
 
 Tk cannot tell numpad Enter from the main Enter (both arrive as keysym `Return`), so the curator watches the physical key with a low-level keyboard hook and swallows it only while its own window is focused — numpad Enter keeps working normally in every other app. Auto-repeat is ignored, and leaving the window ends a hold instead of recording forever.
 
@@ -135,7 +135,7 @@ The box under the track card is one merged list: **commands and their results to
 | **↑ / ↓** | recalls the previous/next command into the input box **and** walks the log with it, one line per press |
 | typing a command | jumps the log back to the newest row |
 
-If you scroll back, new feedback does **not** yank the view forward — it stays where you are reading until you scroll to the bottom (or type something). Pressing **Cmds**, or typing/saying `commands` or `help`, opens the full reference in its own window — `system command` does not: it is the activation voice command (hearing it opens the 15 s hands-free input window for your request, then it closes itself), and `system command <request>` just runs the request.
+If you scroll back, new feedback does **not** yank the view forward — it stays where you are reading until you scroll to the bottom (or type something). Pressing **Cmds**, or typing/saying `commands` or `help`, opens the full reference in its own window — `system command` / `hey spotify` do not: they are the activation voice commands (hearing either opens the 15 s hands-free input window for your request, then it closes itself), and `system command <request>` / `hey spotify <request>` just runs the request. The two phrases are interchangeable.
 
 The ring in the top-right shows the microphone:
 
@@ -148,7 +148,7 @@ The ring in the top-right shows the microphone:
 
 The ring is always on screen in that corner: it is painted from the first frame, and a theme Apply (or any window rebuild) repaints it at once instead of waiting for a sound.
 
-**Mic** turns voice activation off/on (lit = listening hands-free for `system command`, amber = push-to-talk only). It has nothing to do with when a push-to-talk clip is sent — that is the numpad Enter hold.
+**Mic** turns voice activation off/on (lit = listening hands-free for `system command` / `hey spotify`, amber = push-to-talk only). It has nothing to do with when a push-to-talk clip is sent — that is the numpad Enter hold.
 
 ### Voice pipeline: where the delay actually is
 
@@ -173,7 +173,7 @@ Two guards sit around that:
 
 | Guard | Stops |
 | --- | --- |
-| **Echo filter** (`_prompt_echo`) | a 4+ token line made only of the fixed command vocabulary and with no wake phrase — noise read back as the prompt would otherwise become a real `play:` command. A real `system command ...` request is never treated as an echo, even when every word is also in the prompt or hotwords |
+| **Echo filter** (`_prompt_echo`) | a 4+ token line made only of the fixed command vocabulary and with no wake phrase — noise read back as the prompt would otherwise become a real `play:` command. A real `system command ...` / `hey spotify ...` request is never treated as an echo, even when every word is also in the prompt or hotwords |
 | **Fuzzy library fallback** (`_fuzzy_collection_lookup`) | a misheard request falling through to a random catalogue search. Only for explicit `play <song>` / `queue <song>`: the closest library title wins if it scores ≥ 0.78 **and** no different title is within 0.02 of it. A shared-bigram candidate filter keeps this ~100 ms instead of ~450 ms |
 
 Fuzzy in practice, on your library: `[MISHEARD SONG]` → **[SONG] (from [SOUNDTRACK])**, `[NONSENSE]` → nothing, `[PARTIAL TITLE]` → unchanged, `[SONG]` → exact match as before. A qualified variant counts as the same song, and copies are ranked by liked-then-most-played, so the version you actually listen to wins.
@@ -340,4 +340,5 @@ verifies the finished playlist against the recipe afterwards.
 - **2026-12-29** — Spotify forced to the second display at full size on launch; "play song <title>" voice command; `song` CLI command.
 - **2026-12-29** — block-letter banners replaced by a compact `● title · status` header; narrower 40-column rules; player/now are two lines; pause is a status line.
 - **2026-12-29** — `replay` command (voice / typed / `py -3 curator.py replay`): plays the last song again from its start; with nothing earlier in the session it restarts the current song. `restart` / `start over` really seek to 0 now (was a no-op). Renamed the app to Curator (`spotify_curator/` → `curator/`, `curator.py`, `.curator_token.json`, `CURATOR_CLIENT_ID`).
+- **2026-12-30** — `hey spotify` is now interchangeable with `system command` as the hands-free wake phrase (same 15 s window, one-breath `hey spotify <request>`, typed/held stripping, echo filter, STT prompt).
 

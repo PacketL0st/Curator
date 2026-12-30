@@ -386,6 +386,10 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(self.app.strip_wake("System, command: next"), "next")
         self.assertIsNone(self.app.strip_wake("ecosystem command play [song]"),
                           "must not match inside another word")
+        # "hey spotify" is interchangeable with "system command"
+        self.assertEqual(self.app.strip_wake("hey spotify play [song]"), "play [song]")
+        self.assertEqual(self.app.strip_wake("Hey, Spotify: next"), "next")
+        self.assertEqual(self.app.strip_wake("hey spotify"), "")
 
     def test_one_breath_system_command_play_is_queued_as_the_request(self):
         handled: list[str] = []
@@ -486,6 +490,34 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertTrue(self.app._wake)
         self.assertGreater(self.app._listen_until, time.monotonic() + gui.LISTEN_SECONDS - 1)
 
+    def test_hey_spotify_is_an_interchangeable_wake_phrase(self):
+        handled: list[str] = []
+        self.app._handle = handled.append
+        self.app.handle("hey spotify play [song]")   # standby, one breath
+        self.root.update(); self.app.pump(); self.root.update()
+        self.assertEqual(handled, ["play [song]"])
+        self.assertTrue(self.app._wake, "'hey spotify' must open the input window")
+
+    def test_hey_spotify_alone_opens_the_window_with_the_same_row(self):
+        handled: list[str] = []
+        self.app._handle = handled.append
+        before = len(self.app.feed)
+        self.app.handle("Hey Spotify")               # spoken hands-free, no key held
+        self.root.update(); self.app.pump(); self.root.update()
+        new = [text.strip() for text, _tag in self.app.feed[before:]]
+        self.assertEqual(new, ["System Command - Listening"])
+        self.assertTrue(self.app._wake)
+        self.assertEqual(handled, [])
+
+    def test_hey_spotify_works_typed_and_inside_the_open_window(self):
+        handled: list[str] = []
+        self.app._handle = handled.append
+        self.app.set_wake(True)
+        self.app.handle("hey spotify next")            # window open: phrase stripped
+        self.app.set_wake(False)
+        self.app.handle("hey spotify louder", explicit=True)   # typed / held key
+        self.assertEqual(handled, ["next", "louder"])
+
     def test_wake_phrase_writes_one_combined_row(self):
         before = len(self.app.feed)
         self.app.handle("system command")
@@ -528,7 +560,10 @@ class WindowSmokeTests(unittest.TestCase):
         self.app._handle = handled.append
         self.app.handle("system command next", explicit=True)
         self.app.handle("play system command", explicit=True)   # title, not catchphrase
-        self.assertEqual(handled, ["next", "play system command"])
+        self.app.handle("hey spotify next", explicit=True)
+        self.app.handle("play hey spotify", explicit=True)      # title, not catchphrase
+        self.assertEqual(handled, ["next", "play system command", "next",
+                                   "play hey spotify"])
 
     def test_listener_ready_arms_voice_activation(self):
         class FakeProc:

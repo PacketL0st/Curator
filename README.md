@@ -10,9 +10,10 @@ API keys for the voice part.
 ## What it does
 
 - **Push-to-talk** on a key you choose (Numpad Enter by default), or hands-free
-  **voice activation**: say **`system command`** and the mic listens for your
-  request for 15 s (`system command play [SONG]` works in one breath; the window
-  closes itself after 15 s of quiet; **Mic** toggles voice activation).
+  **voice activation**: say **`system command`** or **`hey spotify`** (the two
+  are interchangeable) and the mic listens for your request for 15 s
+  (`system command play [SONG]` / `hey spotify play [SONG]` works in one breath;
+  the window closes itself after 15 s of quiet; **Mic** toggles voice activation).
 - **Playback**: play, pause, next, back, volume, seek, like, shuffle, repeat.
 - **Queue**: queue a song, a playlist or an artist; `skip queued` drops the last
   one; `clear queue` empties it.
@@ -93,7 +94,7 @@ your machine: **[SETUP.md](SETUP.md)**.
 | Do this | Result |
 | --- | --- |
 | Hold **Numpad Enter**, speak, release | that clip is recognised and run |
-| Say **`system command`** (or type it) | activates hands-free input for 15 s: the next thing you say is the request; it closes on its own. **Mic** = voice activation off/on |
+| Say **`system command`** or **`hey spotify`** (or type either) | activates hands-free input for 15 s: the next thing you say is the request; it closes on its own. **Mic** = voice activation off/on. Both phrases are interchangeable |
 | Type in the box and press Enter | same commands, no microphone |
 
 Examples (`[SONG]` = song title, `[ARTIST]` = artist, `[PLAYLIST]` = playlist):

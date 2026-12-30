@@ -1837,7 +1837,8 @@ VOICE_PHRASES_FILE = HERE / "snapshots" / "voice-phrases.txt"
 
 VOICE_HELP = [
     ("playback", ["play", "pause", "next", "back", "replay", "skip", "play last"]),
-    ("mic", ["system command", "system command <request>", "stop", "stop listening"]),
+    ("mic", ["system command / hey spotify", "system command <request>",
+             "hey spotify <request>", "stop", "stop listening"]),
     ("music", ["play <playlist>", "play liked songs", "play song <title>",
                "play album <name>", "play artist <name>"]),
     ("mix", ["mix <n> <song>", "mix <song> playlist"]),
@@ -3459,7 +3460,7 @@ STT_PROMPT = (
     "play, pause, resume, next, back, skip, queue, queue song, queue playlist, "
     "queue artist, play song, play album, play artist, play liked songs, volume, "
     "louder, quieter, mute, unmute, repeat, shuffle, like this, unlike this, "
-    "what is playing, system command, stop, stop listening"
+    "what is playing, system command, hey spotify, stop, stop listening"
 )
 
 
@@ -3523,7 +3524,9 @@ def hotword_titles(limit: int = 6) -> str:
     return ", ".join(titles)
 
 
-_WAKE_RE = re.compile(r"\bsystem[\s,]*commands?\b", re.IGNORECASE)
+#: The hands-free catchphrases - interchangeable. Plural and a comma between the
+#: words are heard often, so both are accepted. Shared with the GUI.
+WAKE_RE = re.compile(r"\b(?:system[\s,]*commands?|hey[\s,]*spotify)\b", re.IGNORECASE)
 
 
 def _prompt_echo(text: str, prompt: str = STT_PROMPT) -> bool:
@@ -3535,13 +3538,14 @@ def _prompt_echo(text: str, prompt: str = STT_PROMPT) -> bool:
     of the fixed command vocabulary counts as an echo.
 
     Two things must never be mistaken for an echo:
-      * anything containing the wake phrase ("system command ...") - that is a
-        deliberate request, and dropping it is why "system command play worth
-        it" used to vanish whenever "[SONG]" was in the hotwords;
+      * anything containing a wake phrase ("system command ..." or "hey
+        spotify ...") - that is a deliberate request, and dropping it is why
+        "system command play [SONG]" used to vanish whenever "[SONG]" was in
+        the hotwords;
       * hotword song titles - those are content, not prompt noise, so the check
         uses STT_PROMPT's vocabulary rather than the augmented prompt.
     """
-    if _WAKE_RE.search(str(text)):
+    if WAKE_RE.search(str(text)):
         return False
     words = _norm(text).split()
     if len(words) < 4:

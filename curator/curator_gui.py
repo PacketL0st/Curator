@@ -13,7 +13,6 @@ import json
 import math
 import os
 import queue
-import re
 import sys
 import threading
 import time
@@ -48,8 +47,9 @@ from tkinter import messagebox  # noqa: E402
 
 import curator as sc  # noqa: E402
 
-#: The hands-free catchphrase; plural and a comma between the words are heard often.
-WAKE_RE = re.compile(r"\bsystem[\s,]*commands?\b", re.IGNORECASE)
+#: The hands-free catchphrases: "system command" and "hey spotify" are
+#: interchangeable. One pattern in the engine (sc.WAKE_RE), shared here.
+WAKE_RE = sc.WAKE_RE
 
 # ------------------------------------------------------------------ themes
 #: Six built-in palettes (the approved overhaul mockups). Each carries the
@@ -507,8 +507,8 @@ def owning_process(hwnd: int) -> str:
 SHELL_PROCESSES = {"explorer.exe", "python.exe", "pythonw.exe", "cmd.exe", "powershell.exe"}
 
 MIC_RETRIES = 6        # auto-recovery attempts before the ring asks for a click
-LISTEN_SECONDS = 15.0  # "system command" keeps the mic listening this long for a request
-WAKE_NOTE = "System Command - Listening"   # the single log row the wake phrase writes
+LISTEN_SECONDS = 15.0  # a wake phrase ("system command"/"hey spotify") opens this long
+WAKE_NOTE = "System Command - Listening"   # the single log row either wake phrase writes
 OFFLINE_NOTE = ("Offline - no internet connection. Spotify can still play downloaded "
                 "songs; Curator needs internet to control it")
 FEED_LINES = 5         # rows visible in the merged activity list
@@ -2036,8 +2036,8 @@ class CuratorApp:
         self._shuffle_state = False  # last shuffle state the poller saw (for undo)
         self._allow_prev = True      # Spotify's disallows for the current context
         self._allow_next = True
-        self._voice_on = True        # listening hands-free for "system command" (Mic)
-        self._wake = False           # hands-free input window open? ("system command" heard)
+        self._voice_on = True        # listening hands-free for a wake phrase (Mic)
+        self._wake = False           # hands-free input window open? (wake phrase heard)
         self._listen_until = 0.0     # monotonic deadline; each heard request pushes it out
         self._voice_threshold = int(self.session.config.get("voice_threshold", 900))
         self._voice_lock = threading.Lock()   # one listener at a time, always
@@ -2333,7 +2333,8 @@ class CuratorApp:
         self.next_btn.pack(side="left")
         if EXTENDED_TOOLTIPS:
             Tooltip(self.mic_btn, "Voice activation on/off - lit means hands-free listening "
-                                   "for 'system command'; amber is push-to-talk only")
+                                   "for 'system command' or 'hey spotify'; amber is "
+                                   "push-to-talk only")
             Tooltip(cmds_btn, "Every command Curator understands (also: say or type 'commands')")
             Tooltip(self.theme_btn, "Appearance: Theme, Background, Player, General and "
                                     "Accessibility settings")
@@ -3449,7 +3450,8 @@ class CuratorApp:
             "Run Curator without a window: voice commands only, with a tray icon.\n"
             "On: every launch starts tray-only. The Curator window never appears - "
             "just its icon in the system tray (same logo). Voice still works "
-            "hands-free ('system command'), the hold key works from any app, and "
+            "hands-free ('system command' or 'hey spotify'), the hold key works from "
+            "any app, and "
             "right-click the tray icon -> Exit closes it. Off: launches with the "
             "normal window. Apply saves it; used from the next launch.")
         headless_widget = tk.Checkbutton(
@@ -3713,15 +3715,16 @@ class CuratorApp:
         threading.Thread(target=check, daemon=True).start()
 
     def wake_phrase(self) -> str:
-        """The catchphrase that starts a hands-free request."""
+        """The primary catchphrase that starts a hands-free request."""
         return "system command"
 
     def strip_wake(self, phrase: str) -> "str | None":
-        """Text after the catchphrase, or None when it was not spoken.
+        """Text after a wake phrase, or None when one was not spoken.
 
         "system command play [SONG]" -> "play [SONG]"; the phrase alone -> "".
-        Accepts "system commands" and "system, command" because recognition
-        writes both; punctuation around the phrase is trimmed off the request.
+        "hey spotify" works the same way (both are interchangeable). Accepts
+        "system commands" and a comma between the words because recognition
+        writes those; punctuation around the phrase is trimmed off the request.
         """
         text = " ".join(str(phrase).lower().split())
         match = WAKE_RE.search(text)
@@ -3730,7 +3733,7 @@ class CuratorApp:
         return text[match.end():].strip(" ,.-!?:")
 
     def set_voice(self, on: bool) -> None:
-        """Voice activation on/off (the Mic button): listen hands-free for "system command".
+        """Voice activation on/off (the Mic button): listen for a wake phrase hands-free.
 
         On: the listener goes hands-free (control "arm") and waits for the
         activation phrase only. Off: any open input window closes and the listener
@@ -3744,8 +3747,8 @@ class CuratorApp:
             self.set_wake(False, "")             # silent: the mic-off line says it all
         self._write_control("arm" if on else "idle")
         self._sync_mic_btn()
-        self.write("mic on - say 'system command' then your command" if on
-                   else "mic off - push-to-talk only", "info")
+        self.write("mic on - say 'system command' or 'hey spotify' then your "
+                   "command" if on else "mic off - push-to-talk only", "info")
 
     def set_wake(self, on: bool, note: "str | None" = None) -> None:
         """Open or close the hands-free input window.
@@ -3754,7 +3757,7 @@ class CuratorApp:
         request heard (and speech above the wake level) pushes the deadline out,
         and the listener gets `levels` so it streams mic levels for the ring.
         Closed: back to standby - `quiet` stops that stream while the listener
-        keeps watching for "system command".
+        keeps watching for a wake phrase ("system command" or "hey spotify").
         """
         if on == self._wake:
             return
@@ -3769,12 +3772,12 @@ class CuratorApp:
         self._sync_mic_btn()
 
     def wake_up(self, announce: bool = True) -> None:
-        """Activation ("system command"): open the hands-free input window.
+        """Activation ("system command" or "hey spotify"): open the hands-free input window.
 
         Heard hands-free, typed or sent with the hold key. Turns voice activation
         on if it was off (Mic amber), opens the input window for LISTEN_SECONDS -
-        never a window on screen. "system command next" opens it quietly: the
-        request itself is the feedback.
+        never a window on screen. "system command next" / "hey spotify next"
+        opens it quietly: the request itself is the feedback.
         """
         if not self._voice_on:
             self.set_voice(True)
@@ -4182,7 +4185,7 @@ class CuratorApp:
         self._sync_motion()
 
     def toggle_mic(self) -> None:
-        """The Mic button: voice activation off/on - listening for "system command"."""
+        """The Mic button: voice activation off/on - listening for a wake phrase."""
         self.set_voice(not self._voice_on)
 
 
@@ -4331,8 +4334,9 @@ class CuratorApp:
 
         While the hands-free input window is open, whatever is heard IS the request
         - the catchphrase is optional and stripped if it is there. In standby only
-        "system command ..." is acted on: on its own it opens the input window, with
-        a request it opens it and runs the request. Other standby speech is ignored
+        a wake phrase ("system command ..." or "hey spotify ...") is acted on: on
+        its own it opens the input window, with a request it opens it and runs the
+        request. The two phrases are interchangeable. Other standby speech is ignored
         and not even logged. Commands card = the Cmds button, or `commands` / `help`.
         """
         from_hold = explicit or (time.monotonic() - self._from_hold_at < 8)
@@ -4359,10 +4363,10 @@ class CuratorApp:
                     return
                 phrase = stripped
         else:
-            # standby: "system command" is the activation voice command
+            # standby: "system command" / "hey spotify" is the activation voice command
             stripped = self.strip_wake(phrase)
             if stripped is None:
-                self.debug("standby: ignored (not 'system command')")
+                self.debug("standby: ignored (not a wake phrase)")
                 return                     # not for the mic: ignored, not even logged
             if not stripped:
                 self.debug("activation phrase: opening the hands-free window")
@@ -5435,7 +5439,7 @@ class CuratorApp:
             ("Up / Down", "Walk back through this session's commands (and scroll the log)."),
             ("Mouse wheel", "Scroll the activity log, or the Debug window when open."),
             ("Esc", "Close the Appearance editor or the Shortcuts panel."),
-            ("Say 'system command'",
+            ("Say 'system command' or 'hey spotify'",
              "Hands-free: opens the mic for your next request (Mic button armed)."),
             ("Log button", "Expand the log to up to 99 entries; click again to fold back."),
             ("Debug button", "Live debug log on/off - what Curator is doing right now."),
@@ -5656,7 +5660,8 @@ class CuratorApp:
             pass
         if (self._wake and not self._holding
                 and time.monotonic() >= self._listen_until):
-            self.set_wake(False, "hands-free input closed - say 'system command' again")
+            self.set_wake(False, "hands-free input closed - say 'system command' "
+                               "or 'hey spotify' again")
         self._sync_visibility()          # minimised / restored -> back off / refresh
         if self._debug_on:
             self._debug_drain()          # draw new debug lines on the Tk thread

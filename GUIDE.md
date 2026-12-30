@@ -48,7 +48,7 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | **progress bar** | white fill up to a small black playhead. The current time sits above the playhead; the full track length is printed in white at the far right. The bar stops just short of the total |
 | **mic ring** | grey = mic open and quiet, red arc = recording, slash = mic off. Sits left of the window controls, 24 px across |
 | **`-` / `x`** | header window controls: bare glyphs that blend into the header (no boxes) and brighten on hover. `-` minimises, `x` closes Curator |
-| **`Mic`** | voice activation on/off: lit = listening hands-free for `system command`, quiet amber = push-to-talk only |
+| **`Mic`** | voice activation on/off: lit = listening hands-free for `system command` or `hey spotify`, quiet amber = push-to-talk only |
 | **`Cmds`** | full command reference card (also by saying/typing `commands`, `show commands` or `help`) |
 | **`Theme`** | live appearance editor (Appearance) with five tabs: **Theme**, **Background**, **Player**, **General**, **Access** - see Appearance below |
 | **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
@@ -112,46 +112,50 @@ Every setting name has a hover tooltip.
 | --- | --- |
 | **Hold numpad Enter**, speak, **release** | that clip is recognised and run |
 | Press **main Enter** | still submits the text box (typing is unaffected) |
-| Say **`system command`** (hands-free) | **activation voice command**: opens hands-free input for 15 s - the next thing you say is the request, no key held |
-| Say **`system command play [SONG]`** | activates and runs the request in one breath |
-| Click **Mic** | voice activation off/on: lit = listening for `system command`, quiet amber = push-to-talk only |
+| Say **`system command`** or **`hey spotify`** (hands-free) | **activation voice command**: opens hands-free input for 15 s - the next thing you say is the request, no key held. The two phrases are interchangeable |
+| Say **`system command play [SONG]`** or **`hey spotify play [SONG]`** | activates and runs the request in one breath |
+| Click **Mic** | voice activation off/on: lit = listening for `system command` / `hey spotify`, quiet amber = push-to-talk only |
 
 - Only what you say **while holding** is sent; the buffer starts fresh on key-down
   and keeps 150 ms of run-up so the first syllable is not clipped.
 - The hold only works while the Curator window is focused; numpad Enter behaves
   normally in every other app.
 
-### Voice activation (`system command`)
+### Voice activation (`system command` / `hey spotify`)
 
-Curator listens hands-free for one phrase - **`system command`** - whenever voice
-activation is on (on at launch; **`Mic`** turns it off/on):
+Curator listens hands-free for two interchangeable phrases - **`system command`** or
+**`hey spotify`** - whenever voice activation is on (on at launch; **`Mic`** turns
+it off/on):
 
 ```
 system command          <- heard hands-free: one log row, "System Command - Listening"
 play [SONG]            <- the request, heard hands-free and run as-is
 ```
 
-or in one breath: `system command play [SONG]` (a comma and the plural
-`system commands` are accepted too).
+`hey spotify` does exactly the same thing (`hey spotify` opens the same window -
+with the same row - and `hey spotify play [SONG]` runs the request in one breath).
+Either phrase works in one breath: `system command play [SONG]` / `hey spotify play
+[SONG]` (a comma between the words and the plural `system commands` are accepted too).
 
-- Hearing `system command` opens the **hands-free input window** for **15 seconds**
+- Hearing `system command` or `hey spotify` opens the **hands-free input window** for **15 seconds**
   (`LISTEN_SECONDS` in `curator_gui.py`). Inside the window whatever you say is the
   request - no catchphrase needed. Each request heard, and speech above the wake
   level, restarts the 15 s so it cannot cut you off mid-request.
 - After **15 s of quiet** the window closes by itself (log: `hands-free input
-  closed - say 'system command' again`) and the mic is back to listening for
-  `system command` only.
-- Anything heard outside the window that is not `system command` is ignored and
+  closed - say 'system command' or 'hey spotify' again`) and the mic is back to
+  listening for a wake phrase only.
+- Anything heard outside the window that is not a wake phrase is ignored and
   not even written to the log.
-- Saying `system command` again inside the window just resets the 15 s. It never
+- Saying `system command` or `hey spotify` again inside the window just resets the 15 s. It never
   opens the Commands card (that is the **Cmds** button, or `commands` / `help`).
 - **Mic** turns voice activation off (Mic amber - push-to-talk only) or back on;
   inside the input window `stop` (or `stop listening`) turns it off too. Every
   launch starts with it on, and there is no `wake on` / `wake off` command any
   more. `stop` only stops the mic, never the music - use `pause` for playback.
-- Typed or held input may start with the catchphrase too - `system command next`
-  runs `next`; only a phrase that *starts* with it is stripped, so `play system
-  command` still searches for that title.
+- Typed or held input may start with a catchphrase too - `system command next` /
+  `hey spotify next` runs `next`; only a phrase that *starts* with one is
+  stripped, so `play system command` or `play hey spotify` still searches for
+  that title.
 - **Push-to-talk and typing still work at any time** - a held clip or a typed line
   counts as an explicit request.
 - Cost: while voice activation is on, the mic listens hands-free and transcribes
@@ -179,7 +183,7 @@ or in one breath: `system command play [SONG]` (a comma and the plural
 **Position** - `skip ahead 30` · `go back 15` · `restart`
 
 **Other** - `repeat on|off|song` · `like this` · `unlike this` ·
-`shuffle on|off` · `what is playing` · `system command` (opens the mic) ·
+`shuffle on|off` · `what is playing` · `system command` / `hey spotify` (opens the mic) ·
 `stop` / `stop listening` (turns the mic off - not the music) · `commands` · `close`
 
 ### What the new ones do
@@ -255,8 +259,8 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (55),
-`test_matcher.py` (17), `test_gui_smoke.py` (123), plus `py -3 curator\curator.py selftest`.
+**Tests:** `py -3 curator\tests\test_voice.py` (56),
+`test_matcher.py` (17), `test_gui_smoke.py` (126), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly

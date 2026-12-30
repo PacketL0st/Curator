@@ -44,6 +44,8 @@ class EchoGuardTests(unittest.TestCase):
             self.assertFalse(
                 sc._prompt_echo("System command play [song].", prompt), prompt)
             self.assertFalse(sc._prompt_echo("system commands next", prompt), prompt)
+            self.assertFalse(sc._prompt_echo("Hey spotify play [song].", prompt), prompt)
+            self.assertFalse(sc._prompt_echo("Hey spotify next", prompt), prompt)
 
     def test_prompt_noise_without_wake_is_still_rejected(self):
         self.assertTrue(sc._prompt_echo("play, pause, next, back, play", self.prompt))
@@ -87,6 +89,18 @@ class MatcherAdditionsTests(unittest.TestCase):
     def test_one_breath_system_command_matches_play(self):
         self.assertEqual(sc._match_phrase("System command play [song]."), "play:[song]")
         self.assertEqual(sc._match_phrase("system commands, play [song]"), "play:[song]")
+
+    def test_hey_spotify_is_an_interchangeable_wake_phrase(self):
+        # the matcher sees the raw transcript in the CLI path, wake phrase included
+        self.assertEqual(sc._match_phrase("Hey Spotify play [song]."), "play:[song]")
+        self.assertEqual(sc._match_phrase("hey, spotify next"), "next")
+        self.assertIsNone(sc._match_phrase("hey spotify"),
+                          "the phrase alone is the GUI's activation, not a command")
+        for phrase in ("system command", "System command", "hey spotify",
+                       "Hey, Spotify", "hey, spotify!"):
+            self.assertTrue(sc.WAKE_RE.search(phrase), phrase)
+        self.assertIsNone(sc.WAKE_RE.search("hey there, sports fans"))
+        self.assertIsNone(sc.WAKE_RE.search("the ecosystem command"))
 
     def test_mix_amount_first(self):
         self.assertEqual(sc._match_phrase("mix 25 [song]"), "mix:[song]|25|queue")
