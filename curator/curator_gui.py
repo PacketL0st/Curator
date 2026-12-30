@@ -422,7 +422,8 @@ def best_art(images: list, target: int) -> "str | None":
     return chosen.get("url")
 
 
-MIN_W, MIN_H = 420, 200          # smallest window that still lays out cleanly
+MIN_W, MIN_H = 460, 200          # smallest window that still lays out cleanly (the
+                                 # full toolbar row needs 455 px since shuffle + repeat)
 # Polling is adaptive to protect the Spotify quota: a command, a track change or
 # the launch itself opens a fast window, then the poller settles to POLL_SLOW.
 POLL_PLAYING = 0.8               # seconds between /me/player polls while playing, fast window
@@ -737,26 +738,112 @@ class Tooltip:
             self.tip = None
 
 
+def _draw_icon(d, icon: str, colour: str, cutout: str, cx: float, cy: float,
+               u: float) -> None:
+    """Paint one transport icon into a PIL ImageDraw at supersampled scale.
+
+    The artwork follows the Spotify player: a solid disc with a cut-out triangle
+    for play (cut-out bars for pause), a bar + triangle for back / next, two
+    crossing arrows for shuffle and a looped arrow for repeat (a small 1 inside
+    it for repeat-one). Coordinates are design pixels for the 18 px button row,
+    relative to the button centre; `u` is how many real (supersampled) pixels one
+    design pixel is. `cutout` is the button face the play/pause disc is cut with.
+    """
+    def pt(x, y):
+        return (cx + x * u, cy + y * u)
+
+    def stroke(px):
+        return max(1, int(round(px * u)))
+
+    def bar(points, width):
+        d.line([pt(*p) for p in points], fill=colour, width=stroke(width), joint="curve")
+        r = width / 2.0
+        for x, y in (points[0], points[-1]):       # round caps
+            d.ellipse([pt(x - r, y - r), pt(x + r, y + r)], fill=colour)
+
+    if icon in ("play", "pause"):
+        r = 7.4
+        d.ellipse([pt(-r, -r), pt(r, r)], fill=colour)
+        if icon == "play":
+            d.polygon([pt(-1.7, -3.2), pt(3.6, 0), pt(-1.7, 3.2)], fill=cutout)
+        else:
+            for x0, x1 in ((-2.5, -0.9), (0.9, 2.5)):
+                d.rounded_rectangle([pt(x0, -3.2), pt(x1, 3.2)], radius=0.6 * u, fill=cutout)
+    elif icon == "prev":
+        d.rounded_rectangle([pt(-5.5, -5.3), pt(-3.3, 5.3)], radius=1.1 * u, fill=colour)
+        d.polygon([pt(5.6, -5.3), pt(5.6, 5.3), pt(-2.2, 0)], fill=colour)
+    elif icon == "next":
+        d.polygon([pt(-5.6, -5.3), pt(-5.6, 5.3), pt(2.2, 0)], fill=colour)
+        d.rounded_rectangle([pt(3.3, -5.3), pt(5.5, 5.3)], radius=1.1 * u, fill=colour)
+    elif icon == "shuffle":
+        for yy in (-4.0, 4.0):
+            bar([(-5.9, -yy), (-3.6, -yy), (0.9, yy), (3.0, yy)], 1.45)
+            d.polygon([pt(6.3, yy), pt(3.1, yy - 2.5), pt(3.1, yy + 2.5)], fill=colour)
+    else:                                   # repeat / repeat-one
+        d.rounded_rectangle([pt(-6.4, -5.2), pt(6.4, 3.4)], radius=2.6 * u,
+                            outline=colour, width=stroke(1.7))
+        d.rectangle([pt(-4.0, 2.2), pt(-2.4, 4.6)], fill=(0, 0, 0, 0))     # the gap
+        d.polygon([pt(-2.4, 3.4), pt(1.2, 1.0), pt(1.2, 5.8)], fill=colour)  # arrowhead
+        if icon == "repeat-one":
+            bar([(0.0, -3.0), (0.0, 0.9)], 1.4)
+            bar([(-1.3, -1.6), (0.0, -3.0)], 1.4)
+
+
+def render_icon(icon: str, colour: str, cutout: str, width: int, height: int):
+    """One toolbar icon as an RGBA PIL image: drawn at 4x, scaled down with LANCZOS."""
+    from PIL import Image, ImageDraw  # noqa: PLC0415 - optional at import time
+
+    scale = 4
+    img = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+    _draw_icon(ImageDraw.Draw(img), icon, colour, cutout,
+               width * scale / 2.0, height * scale / 2.0, scale * height / 18.0)
+    return img.resize((width, height), Image.LANCZOS)
+
+
+def icon_photo(icon: str, colour: str, cutout: str, width: int, height: int, master):
+    """Cached Tk photo of one icon, kept on the window it belongs to.
+
+    A theme Apply rebuilds the widgets but keeps the same Tk root, so the cache
+    survives it; a new window starts with a fresh cache and the old photos die
+    with their root.
+    """
+    from PIL import ImageTk  # noqa: PLC0415 - optional at import time
+
+    root = master.winfo_toplevel()
+    cache = root.__dict__.setdefault("_icon_photos", {})
+    key = (icon, colour, cutout, width, height)
+    photo = cache.get(key)
+    if photo is None:
+        photo = ImageTk.PhotoImage(render_icon(icon, colour, cutout, width, height),
+                                   master=root)
+        cache[key] = photo
+    return photo
+
+
 class IconButton(tk.Canvas):
     """Flat button that draws its own icon, centred by geometry, not font metrics.
 
     Text glyphs sit wherever the font decides, which is why the old transport
-    arrows looked off-centre. Drawing at exact coordinates fixes that and gives
-    the minimal look: thin bars and clean triangles.
+    arrows looked off-centre. Every transport icon is rendered with PIL at 4x and
+    scaled down (render_icon), so the disc, triangles and arrows are smooth
+    instead of Tk's pixel-stepped polygons; the cog keeps its Tk drawing. Without
+    PIL the canvas primitives (with the NUDGE table) are the fallback.
     """
 
     WIDTH, HEIGHT = 26, 18
-    # Tk paints these primitives a pixel or two up-left of the coordinates it is
-    # given, and the prev/next bar + triangle pair is not symmetric about cx, so
-    # the artwork sat visibly off-centre inside its button. Measured from captured
-    # pixels (face margins in the 26x18 interior): prev had 6 px left / 9 right
-    # and 4 top / 6 bottom, next 4/6 top-bottom, pause 9/11 left-right and 3/5
-    # top-bottom; play was already 9/9 and 4/5 (9 px tall cannot split 18 evenly).
-    # The nudge per icon puts the painted box dead centre, and the same numbers
-    # hold for the 32x22 Larger Buttons interior (measured there too).
+    # Toggle icons: `lit` (on) draws them in the accent colour, off draws them
+    # dim, so shuffle / repeat state reads at a glance - like the reference.
+    TOGGLES = ("shuffle", "repeat", "repeat-one")
+    # Fallback (no PIL) only: Tk paints these primitives a pixel or two up-left of
+    # the coordinates it is given, and the prev/next bar + triangle pair is not
+    # symmetric about cx, so the artwork sat visibly off-centre inside its button.
+    # Measured from captured pixels (face margins in the 26x18 interior): prev had
+    # 6 px left / 9 right and 4 top / 6 bottom, next 4/6 top-bottom, pause 9/11
+    # left-right and 3/5 top-bottom; play was already 9/9 and 4/5. The nudge per
+    # icon puts the painted box dead centre. The PIL artwork needs no nudge.
     NUDGE = {"prev": (1, 1), "next": (0, 1), "play": (0, 0), "pause": (1, 1)}
 
-    def __init__(self, master, icon: str, command):
+    def __init__(self, master, icon: str, command, lit: bool = False):
         # Larger buttons (Accessibility) grows the transport a little too.
         if LARGER_BUTTONS:
             self.WIDTH, self.HEIGHT = 32, 22
@@ -768,7 +855,9 @@ class IconButton(tk.Canvas):
         self.command = command
         self.icon = icon
         self.enabled = True          # False = Spotify says this action is blocked
+        self.lit = bool(lit)         # True = toggle on (shuffle / repeat)
         self._pressed = False
+        self._photo = None
         self.draw()
         self.bind("<ButtonPress-1>", self._down)
         self.bind("<ButtonRelease-1>", self._up)
@@ -779,7 +868,7 @@ class IconButton(tk.Canvas):
                   add="+")
 
     def set_icon(self, icon: str) -> None:
-        """Swap the artwork (play <-> pause) without rebuilding the widget."""
+        """Swap the artwork (play <-> pause, repeat <-> repeat-one) in place."""
         if icon != self.icon:
             self.icon = icon
             self.draw()
@@ -791,14 +880,41 @@ class IconButton(tk.Canvas):
             self.configure(cursor="hand2" if enabled else "")
             self.draw()
 
+    def set_lit(self, lit: bool) -> None:
+        """Toggle state (shuffle / repeat): accent when on, dim when off."""
+        if bool(lit) != self.lit:
+            self.lit = bool(lit)
+            self.draw()
+
+    def _colour(self) -> str:
+        if not self.enabled:
+            return blend(MUTED, PANEL2, 0.55)
+        if self.icon in self.TOGGLES:
+            return ACCENT if self.lit else blend(MUTED, PANEL2, 0.35)
+        return FG
+
     def draw(self) -> None:
         face = button_face()
-        self.configure(bg=pressed_shade(face) if self._pressed else face)
+        shown = pressed_shade(face) if self._pressed else face
+        self.configure(bg=shown)
         self.delete("all")
         dy = 1 if self._pressed else 0      # the icon sinks a pixel while held
+        colour = self._colour()
+        if self.icon != "cog":
+            try:
+                self._photo = icon_photo(self.icon, colour, shown,
+                                         self.WIDTH, self.HEIGHT, self)
+                self.create_image(self.WIDTH // 2, self.HEIGHT // 2 + dy,
+                                  image=self._photo)
+                return
+            except Exception:  # noqa: BLE001 - no PIL: fall back to canvas shapes
+                pass
+        self._draw_fallback(colour, dy)
+
+    def _draw_fallback(self, colour: str, dy: int) -> None:
+        """Canvas-drawn icons: the cog, and every icon when PIL is missing."""
         ox, oy = self.NUDGE.get(self.icon, (0, 0))
         cx, cy = self.WIDTH // 2 + ox, self.HEIGHT // 2 + oy
-        colour = FG if self.enabled else blend(MUTED, PANEL2, 0.55)
         if self.icon == "prev":
             self.create_line(cx - 5, cy - 4 + dy, cx - 5, cy + 4 + dy, fill=colour, width=2)
             self.create_polygon(cx + 5, cy - 4 + dy, cx - 4, cy + dy, cx + 5, cy + 4 + dy,
@@ -819,6 +935,11 @@ class IconButton(tk.Canvas):
                 self.create_line(cx + math.cos(angle) * 3, cy + math.sin(angle) * 3 + dy,
                                  cx + math.cos(angle) * 5, cy + math.sin(angle) * 5 + dy,
                                  fill=colour, width=2, capstyle="round")
+        elif self.icon in ("shuffle", "repeat", "repeat-one"):
+            glyph = {"shuffle": "\u21c4", "repeat": "\u21bb",
+                     "repeat-one": "\u21bb"}[self.icon]
+            self.create_text(cx, cy + dy, text=glyph, fill=colour,
+                             font=("Segoe UI Symbol", max(8, self.HEIGHT - 8)))
         else:                               # pause
             self.create_line(cx - 2, cy - 5 + dy, cx - 2, cy + 5 + dy, fill=colour, width=2)
             self.create_line(cx + 2, cy - 5 + dy, cx + 2, cy + 5 + dy, fill=colour, width=2)
@@ -2174,6 +2295,9 @@ class CuratorApp:
         self._motion_pending_key = None
 
         # --- header: clock callout top-left, title centred, ring + window buttons right
+        # One box height for every toolbar button, and the header's M button too.
+        tool_h = (22 if LARGER_BUTTONS else IconButton.HEIGHT) + 2
+        header_btn_h = tool_h
         tfont, dfont = self._clock_fonts()
         try:                       # a large clock + text scale may need more than 40 px
             head_h = max(40, tkfont.Font(font=tfont).metrics("linespace")
@@ -2196,6 +2320,23 @@ class CuratorApp:
                                    anchor="w", font=dfont, bd=0, padx=0, pady=0,
                                    highlightthickness=0)
         self.date_label.pack(anchor="w", pady=(CLOCK_GAP, 0))
+
+        # Volume beside the clock: the M button mutes / unmutes, the XX% readout
+        # follows the device volume the poller reports. The row is centred in
+        # the header band (pack expand), so it lines up with the clock at any
+        # clock size. Not a drag handle: only the clock/title widgets are bound.
+        self.vol_box = tk.Frame(head, bg=HEADER_BG)
+        self.vol_box.pack(side="left", fill="y", padx=(12, 0))
+        vol_row = tk.Frame(self.vol_box, bg=HEADER_BG)
+        vol_row.pack(expand=True)          # centred vertically in the header band
+        self.vol_row = vol_row
+        self.vol_btn = flat_button(vol_row, "M", command=self.toggle_mute, width=2,
+                                   fg=MUTED, box=header_btn_h)
+        self.vol_btn._edge_frame.configure(width=header_btn_h)   # square: M box == h
+        self.vol_label = tk.Label(vol_row, text="", bg=HEADER_BG, fg=MUTED, font=fs(9),
+                                  bd=0, padx=0, pady=0, highlightthickness=0, width=4,
+                                  anchor="w")
+        self.vol_label.pack(side="left", padx=(6, 0))
 
         # Centred on the header rather than packed left: place() ignores the
         # widgets queued on the right, so the title sits on the window's midline.
@@ -2336,8 +2477,8 @@ class CuratorApp:
         # Every button in the row shares one outer box height, and the gaps are
         # the same 5 px everywhere. The IconButton canvases are 26x18 inside a
         # 1 px highlight ring -> 20 px, so the text buttons are pinned to 20 px
-        # too: tops and bottoms line up right across the row.
-        tool_h = (22 if LARGER_BUTTONS else IconButton.HEIGHT) + 2
+        # too: tops and bottoms line up right across the row. (tool_h is set at
+        # the top of _build: the header's M button uses the same height.)
         gap = 5
         cmds_btn = flat_button(tools_row, "Cmds", command=self.open_commands, fg=ACCENT2,
                                padx=(0, 0), box=tool_h)
@@ -2356,15 +2497,23 @@ class CuratorApp:
         self.log_btn = flat_button(tools_row, "Log", command=self.toggle_log, fg=ACCENT2,
                                    width=4, padx=(gap, 0), box=tool_h)
         self._sync_log_btn()
-        # Right cluster: back, play/pause, next, then Mic at the far right.
+        # Right cluster, in the player's own order: shuffle, back, play/pause,
+        # next, repeat, then Mic at the far right. Shuffle and repeat are the
+        # toggle icons: dim when off, accent when on (repeat-one shows a 1).
         transport = tk.Frame(tools_row, bg=PANEL)
         transport.pack(side="right")
+        self.shuffle_btn = IconButton(transport, "shuffle", self.toggle_shuffle,
+                                      lit=self._shuffle_state)
+        self.shuffle_btn.pack(side="left", padx=(0, gap))
         self.prev_btn = IconButton(transport, "prev", lambda: self.playback("prev"))
         self.prev_btn.pack(side="left", padx=(0, gap))
         self.play_btn = IconButton(transport, "play", self.toggle_playing)
         self.play_btn.pack(side="left", padx=(0, gap))
         self.next_btn = IconButton(transport, "next", lambda: self.playback("next"))
-        self.next_btn.pack(side="left")
+        self.next_btn.pack(side="left", padx=(0, gap))
+        self.repeat_btn = IconButton(transport, "repeat", self.cycle_repeat,
+                                     lit=self._repeat_state != "off")
+        self.repeat_btn.pack(side="left")
         self.mic_btn = flat_button(transport, "Mic", command=self.toggle_mic, width=4,
                                    fg=ACCENT2 if self._voice_on else WARN, padx=(gap, 0),
                                    box=tool_h)
@@ -2377,12 +2526,19 @@ class CuratorApp:
             Tooltip(self.debug_btn, "Show the live debug log - what Curator is doing right "
                                     "now, line by line. Click again to hide it and stop recording")
             Tooltip(self.log_btn, "Expand the log to up to 99 entries - click again to collapse")
+            Tooltip(self.shuffle_btn, "Shuffle: on / off - lit in the accent colour while "
+                                      "Spotify is shuffling")
             Tooltip(self.prev_btn, "Back - replays the earlier song when Spotify would "
                                    "refuse to skip back")
             Tooltip(self.play_btn, "Play / pause - acts on the opposite of the icon shown")
             Tooltip(self.next_btn, "Next - skips queued songs first, otherwise continues "
                                    "Spotify's own order")
+            Tooltip(self.repeat_btn, "Repeat: off > all (context) > one (track, shows a 1) - "
+                                     "click to cycle")
             Tooltip(self.mic_btn, wake_tooltip())
+            Tooltip(self.vol_btn, "Mute / unmute the player - restores the last volume "
+                                  "when unmuted")
+            Tooltip(self.vol_label, "Current Spotify volume on the active device")
         self._sync_play_btn()
         self._sync_transport()
         self._sync_mic_btn()
@@ -4066,12 +4222,93 @@ class CuratorApp:
             self.debug(f"undo skip failed: {exc}")
             self.events.put(("err", self.friendly_error("next", exc)))
 
+    def _run_player(self, run, action: str) -> None:
+        """Run one Spotify write for a toolbar / header button, off the UI thread.
+
+        Same contract as playback(): the API call takes ~0.3 s, so it runs in a
+        worker, reports through the events queue (a ✓/✗ read-back message or a
+        friendly error) and wakes the poller so the buttons catch up at once.
+        """
+        def worker() -> None:
+            try:
+                self.events.put(("ok", run(self.session)))
+            except sc.SpotifyError as exc:
+                self.events.put(("err", self.friendly_error(action, exc)))
+            except sc.PlanError as exc:
+                self.events.put(("err", str(exc)))
+            finally:
+                self.refresh_now(queue=False)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def toggle_shuffle(self) -> None:
+        """Shuffle button: flips shuffle, undoable like the `shuffle on/off` command."""
+        target = "shuffleoff" if self._shuffle_state else "shuffleon"
+        snap = self._snap()
+
+        def run(session) -> str:
+            result = sc._do(target, session)
+            self._record_do_undo(target, snap, result)
+            return result
+
+        self._run_player(run, "shuffle")
+
+    # Repeat cycles in the order Spotify itself uses: off -> all -> one.
+    REPEAT_ORDER = ("off", "context", "track")
+
+    def cycle_repeat(self) -> None:
+        """Repeat button: off -> all (context) -> one (track) -> off, undoable."""
+        current = self._repeat_state if self._repeat_state in self.REPEAT_ORDER else "off"
+        mode = self.REPEAT_ORDER[(self.REPEAT_ORDER.index(current) + 1) % len(self.REPEAT_ORDER)]
+        snap = self._snap()
+
+        def run(session) -> str:
+            result = sc._repeat(session, mode)
+            self._push_undo("repeat", repeat=snap["repeat"])
+            return result
+
+        self._run_player(run, "repeat")
+
+    def toggle_mute(self) -> None:
+        """M button: mute (volume 0) when there is sound, otherwise restore it."""
+        on = self._volume > 0
+        snap = self._snap()
+
+        def run(session) -> str:
+            result = sc._mute(session, on)
+            self._push_undo("volume", volume=snap["volume"])
+            return result
+
+        self._run_player(run, "volume")
+
     def _sync_transport(self) -> None:
-        """Grey out a skip the current context forbids (Spotify would 403 it)."""
-        if getattr(self, "prev_btn", None) is None:
+        """Mirror the poller's player state on the transport + volume controls.
+
+        Grey out a skip Spotify forbids (it would 403), light shuffle / repeat
+        (repeat-one swaps the icon), and repaint the header volume + M button.
+        """
+        if getattr(self, "prev_btn", None) is not None:
+            self.prev_btn.set_enabled(self._allow_prev)
+            self.next_btn.set_enabled(self._allow_next)
+        if getattr(self, "shuffle_btn", None) is not None:
+            self.shuffle_btn.set_lit(self._shuffle_state)
+        if getattr(self, "repeat_btn", None) is not None:
+            mode = self._repeat_state if self._repeat_state in self.REPEAT_ORDER else "off"
+            self.repeat_btn.set_icon("repeat-one" if mode == "track" else "repeat")
+            self.repeat_btn.set_lit(mode != "off")
+        self._sync_volume_ui()
+
+    def _sync_volume_ui(self) -> None:
+        """Header readout: XX% next to the M button, which lights when muted."""
+        if getattr(self, "vol_label", None) is None:
             return
-        self.prev_btn.set_enabled(self._allow_prev)
-        self.next_btn.set_enabled(self._allow_next)
+        volume = max(0, min(100, int(self._volume)))
+        muted = volume == 0
+        self.vol_label.configure(text=f"{volume}%", fg=WARN if muted else MUTED)
+        resting = blend(WARN, PANEL2, 0.30) if muted else button_face()
+        self.vol_btn._resting_bg = resting           # noqa: SLF001 - see pressable()
+        self.vol_btn.configure(bg=resting, fg=WARN if muted else MUTED,
+                               activebackground=pressed_shade(resting))
 
     def toggle_playing(self) -> None:
         """Play/pause button: acts on the state the poller last reported."""
@@ -5333,8 +5570,8 @@ class CuratorApp:
             name = tk.Label(line, text="Window Size", bg=BG, fg=MUTED, width=15, anchor="w",
                             font=fs(8))
             name.pack(side="left")
-            tip(name, "Window size as WIDTHxHEIGHT pixels, e.g. 600x360. Minimum "
-                      "420x200; the window is clamped to fit the monitor.")
+            tip(name, f"Window size as WIDTHxHEIGHT pixels, e.g. 600x360. Minimum "
+                      f"{MIN_W}x{MIN_H}; the window is clamped to fit the monitor.")
             win_var = tk.StringVar(value=str(pending.get("window") or DEFAULTS["window"]))
 
             def set_window(*_args) -> None:
@@ -5433,7 +5670,8 @@ class CuratorApp:
                    "is focused.", "on")
             toggle("larger_buttons", "Larger Buttons",
                    "Bigger toolbar, transport and header buttons with a larger label "
-                   "font.", "on")
+                   "font. With it on the toolbar needs a window at least 540 px wide.",
+                   "on")
             toggle("strong_focus", "Strong Focus Ring",
                    "Brighter outline around the card, log and input box so the focused "
                    "panel is easy to see.", "on")
@@ -5981,6 +6219,10 @@ class CuratorApp:
         self._progress_ms = data["progress"]
         if isinstance(data.get("volume"), int):
             self._volume = data["volume"]
+            if self._volume > 0:
+                # Keep the engine's unmute memory on the loudness actually in use,
+                # so M (or `mute off`) restores what this session last heard.
+                sc._LAST_VOLUME["value"] = self._volume
         if data.get("repeat"):
             self._repeat_state = data["repeat"]
         if data.get("shuffle") is not None:

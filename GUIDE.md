@@ -31,14 +31,14 @@ resize at startup.
 
 ```text
   +------------------------------------------------------------+
-  | 6:27 PM             Curator              (o)  -  x         |  clock + date | title | ring | min/close
+  | 6:27 PM [M] 37%     Curator              (o)  -  x         |  clock + date | M + volume | title | ring | min/close
   | 12/29/26                                                   |
   +------------------------------------------------------------+
   | +----+  Track title               Up Next... [1/2]         |  cover | now playing | up next
   | |art |  Artist                     Next song  [cd]         |
   | +----+  =====[#]===== 1:07                    3:54         |  bar | playhead time | total
   +------------------------------------------------------------+  player card ends under the bar
-  | [Cmds] [Theme] [*] [Debug] [Log]        <<   ||   >> [Mic] |  toolbar bar | own panel, 8 px gap above + below
+  | [Cmds] [Theme] [*] [Debug] [Log]   <>  <<  ||  >>  (o) [Mic] |  toolbar bar | shuffle <> back << play || next >> repeat (o), then Mic
   +------------------------------------------------------------+
   |  > last 5 commands and results                             |  last 5 results, wheel scrolls
   |  > ...                                                     |
@@ -55,6 +55,7 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | Part | What it does |
 | --- | --- |
 | **clock** | top-left of the header: the local time (e.g. `6:10 PM`, 12-hour, no leading zero) in a modern geometric face, sitting right above the date (e.g. `12/29/26`), ticking every second from the Windows clock and time zone. Show/hide the time and date and pick Small / Medium / Large under **Theme ▸ General** |
+| **`M` + `XX%`** | header, right beside the clock and date: the **M** button mutes (volume 0) and unmutes again (restores the last volume - the loudness the poller last saw); `XX%` is the live Spotify volume on the active device. Both turn amber while muted. Hover for tooltips (`Mute / unmute the player`, `Current Spotify volume on the active device`) |
 | **cover** | current album art, left of the title. Spans from the top of the title down to the bottom of the progress bar |
 | **track title** | the song playing, or `Nothing Playing` while nothing is on; the up-next block shows `Queue Empty` when nothing follows |
 | **progress bar** | white fill up to a small black playhead. The current time sits above the playhead; the full track length is printed in white at the far right. The bar stops just short of the total |
@@ -65,15 +66,20 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | **cog** | the gear icon between `Theme` and `Debug` (drawn like the transport icons): the Settings panel - input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, activation phrases (up to 3), wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
 | **`Debug`** | live debug log on/off - sits right **before `Log`**. Opens a borderless Debug window beside the curator that tails what Curator is actively doing, timestamped: listener start-up and mic control (`arm`/`hold`/`send`), `READY`, each recorded clip and how long speech recognition took plus the text it produced, every spoken or typed command with the branch it took and the action it matched, the hands-free window countdown (once a second) and a heartbeat every 5 s when idle, every Spotify poll and its result, queue reads, track changes, feed lines and errors. Lights up while recording; click again (or the window's ✕ / Esc) to stop recording and close it. The same lines are saved to `snapshots/debug.log` (fresh file each time it is turned on; kept after it is off). **Setup ▸ Debug on Startup** turns it on at every launch |
 | **`Log`** | expands the log from its compact rows (5 by default; 5 / 10 / 99 under **Theme ▸ Access ▸ log rows**) to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back in the spot the window grew from. Stays expanded through a Theme Apply |
-| **`Mic`** | voice activation on/off: lit = listening hands-free for `system command` or `hey spotify`, quiet amber = push-to-talk only. Sits at the far right of the toolbar bar, right after `▶▶` |
-| **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the toolbar bar, with `Mic` after them (drawn as `<<  ||  >> [Mic]` in the ASCII map). The toolbar is its **own bar below the player card** - the player card ends just below the progress bar, and neither the player panel nor the log shell touches the toolbar panel (8 px of backdrop above and below it). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next and back are Spotify's own skips only** (`next` / `previous`): Curator never starts a playlist, album or radio context and never picks what plays next, so the queue, autoplay and Spotify's recommendations stay exactly as Spotify has them. If Spotify has nothing next (end of queue / context) it says `nothing next - Spotify's queue ends here` and changes nothing. **`▶`** while paused resumes Spotify's own context untouched; with nothing at all to resume it starts Liked Songs so the button is never a dead press (see *How playback and the queue behave* in §4) |
+| **shuffle** | the crossing-arrows icon at the start of the transport cluster (`<>` in the map): toggles Spotify shuffle (`shuffle on` / `shuffle off`). **Lit in the accent colour while shuffle is on**, dim while off. Undoable (`undo` puts shuffle back) |
+| **repeat** | the looped-arrow icon after `▶▶` (`(o)` in the map): click to cycle **off → all → one** (Spotify's `off` / `context` / `track`). Lit in the accent colour for all and one; for **one** a small `1` appears inside the loop. Undoable (`undo` puts the previous repeat mode back) |
+| **`Mic`** | voice activation on/off: lit = listening hands-free for `system command` or `hey spotify`, quiet amber = push-to-talk only. Sits at the far right of the toolbar bar, right after `repeat` |
+| **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - the player-style icons in the toolbar bar, with shuffle before `◀◀`, repeat after `▶▶` and `Mic` after that (drawn as `<>  <<  ||  >>  (o) [Mic]` in the ASCII map). Play/pause is a solid disc with a cut-out triangle (play) or two cut-out bars (pause); back and next are a bar + triangle. The icons are rendered with PIL at 4x and scaled down, so they are smooth rather than pixel-stepped. The toolbar is its **own bar below the player card** - the player card ends just below the progress bar, and neither the player panel nor the log shell touches the toolbar panel (8 px of backdrop above and below it). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next and back are Spotify's own skips only** (`next` / `previous`): Curator never starts a playlist, album or radio context and never picks what plays next, so the queue, autoplay and Spotify's recommendations stay exactly as Spotify has them. If Spotify has nothing next (end of queue / context) it says `nothing next - Spotify's queue ends here` and changes nothing. **`▶`** while paused resumes Spotify's own context untouched; with nothing at all to resume it starts Liked Songs so the button is never a dead press (see *How playback and the queue behave* in §4) |
 | **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued, with a small faded cover (`[cd]` in the map). Plain `Up Next...` when nothing is queued. If the now-playing or up-next title approaches the edge of its column, it shortens with `...` and fades into the card instead of clipping |
 | **log** | last commands + results. 5 rows at a time, or up to 99 with **Log**. Wheel scrolls back, `↑`/`↓` recall + scroll. Shares one continuous panel with the input box (no divider line); the panel background fades from the log colour to the input colour across the gap between the two boxes, so they blend instead of meeting at a band, while the input area stays a touch lighter than the log so the two zones still read as separate; the lowest rows fade gently toward the panel (max 50%) as they approach the command line - no row is ever hidden. A spoken or typed command shows as **one** row (`› command`): the raw heard line is replaced by it, whatever the capitalisation. Every action that writes to Spotify is read back: the result ends in **✓** when Spotify confirms it (`Liked it ✓`) or **✗** shown in amber when it does not (`Liked it ✗`); a line with no mark could not be checked |
 | **input** | type a command and press Enter. `↑`/`↓` walk this session |
 
-The four text buttons (`Cmds`, `Theme`, `Debug`, `Log`), the cog, the three
-transport boxes and the `Mic` button on the toolbar bar all share one height (20 px)
-with even 5 px gaps, so the row lines up top and bottom. The rounded
+The four text buttons (`Cmds`, `Theme`, `Debug`, `Log`), the cog, the five
+transport boxes (shuffle, back, play/pause, next, repeat) and the `Mic` button on
+the toolbar bar all share one height (20 px) with even 5 px gaps, so the row lines
+up top and bottom. The full row needs 455 px of window width, so the smallest
+window is **460 x 200 px** (was 420); with **Larger Buttons** on, the row needs
+about 540 px, so keep the window at 540 px or wider. The rounded
 panel corners and their 1 px rim are drawn 3x supersampled and scaled down, so the
 curves are smooth instead of pixel-stepped. Three panels stack down the window: the
 **player card** (it ends just under the progress bar), the **toolbar bar** and the

@@ -152,7 +152,9 @@ class WindowSmokeTests(unittest.TestCase):
 
     def test_all_the_parts_exist(self):
         for name in ("track", "artist", "progress", "log", "entry", "mic_btn",
-                     "log_btn", "play_btn", "next_title", "next_artist", "status", "dot"):
+                     "log_btn", "play_btn", "shuffle_btn", "repeat_btn", "prev_btn",
+                     "next_btn", "vol_btn", "vol_label", "next_title", "next_artist",
+                     "status", "dot"):
             self.assertTrue(hasattr(self.app, name), name)
         self.assertEqual(self.app.title_label.cget("text"), "Curator")
 
@@ -166,17 +168,19 @@ class WindowSmokeTests(unittest.TestCase):
 
     def test_transport_icon_is_centred_in_its_button(self):
         # the whole point of drawing the icons: exact centring, not font metrics.
-        # Tk paints the primitives a pixel or two up-left of their coordinates and
-        # the prev/next bar+triangle is not symmetric about cx, so the artwork was
-        # measured in a pixel capture and each icon carries the nudge that centres
-        # its painted box (now L7/R8 T5/B5 for prev and next, L9/R9 T4/B5 for play,
-        # L10/R10 T4/B4 for pause - an odd width or height can only split an even
-        # box to within half a pixel). Tk's bbox() is not the painted box, so the
-        # measured table is pinned here and bbox() is only a loose sanity check.
+        # Every transport icon is now a PIL image (4x supersampled) placed at the
+        # button centre, so its bbox is symmetric by construction. NUDGE remains
+        # only for the no-PIL Tk fallback (measured from captured pixels: prev and
+        # next needed a nudge, play did not, pause (1, 1)).
         self.assertEqual(gui.IconButton.NUDGE,
                          {"prev": (1, 1), "next": (0, 1), "play": (0, 0), "pause": (1, 1)})
         self.root.update_idletasks()
-        for button in (self.app.prev_btn, self.app.play_btn, self.app.next_btn):
+        for button in (self.app.shuffle_btn, self.app.prev_btn, self.app.play_btn,
+                       self.app.next_btn, self.app.repeat_btn):
+            items = button.find_all()
+            self.assertEqual(len(items), 1, "one rendered icon per button")
+            self.assertEqual(button.type(items[0]), "image",
+                             "the icon is the antialiased PIL image, not a Tk polygon")
             box = button.bbox("all")
             self.assertIsNotNone(box)
             left, top, right, bottom = box
@@ -424,6 +428,85 @@ class WindowSmokeTests(unittest.TestCase):
         self.app._allow_prev = True
         self.app._sync_transport()
         self.assertTrue(self.app.prev_btn.enabled)
+
+    def _inline_player_writes(self) -> None:
+        """Run _run_player's worker inline, so button tests need no threads."""
+        def inline(run, action):
+            try:
+                self.app.events.put(("ok", run(self.app.session)))
+            except (gui.sc.SpotifyError, gui.sc.PlanError) as exc:
+                self.app.events.put(("err", str(exc)))
+        self.app._run_player = inline
+
+    def test_shuffle_button_flips_shuffle_and_is_undoable(self):
+        calls: list[str] = []
+        original = gui.sc._do
+        gui.sc._do = lambda action, session, amount=10: (
+            calls.append(action), f"shuffle {'on' if action == 'shuffleon' else 'off'}")[1]
+        self.addCleanup(setattr, gui.sc, "_do", original)
+        self._inline_player_writes()
+        self.app._shuffle_state = False
+        self.app.toggle_shuffle()
+        self.assertEqual(calls, ["shuffleon"])
+        self.assertEqual(self.app._undo[-1], {"kind": "shuffle", "shuffle": False},
+                         "undo remembers the old shuffle state")
+        self.app._shuffle_state = True
+        self.app.toggle_shuffle()
+        self.assertEqual(calls, ["shuffleon", "shuffleoff"])
+        self.app._sync_transport()
+        self.assertTrue(self.app.shuffle_btn.lit)
+        self.app._shuffle_state = False
+        self.app._sync_transport()
+        self.assertFalse(self.app.shuffle_btn.lit)
+
+    def test_repeat_button_cycles_off_all_one_and_swaps_the_icon(self):
+        modes: list[str] = []
+        original = gui.sc._repeat
+        gui.sc._repeat = lambda session, mode: (modes.append(mode), f"repeat {mode}")[1]
+        self.addCleanup(setattr, gui.sc, "_repeat", original)
+        self._inline_player_writes()
+        self.app._repeat_state = "off"
+        for _ in range(3):
+            self.app.cycle_repeat()
+            self.app._repeat_state = modes[-1]      # what the poller would report next
+        self.assertEqual(modes, ["context", "track", "off"])
+        self.assertEqual(self.app._undo[-1], {"kind": "repeat", "repeat": "track"},
+                         "undo remembers the state before the last click")
+        for mode, icon, lit in (("off", "repeat", False), ("context", "repeat", True),
+                                ("track", "repeat-one", True)):
+            self.app._repeat_state = mode
+            self.app._sync_transport()
+            self.assertEqual(self.app.repeat_btn.icon, icon, mode)
+            self.assertEqual(self.app.repeat_btn.lit, lit, mode)
+
+    def test_volume_readout_and_mute_button_live_in_the_header(self):
+        muted: list[bool] = []
+        original = gui.sc._mute
+        gui.sc._mute = lambda session, on: (muted.append(on), f"volume {0 if on else 50}%")[1]
+        self.addCleanup(setattr, gui.sc, "_mute", original)
+        self._inline_player_writes()
+        self.root.update()
+        self.assertIs(self.app.vol_box.master, self.app.head, "the volume block is in the header")
+        self.assertGreater(self.app.vol_box.winfo_rootx(), self.app.clock_box.winfo_rootx(),
+                           "it sits right of the clock")
+        self.app._volume = 37
+        self.app._sync_volume_ui()
+        self.assertEqual(self.app.vol_label.cget("text"), "37%")
+        self.app.toggle_mute()
+        self.assertEqual(muted, [True], "sound on: M mutes")
+        self.app._volume = 0
+        self.app._sync_transport()
+        self.assertEqual(self.app.vol_label.cget("text"), "0%")
+        self.assertEqual(self.app.vol_btn.cget("fg"), gui.WARN, "M lights while muted")
+        self.app.toggle_mute()
+        self.assertEqual(muted, [True, False], "muted: M unmutes again")
+        self.assertEqual(self.app._undo[-1], {"kind": "volume", "volume": 0})
+        self.app.update_now({"title": "[SONG]", "artists": "[ARTIST]", "progress": 0,
+                             "total": 1000, "playing": True, "uri": "spotify:track:v",
+                             "art": None, "volume": 64, "repeat": "off", "shuffle": False})
+        self.assertEqual(self.app.vol_label.cget("text"), "64%")
+        self.assertEqual(gui.sc._LAST_VOLUME["value"], 64,
+                         "unmute restores the loudness the poller last saw")
 
     def test_wake_phrase_is_stripped(self):
         self.assertIsNone(self.app.strip_wake("play [song]"))
@@ -2482,10 +2565,12 @@ class WindowSmokeTests(unittest.TestCase):
         gaps = [items[i + 1].winfo_x() - (items[i].winfo_x() + items[i].winfo_width())
                 for i in range(4)]
         self.assertEqual(gaps, [5, 5, 5, 5])
-        # the right cluster: back, play/pause, next, then the Mic button
+        # the right cluster, in the player's order: shuffle, back, play/pause, next,
+        # repeat, then the Mic button
         transport = self.app.prev_btn.master
         kids = list(transport.winfo_children())
-        self.assertEqual(kids, [self.app.prev_btn, self.app.play_btn, self.app.next_btn,
+        self.assertEqual(kids, [self.app.shuffle_btn, self.app.prev_btn, self.app.play_btn,
+                                self.app.next_btn, self.app.repeat_btn,
                                 self.app.mic_btn._edge_frame])
         for kid in kids:
             self.assertEqual(kid.winfo_height(), 20)

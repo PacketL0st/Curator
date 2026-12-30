@@ -237,6 +237,10 @@ def _placeholder_screenshot() -> bytes:
     d.rectangle([0, 0, w, 40], fill=header)
     d.text((14, 6), "6:10 PM", fill=text_c, font=font(11, True))
     d.text((14, 24), "12/29/26", fill=muted, font=font(9))
+    # volume block beside the clock: the M mute button + the XX% readout
+    d.rounded_rectangle([66, 11, 84, 29], radius=3, fill=panel2, outline=line_c)
+    d.text((75, 20), "M", fill=muted, font=font(9, True), anchor="mm")
+    d.text((91, 20), "37%", fill=muted, font=font(9), anchor="lm")
     d.text((w // 2, 20), "Curator", fill=text_c, font=font(14), anchor="mm")
     d.ellipse([w - 92, 13, w - 78, 27], outline=muted)
     d.text((w - 58, 20), "\u2013", fill=muted, font=font(11), anchor="mm")
@@ -284,15 +288,28 @@ def _placeholder_screenshot() -> bytes:
                         cx0 + math.cos(ang) * 5, cy0 + math.sin(ang) * 5],
                        fill=text_c, width=2)
         bx += bw + 6
-    ty, rx = 181, w - 200
-    d.rectangle([rx, ty - 5, rx + 2, ty + 5], fill=text_c)
-    for tx in (rx + 4, rx + 12):
-        d.polygon([(tx, ty), (tx + 7, ty - 5), (tx + 7, ty + 5)], fill=text_c)
-    for tx in (rx + 34, rx + 42):
-        d.rectangle([tx, ty - 5, tx + 3, ty + 5], fill=text_c)
-    for tx in (rx + 52, rx + 60):
-        d.polygon([(tx, ty - 5), (tx, ty + 5), (tx + 7, ty)], fill=text_c)
-    d.rectangle([rx + 70, ty - 5, rx + 72, ty + 5], fill=text_c)
+    # transport cluster, player order: shuffle, back, play/pause disc, next, repeat
+    # (all 26 px wide, 7 px apart), then the Mic button at the far right
+    ty, rx = 181, w - 212
+    for i in range(5):                      # the five icon button faces
+        d.rounded_rectangle([rx + i * 33, 171, rx + i * 33 + 26, 191], radius=3,
+                            fill=panel2, outline=line_c)
+    sx, px, qx, nx, qqx = (rx + 13 + i * 33 for i in range(5))
+    # shuffle: two crossing arrows, drawn dim (off)
+    for yy in (-4, 4):
+        d.line([(sx - 5, ty - yy), (sx - 3, ty + yy), (sx + 3, ty + yy)], fill=muted, width=1)
+    # back: bar + left triangle
+    d.rectangle([px - 6, ty - 5, px - 4, ty + 5], fill=text_c)
+    d.polygon([(px + 5, ty - 5), (px + 5, ty + 5), (px - 2, ty)], fill=text_c)
+    # play: solid white disc with a dark cut-out triangle
+    d.ellipse([qx - 8, ty - 8, qx + 8, ty + 8], fill=text_c)
+    d.polygon([(qx - 2, ty - 4), (qx + 4, ty), (qx - 2, ty + 4)], fill=panel2)
+    # next: right triangle + bar
+    d.polygon([(nx - 5, ty - 5), (nx - 5, ty + 5), (nx + 2, ty)], fill=text_c)
+    d.rectangle([nx + 4, ty - 5, nx + 6, ty + 5], fill=text_c)
+    # repeat: looped rounded rect with the arrowhead at the bottom, drawn dim (off)
+    d.rounded_rectangle([qqx - 6, ty - 5, qqx + 6, ty + 4], radius=3, outline=muted, width=1)
+    d.polygon([(qqx - 1, ty + 4), (qqx + 3, ty + 1), (qqx + 3, ty + 7)], fill=muted)
     mw = 34
     mx = w - 14 - mw
     d.rounded_rectangle([mx, 171, mx + mw, 191], radius=3, fill=panel2, outline=line_c)

@@ -34,12 +34,14 @@ API keys for the voice part.
 - **History & stats**: `what did i play`, skip tracking, `playstats`, an all-time
   "wrapped" top-N of your library.
 - **UI**: borderless dark window with a rendered glass backdrop and rounded panels,
-  a top-left clock + date callout, a live now-playing card (cover, title, up-next
-  with queue position, progress bar with a moving time ticker) that ends just
-  below the bar, its own **toolbar bar** underneath (never touching the card or
-  the log), a **Theme** editor,
-  a Settings panel (the **cog** button), **Cmds** (every command), a live **Debug**
-  log and a **Log** button that expands the log from 5 rows to up to 99 entries.
+  a top-left clock + date callout with the volume readout and **M** mute button
+  beside it, a live now-playing card (cover, title, up-next with queue position,
+  progress bar with a moving time ticker) that ends just below the bar, its own
+  **toolbar bar** underneath (never touching the card or the log): shuffle, back,
+  play/pause, next and repeat as player-style icons (shuffle and repeat light up
+  in the accent colour while on), a **Theme** editor, a Settings panel (the
+  **cog** button), **Cmds** (every command), a live **Debug** log and a **Log**
+  button that expands the log from 5 rows to up to 99 entries.
 - **Headless (tray only)** and **auto-update** are one tick each in Setup.
 
 ---
@@ -322,8 +324,9 @@ window) and **typed** in the input box. `[SONG]` = song title, `[ARTIST]` = arti
 | **Cog** (gear icon) | Settings panel (takes the old Setup button's place) |
 | **Debug** | Live debug log on/off |
 | **Log** | Expand the log to up to 99 entries |
-| **◀◀  ⏸/▶  ▶▶** | Back, play/pause, next |
-| **Mic** | Voice activation off/on - at the far right, after ▶▶ |
+| **Shuffle ◀◀ ⏸/▶ ▶▶ Repeat** | Shuffle on/off (lit in the accent while on) · back · play/pause · next · repeat cycles off → all → one (repeat-one shows a small 1 inside the loop). Back and next grey out when Spotify forbids the skip |
+| **M** + `XX%` | Header, right beside the clock + date: click **M** to mute (0%) or unmute (restores the last volume); `XX%` is the live Spotify volume on the active device, amber while muted |
+| **Mic** | Voice activation off/on - at the far right, after Repeat |
 
 ### CLI (`py -3 curator.py <command>`)
 
