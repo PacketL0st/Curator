@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import curator as sc  # noqa: E402
@@ -222,34 +223,238 @@ class OfflineTests(unittest.TestCase):
                              "a failed update must write nothing")
 
 
-class PlayResumeTests(unittest.TestCase):
-    class Fake:
+class AlbumCacheCase(unittest.TestCase):
+    """Keep the track -> album cache out of the user's snapshots folder."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._saved = (sc.ALBUM_CACHE_FILE, dict(sc._ALBUM_CACHE), sc._ALBUM_CACHE_LOADED)
+        sc.ALBUM_CACHE_FILE = Path(self._tmp.name) / "album-context.json"
+        sc._ALBUM_CACHE.clear()
+        sc._ALBUM_CACHE_LOADED = True
+
+    def tearDown(self):
+        sc.ALBUM_CACHE_FILE, cache, loaded = self._saved
+        sc._ALBUM_CACHE.clear()
+        sc._ALBUM_CACHE.update(cache)
+        sc._ALBUM_CACHE_LOADED = loaded
+        self._tmp.cleanup()
+
+
+class PlayResumeTests(AlbumCacheCase):
+    """`play`: Spotify's own resume first; start tracks only when nothing resumes."""
+
+    class PausedOnPlaylist:
+        """Paused mid-context: the plain resume is all that is needed."""
+
         def __init__(self):
             self.calls = []
 
         def request(self, method, path, params=None, body=None, _retry_auth=True):
             self.calls.append((method, path, params, body))
+            if method == "GET" and path == "/me/player":
+                return {"is_playing": False, "item": {"uri": "spotify:track:cur"},
+                        "context": {"uri": "spotify:playlist:p1"}, "progress_ms": 1000}
             return {}
 
-    class NoDevice(Fake):
+    class IdleNoDevice:
+        """Nothing playing and no active device; waking one resumes a context."""
+
+        def __init__(self):
+            self.calls = []
+            self.playing = False
+
         def request(self, method, path, params=None, body=None, _retry_auth=True):
             self.calls.append((method, path, params, body))
-            if path == "/me/player/play" and params is None:
-                raise sc.SpotifyError("Player command failed: No active device found", 404)
+            if path == "/me/player/play":
+                if params is None:
+                    raise sc.SpotifyError("Player command failed: No active device found", 404)
+                self.playing = True
+                return {}
             if path == "/me/player/devices":
                 return {"devices": [{"id": "dev1", "type": "Computer"}]}
+            if method == "GET" and path == "/me/player":
+                if self.playing:
+                    return {"is_playing": True, "item": {"uri": "spotify:track:cur"},
+                            "context": {"uri": "spotify:playlist:p1"}}
+                return {}
+            return {}
+
+    class IdleDead:
+        """Nothing playing and a plain resume starts nothing at all."""
+
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, params=None, body=None, _retry_auth=True):
+            self.calls.append((method, path, params, body))
+            if method == "GET" and path == "/me":
+                return {"id": "u1"}
             return {}
 
     def test_play_resumes_normally(self):
-        fake = self.Fake()
+        fake = self.PausedOnPlaylist()
         self.assertEqual(sc._do("play", fake), "play")
-        self.assertEqual(fake.calls, [("PUT", "/me/player/play", None, None)])
+        self.assertEqual(fake.calls, [("GET", "/me/player", None, None),
+                                      ("PUT", "/me/player/play", None, None)])
+        self.assertFalse(any(call[3] for call in fake.calls), "a resume sends no body")
 
     def test_play_wakes_a_device_when_none_is_active(self):
-        fake = self.NoDevice()
+        fake = self.IdleNoDevice()
         self.assertEqual(sc._do("play", fake), "play")
-        self.assertEqual(fake.calls[-1][:2], ("PUT", "/me/player/play"))
-        self.assertEqual(fake.calls[-1][2], {"device_id": "dev1"})
+        plays = [c for c in fake.calls if c[1] == "/me/player/play"]
+        self.assertEqual(plays[-1][2], {"device_id": "dev1"})
+        self.assertFalse(any(c[1] == "/me" for c in fake.calls),
+                         "a resume that worked must not start liked songs")
+
+    def test_play_starts_liked_songs_when_nothing_resumes(self):
+        fake = self.IdleDead()
+        with mock.patch.object(sc, "_playback_started", return_value=False):
+            result = sc._do("play", fake)
+        self.assertIn("liked songs", result)
+        plays = [c for c in fake.calls if c[1] == "/me/player/play"]
+        self.assertEqual(plays[-1][3], {"context_uri": "spotify:user:u1:collection"})
+
+    def test_play_resumes_a_contextless_track_inside_its_album(self):
+        # left over from a bare single-track play: nothing follows it, so resume
+        # inside its album context at the same position instead
+        class Contextless:
+            def __init__(self):
+                self.calls = []
+
+            def request(self, method, path, params=None, body=None, _retry_auth=True):
+                self.calls.append((method, path, params, body))
+                if method == "GET" and path == "/me/player":
+                    return {"is_playing": False, "item": {"uri": "spotify:track:T1"},
+                            "context": None, "progress_ms": 42000}
+                if path == "/tracks/T1":
+                    return {"album": {"uri": "spotify:album:A1"}, "track_number": 3}
+                return {}
+
+        fake = Contextless()
+        self.assertEqual(sc._do("play", fake), "play")
+        plays = [c for c in fake.calls if c[1] == "/me/player/play"]
+        self.assertEqual(plays[-1][3], {"context_uri": "spotify:album:A1",
+                                       "offset": {"uri": "spotify:track:T1"},
+                                       "position_ms": 42000})
+
+
+class TrackPlaybackTests(AlbumCacheCase):
+    """A single track plays inside its ALBUM context, never as a bare uri list.
+
+    The desktop client ignores `{"uris": [one track]}` (204, nothing plays, the
+    current playback stops). `context_uri` + offset plays it and keeps a real
+    context, so Spotify carries on after the track instead of running out.
+    """
+
+    class Fake:
+        def __init__(self, *, playing=False, album="spotify:album:A1", number=3,
+                     search_items=None, fail_offset_uri=False, fail_track=None):
+            self.calls = []
+            self.playing = playing
+            self.album = album
+            self.number = number
+            self.search_items = search_items or []
+            self.fail_offset_uri = fail_offset_uri
+            self.fail_track = fail_track
+
+        def request(self, method, path, params=None, body=None, _retry_auth=True):
+            self.calls.append((method, path, params, body))
+            if path.startswith("/tracks/"):
+                if self.fail_track:
+                    raise sc.SpotifyError("Forbidden", self.fail_track)
+                return {"album": {"uri": self.album}, "track_number": self.number}
+            if method == "GET" and path == "/me/player":
+                if self.playing:
+                    return {"is_playing": True, "item": {"uri": "spotify:track:cur"},
+                            "context": {"uri": "spotify:playlist:p1"}}
+                return {}
+            if method == "GET" and path == "/search":
+                return {"tracks": {"items": self.search_items}}
+            if method == "PUT" and path == "/me/player/play":
+                if self.fail_offset_uri and (body or {}).get("offset", {}).get("uri"):
+                    raise sc.SpotifyError("Invalid offset", 400)
+                return {}
+            return {}
+
+        def plays(self):
+            return [c[3] for c in self.calls if c[1] == "/me/player/play"]
+
+        def queued(self):
+            return [c[2]["uri"] for c in self.calls if c[1] == "/me/player/queue"]
+
+    TRACK = "spotify:track:T1"
+
+    def test_one_track_plays_inside_its_album_context(self):
+        fake = self.Fake()
+        sc._play_one_track(fake, self.TRACK)
+        self.assertEqual(fake.plays(), [{"context_uri": "spotify:album:A1",
+                                         "offset": {"uri": self.TRACK}}])
+        self.assertEqual([c[1] for c in fake.calls if c[1].startswith("/tracks/")],
+                         ["/tracks/T1"])
+
+    def test_the_album_lookup_is_cached_per_track(self):
+        fake = self.Fake()
+        sc._play_one_track(fake, self.TRACK)
+        sc._play_one_track(fake, self.TRACK)
+        lookups = [c for c in fake.calls if c[1].startswith("/tracks/")]
+        self.assertEqual(len(lookups), 1, "one GET /tracks/{id} per song, ever")
+
+    def test_search_hint_skips_the_lookup(self):
+        fake = self.Fake(album="spotify:album:B2")
+        body = sc.track_play_body(fake, "spotify:track:T9", "spotify:album:B2", 4)
+        self.assertEqual(body, {"context_uri": "spotify:album:B2",
+                                "offset": {"uri": "spotify:track:T9"}})
+        self.assertEqual(fake.calls, [])
+
+    def test_refused_offset_falls_back_to_the_track_number(self):
+        fake = self.Fake(fail_offset_uri=True, number=3)
+        sc._play_one_track(fake, self.TRACK)
+        self.assertEqual(fake.plays(), [
+            {"context_uri": "spotify:album:A1", "offset": {"uri": self.TRACK}},
+            {"context_uri": "spotify:album:A1", "offset": {"position": 2}},
+        ])
+
+    def test_unknown_album_falls_back_to_the_plain_uri_request(self):
+        fake = self.Fake(fail_track=403)
+        sc._play_one_track(fake, self.TRACK)
+        self.assertEqual(fake.plays(), [{"uris": [self.TRACK]}])
+
+    @staticmethod
+    def search_item(uri="spotify:track:T1", album_uri="spotify:album:A1"):
+        return {"uri": uri, "id": uri.rsplit(":", 1)[-1], "name": "Worth It",
+                "artists": [{"name": "Corbin"}], "duration_ms": 200000,
+                "track_number": 2, "album": {"name": "Album", "uri": album_uri}}
+
+    def test_queue_song_while_playing_queues_after_the_current_song(self):
+        fake = self.Fake(playing=True, search_items=[self.search_item()])
+        result = sc._queue_song(fake, "worth it")
+        self.assertTrue(result.startswith("queued "), result)
+        self.assertEqual(fake.queued(), ["spotify:track:T1"])
+        self.assertEqual(fake.plays(), [], "queueing must not restart playback")
+
+    def test_queue_song_when_idle_starts_it_in_its_album_instead(self):
+        fake = self.Fake(playing=False, search_items=[self.search_item()])
+        result = sc._queue_song(fake, "worth it")
+        self.assertTrue(result.startswith("nothing was playing - started"), result)
+        self.assertEqual(fake.plays(), [{"context_uri": "spotify:album:A1",
+                                         "offset": {"uri": "spotify:track:T1"}}])
+        self.assertEqual(fake.queued(), [], "nothing to queue into while idle")
+
+    def test_start_or_queue_when_idle_starts_the_first_and_queues_the_rest(self):
+        fake = self.Fake(playing=False)
+        started = sc._start_or_queue(fake, ["spotify:track:T1", "spotify:track:T2"])
+        self.assertEqual(started, "spotify:track:T1")
+        self.assertEqual(fake.queued(), ["spotify:track:T2"])
+        self.assertEqual(fake.plays()[0]["offset"], {"uri": "spotify:track:T1"})
+        self.assertEqual(sc._LAST_QUEUED["batch"], ["spotify:track:T1", "spotify:track:T2"])
+
+    def test_start_or_queue_while_playing_queues_everything(self):
+        fake = self.Fake(playing=True)
+        started = sc._start_or_queue(fake, ["spotify:track:T1", "spotify:track:T2"])
+        self.assertIsNone(started)
+        self.assertEqual(fake.queued(), ["spotify:track:T1", "spotify:track:T2"])
+        self.assertEqual(fake.plays(), [])
 
 
 class VolumeTests(unittest.TestCase):

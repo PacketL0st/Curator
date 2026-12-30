@@ -518,6 +518,49 @@ class WindowSmokeTests(unittest.TestCase):
         self.app.handle("hey spotify louder", explicit=True)   # typed / held key
         self.assertEqual(handled, ["next", "louder"])
 
+    def test_hey_spotify_sound_alikes_activate_the_mic(self):
+        # what the recognizer actually writes for a real voice: the wake phrase
+        # must survive homophones and clipped syllables
+        handled: list[str] = []
+        self.app._handle = handled.append
+        self.app.handle("hey spotifi play [song]")      # standby, one breath
+        self.root.update(); self.app.pump(); self.root.update()
+        self.assertEqual(handled, ["play [song]"])
+        self.assertTrue(self.app._wake)
+        self.app.set_wake(False)
+        self.app.handle("hey spot if I")                # the phrase alone
+        self.root.update(); self.app.pump(); self.root.update()
+        self.assertTrue(self.app._wake, "a sound-alike wake phrase must open the window")
+        self.assertEqual(self.app.strip_wake("spodify next"), "next")
+
+    def test_hotwords_never_bias_the_wake_phrase_in_standby(self):
+        # Song-title hotwords help a request but pull the recognizer away from
+        # the catchphrase: in standby the prompt carries no titles at all.
+        seen: list = []
+        original_local, original_cloud = gui.sc._local_transcribe, gui.sc._cloud_transcribe
+        original_hot = self.app._hotwords
+        self.app._hotwords = lambda: "TITLE ONE, TITLE TWO"
+        gui.sc._local_transcribe = lambda clip, cfg, extra="": (seen.append(extra), "")[1]
+        gui.sc._cloud_transcribe = lambda clip, cfg, extra="": ""
+
+        class FakeProc:
+            def __init__(self, lines):
+                self.stdout = lines
+
+        clip = Path(tempfile.gettempdir()) / "curator-test-clip.wav"
+        clip.write_bytes(b"\0" * 100)
+        try:
+            self.app.set_wake(False)                        # standby
+            self.app.read_listener(FakeProc([f"WAV={clip}\n", "END\n"]))
+            self.app.set_wake(True)                         # window open: a request
+            self.app.read_listener(FakeProc([f"WAV={clip}\n", "END\n"]))
+        finally:
+            gui.sc._local_transcribe = original_local
+            gui.sc._cloud_transcribe = original_cloud
+            self.app._hotwords = original_hot
+            clip.unlink(missing_ok=True)
+        self.assertEqual(seen, ["", "TITLE ONE, TITLE TWO"])
+
     def test_wake_phrase_writes_one_combined_row(self):
         before = len(self.app.feed)
         self.app.handle("system command")

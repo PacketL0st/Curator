@@ -706,6 +706,8 @@ class Track:
     album: str
     duration_ms: int
     is_local: bool = False
+    album_uri: str = ""       # spotify:album:... - the context a track plays inside
+    track_number: int = 0     # 1-based position on that album
 
     @property
     def label(self) -> str:
@@ -736,6 +738,8 @@ def track_from_api(item: dict, index: int = 0) -> Track:
         album=album.get("name") or "",
         duration_ms=int(item.get("duration_ms") or 0),
         is_local=bool(item.get("is_local")),
+        album_uri=album.get("uri") or "",
+        track_number=int(item.get("track_number") or 0),
     )
 
 
@@ -2079,6 +2083,174 @@ def _require_track(session: Session) -> str:
     return uri
 
 
+# --------------------------------------------------------------------------- #
+# Playing one track inside a context
+# --------------------------------------------------------------------------- #
+# The desktop client ignores `PUT /me/player/play {"uris": [one track]}`: it
+# answers 204, plays nothing and stops what was on (Spotify community,
+# "me/player/play returns 204 but does not start playback and clears current
+# playback: desktop"). Only `context_uri` requests start playback there. So a
+# single track is started inside its ALBUM context at that track's offset:
+# Spotify plays it, carries on the way it does for any album, and its own
+# autoplay (app Settings > Autoplay) continues when the context ends. The bare
+# `uris` form is only the last resort when the album cannot be resolved.
+
+ALBUM_CACHE_FILE = HERE / "snapshots" / "album-context.json"
+_ALBUM_CACHE: dict = {}          # track uri -> {"album": uri, "number": 1-based}
+_ALBUM_CACHE_LOADED = False
+
+
+def _album_cache() -> dict:
+    """Load the track -> album map once (one GET /tracks/{id} per song, ever)."""
+    global _ALBUM_CACHE_LOADED
+    if not _ALBUM_CACHE_LOADED:
+        _ALBUM_CACHE_LOADED = True
+        try:
+            data = json.loads(ALBUM_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                _ALBUM_CACHE.update({str(k): v for k, v in data.items()
+                                     if isinstance(v, dict) and v.get("album")})
+        except (OSError, json.JSONDecodeError):
+            pass
+    return _ALBUM_CACHE
+
+
+def _save_album_cache() -> None:
+    try:
+        ALBUM_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ALBUM_CACHE_FILE.write_text(json.dumps(_ALBUM_CACHE, ensure_ascii=False, indent=0),
+                                    encoding="utf-8")
+    except OSError:
+        pass
+
+
+def album_context_for(session: Session, track_uri: str, album_hint: str = "",
+                      number_hint: int = 0) -> tuple:
+    """(album URI, 1-based track number) for a track; ("", 0) when unknown.
+
+    A hint from search results costs nothing; otherwise one `GET /tracks/{id}`
+    answers it and the pair is cached in snapshots/album-context.json. Any
+    refusal (quota lock, missing scope, network) just means "unknown" - the
+    caller falls back to the plain request.
+    """
+    if not isinstance(track_uri, str) or not track_uri.startswith("spotify:track:"):
+        return "", 0
+    cache = _album_cache()
+    if album_hint:
+        number = int(number_hint or (cache.get(track_uri) or {}).get("number") or 0)
+        if (cache.get(track_uri) or {}).get("album") != album_hint:
+            cache[track_uri] = {"album": album_hint, "number": number}
+            _save_album_cache()
+        return album_hint, number
+    hit = cache.get(track_uri) or {}
+    if hit.get("album"):
+        return str(hit["album"]), int(hit.get("number") or 0)
+    track_id = track_uri.rsplit(":", 1)[-1]
+    try:
+        data = session.request("GET", f"/tracks/{track_id}") or {}
+    except SpotifyError:
+        return "", 0
+    album = (data.get("album") or {}).get("uri") or ""
+    number = int(data.get("track_number") or 0)
+    if album:
+        cache[track_uri] = {"album": album, "number": number}
+        _save_album_cache()
+    return album, number
+
+
+def track_play_body(session: Session, track_uri: str, album_hint: str = "",
+                    number_hint: int = 0, position_ms: int = 0) -> dict:
+    """Body for PUT /me/player/play that starts one track the way Spotify plays it."""
+    album, _number = album_context_for(session, track_uri, album_hint, number_hint)
+    if album:
+        body: dict = {"context_uri": album, "offset": {"uri": track_uri}}
+    else:
+        body = {"uris": [track_uri]}
+    if position_ms and position_ms > 0:
+        body["position_ms"] = int(position_ms)
+    return body
+
+
+def _play_one_track(session: Session, track_uri: str, album_hint: str = "",
+                    number_hint: int = 0, position_ms: int = 0) -> None:
+    """Start one track inside its album context so Spotify keeps going after it.
+
+    Tries the album at the track's URI, then at its track number (a relinked /
+    substituted id is not in the album listing), then the bare `uris` form.
+    """
+    album, number = album_context_for(session, track_uri, album_hint, number_hint)
+    bodies: list = []
+    if album:
+        bodies.append({"context_uri": album, "offset": {"uri": track_uri}})
+        if number > 0:
+            bodies.append({"context_uri": album, "offset": {"position": number - 1}})
+    bodies.append({"uris": [track_uri]})
+    for body in bodies:
+        if position_ms and position_ms > 0:
+            body["position_ms"] = int(position_ms)
+        try:
+            _start_playback(session, body)
+            return
+        except SpotifyError as exc:
+            if body is bodies[-1] or exc.status != 400:
+                raise
+
+
+def _start_liked_songs(session: Session) -> None:
+    """Start the Liked Songs collection context (needs no prior playback)."""
+    uid = (session.request("GET", "/me") or {}).get("id")
+    if not uid:
+        raise PlanError("could not resolve your user id for liked songs")
+    _start_playback(session, {"context_uri": f"spotify:user:{uid}:collection"})
+
+
+def _playback_started(session: Session, tries: int = 3, delay: float = 0.5) -> bool:
+    """True once /me/player shows a track playing - polled a few times."""
+    for attempt in range(max(1, tries)):
+        state = session.request("GET", "/me/player") or {}
+        if state.get("is_playing") and (state.get("item") or {}).get("uri"):
+            return True
+        if attempt + 1 < tries:
+            time.sleep(delay)
+    return False
+
+
+def _resume_playback(session: Session) -> str:
+    """`play`: resume Spotify's current context; start tracks if there is none.
+
+    A plain resume (PUT /me/player/play with no body) is Spotify's own play
+    button: the queue, the context and autoplay stay exactly as Spotify has
+    them. Two cases leave it with nothing to resume, and then - only then -
+    Curator starts playback itself so the play button is never a dead press:
+      * a paused track with NO context (left over from a bare single-track
+        play): it is resumed inside its album, so Spotify carries on after it;
+      * nothing playing at all (the queue ran out, or Spotify has no session):
+        Liked Songs is started as a real context, which Spotify autoplays on.
+    """
+    state = session.request("GET", "/me/player") or {}
+    item = state.get("item") or {}
+    uri = item.get("uri") or ""
+    context = (state.get("context") or {}).get("uri") or ""
+    if uri and not context:
+        try:
+            _play_one_track(session, uri, position_ms=int(state.get("progress_ms") or 0))
+            return "play"
+        except SpotifyError:
+            pass                        # fall through to the plain resume
+    try:
+        session.request("PUT", "/me/player/play")
+    except SpotifyError as exc:
+        if exc.status != 404:
+            raise
+        _start_playback(session, {})
+    if uri or _playback_started(session):
+        return "play"
+    # Nothing was playing and resuming started nothing: give Spotify a real
+    # context to play. Liked Songs keeps going and autoplays when it ends.
+    _start_liked_songs(session)
+    return "play - nothing was playing, so started liked songs"
+
+
 def _set_volume(session: Session, target: int) -> str:
     target = max(0, min(100, int(target)))
     session.request("PUT", "/me/player/volume", params={"volume_percent": target})
@@ -2087,15 +2259,9 @@ def _set_volume(session: Session, target: int) -> str:
 
 def _do(action: str, session: Session, amount: int = 10) -> str:
     if action == "play":
-        # Resume. If Spotify has no active device yet (404 NO_ACTIVE_DEVICE),
-        # wake one the way `play <song>` does instead of failing.
-        try:
-            session.request("PUT", "/me/player/play")
-        except SpotifyError as exc:
-            if exc.status != 404:
-                raise
-            _start_playback(session, {})
-        return "play"
+        # Resume Spotify's context; start tracks when there is nothing to resume
+        # (the play button must never be a dead press - see _resume_playback).
+        return _resume_playback(session)
     if action == "pause":
         session.request("PUT", "/me/player/pause")
         return "pause"
@@ -2614,10 +2780,7 @@ def _refresh_voice_phrases(session: Session) -> int:
 def _play_named(session: Session, wanted: str) -> str:
     target = " ".join(wanted.lower().split())
     if target in ("liked songs", "liked", "likes", "my liked songs"):
-        uid = session.request("GET", "/me").get("id")
-        if not uid:
-            raise PlanError("could not resolve your user id for liked songs")
-        _start_playback(session, {"context_uri": f"spotify:user:{uid}:collection"})
+        _start_liked_songs(session)
         return "playing liked songs"
 
     pairs: list = []
@@ -2642,7 +2805,7 @@ def _play_named(session: Session, wanted: str) -> str:
     found = _collection_lookup(wanted, fuzzy=True)
     if found:
         uri, label = found
-        _start_playback(session, {"uris": [uri]})
+        _play_one_track(session, uri)
         return f"playing {label}"
 
     # otherwise a catalog search ("play [SONG]" for a song not in the library)
@@ -2650,13 +2813,13 @@ def _play_named(session: Session, wanted: str) -> str:
         track = search_track(session, wanted)
     except PlanError as exc:
         raise PlanError(f"no playlist or track matched {wanted!r}") from exc
-    _start_playback(session, {"uris": [track.uri]})
+    _play_one_track(session, track.uri, track.album_uri, track.track_number)
     return f"playing {track.label}"
 
 
 def _play_song(session: Session, query: str) -> str:
     track = search_track(session, query)
-    _start_playback(session, {"uris": [track.uri]})
+    _play_one_track(session, track.uri, track.album_uri, track.track_number)
     return f"playing {track.label}"
 
 
@@ -2761,15 +2924,46 @@ def _queue_context(session: Session, kind: str, name: str) -> str:
     uris = [u for u in uris if isinstance(u, str) and u.startswith("spotify:track:")]
     if not uris:
         raise PlanError(f"nothing playable found for {label}")
-    _queue_uris(session, uris)
+    if _start_or_queue(session, uris):
+        return f"nothing was playing - started {label} ({len(uris)} songs)"
     return f"queued {len(uris)} from {label}"
 
 
 _LAST_QUEUED = {"uri": None, "label": None, "batch": []}
 
 
+def _start_or_queue(session: Session, uris: list) -> Optional[str]:
+    """Queue tracks after what is playing; when nothing is playing, start them.
+
+    `POST /me/player/queue` adds to the queue of what is already playing - with
+    the player idle the item would sit in a queue that never runs. So then the
+    first track is started (inside its album context, so Spotify keeps playing
+    after it) and the rest are queued behind it. Returns the URI that was
+    started, or None when everything was queued as usual.
+    """
+    if not uris:
+        return None
+    state = session.request("GET", "/me/player") or {}
+    if (state.get("item") or {}).get("uri"):
+        _queue_uris(session, uris)
+        return None
+    first, rest = uris[0], uris[1:]
+    _play_one_track(session, first)
+    if rest:
+        _queue_uris(session, rest)
+    _LAST_QUEUED.update(uri=first, label=None, batch=list(uris))
+    return first
+
+
 def _queue_song(session: Session, query: str) -> str:
     track = search_track(session, query)
+    state = session.request("GET", "/me/player") or {}
+    if not (state.get("item") or {}).get("uri"):
+        # Nothing is playing, so there is no queue to add to: start the song in
+        # its album context instead - Spotify keeps playing after it.
+        _play_one_track(session, track.uri, track.album_uri, track.track_number)
+        _LAST_QUEUED.update(uri=track.uri, label=track.label, batch=[track.uri])
+        return f"nothing was playing - started {track.label}"
     try:
         session.request("POST", "/me/player/queue", params={"uri": track.uri})
     except SpotifyError as exc:
@@ -3155,7 +3349,8 @@ def queue_mix(session: Session, seed_text: str, count: int = 20) -> str:
     seed_title, uris = mix_candidates(seed_text, count)
     if not uris:
         raise PlanError(f"nothing to queue for {seed_text!r}")
-    _queue_uris(session, uris)
+    if _start_or_queue(session, uris):
+        return f"nothing was playing - started {len(uris)} songs like {seed_title}"
     return f"queued {len(uris)} songs like {seed_title}"
 
 
@@ -3673,6 +3868,100 @@ def hotword_titles(limit: int = 6) -> str:
 #: The hands-free catchphrases - interchangeable. Plural and a comma between the
 #: words are heard often, so both are accepted. Shared with the GUI.
 WAKE_RE = re.compile(r"\b(?:system[\s,]*commands?|hey[\s,]*spotify)\b", re.IGNORECASE)
+
+#: Words that may come before "spotify" and still be the catchphrase.
+_WAKE_FILLERS = ("hey", "hay", "hi", "he", "a", "ay", "uh", "oh", "ok", "okay",
+                 "yeah", "yo", "um", "so", "and")
+
+
+def _sound_key(text: str) -> str:
+    """A crude sound-alike key: "spot if I", "spodify" and "Spotify" all give "sptf".
+
+    Lowercase letters only; "ph" reads as "f", d and t are the same sound (the
+    American flap in "spodify"), doubled letters collapse and every vowel except
+    a leading one is dropped. Used only to recognise the fixed wake words ("hey
+    spotify" / "system command"), never for song titles.
+    """
+    letters = re.sub(r"[^a-z]", "", str(text).lower()).replace("ph", "f").replace("d", "t")
+    letters = re.sub(r"(.)\1+", r"\1", letters)
+    return letters[:1] + re.sub(r"[aeiouy]", "", letters[1:])
+
+
+#: Sound keys of the filler words (see _sound_key), derived so they cannot drift.
+_FILLER_KEYS = {_sound_key(word) for word in _WAKE_FILLERS}
+
+
+def _wake_is_spotify(joined: str) -> bool:
+    """True when the letters sound like "spotify" (optionally after a filler)."""
+    if _sound_key(joined) == "sptf":
+        return True
+    for filler in _WAKE_FILLERS:
+        if joined.startswith(filler) and len(joined) > len(filler):
+            if _sound_key(joined[len(filler):]) == "sptf":
+                return True
+    return False
+
+
+def split_wake(text: str) -> Optional[tuple]:
+    """Split an utterance around a wake phrase: (before, request), or None.
+
+    "hey spotify play [SONG]" -> ("", "play [SONG]"); "system command" ->
+    ("", ""); "play spotify wrapped" -> None (a bare "spotify" only counts at
+    the start of what was said). The exact phrases go through WAKE_RE; a
+    sound-alike scan then catches what speech recognition actually writes down
+    for them: "hey spotifi", "hey spot if I", "a spotify", "spodify",
+    "heyspotify", "hey spot" and a clipped first syllable ("spotify ...",
+    "spotify play [SONG]"), plus "systems command" / "system comand".
+    """
+    low = " ".join(str(text).lower().split())
+    match = WAKE_RE.search(low)
+    if match:
+        before = low[:match.start()].strip(" ,.-!?:")
+        after = low[match.end():].strip(" ,.-!?:")
+        return before, after
+    tokens = list(re.finditer(r"[a-z0-9']+", low))
+    if not tokens:
+        return None
+
+    def split_at(first: int, last: int) -> tuple:
+        before = low[:tokens[first].start()].strip(" ,.-!?:")
+        after = low[tokens[last].end():].strip(" ,.-!?:")
+        return before, after
+
+    # "system command(s)": tolerance for systems / sistem / comand / one word
+    for index, token in enumerate(tokens):
+        key = _sound_key(token.group(0))
+        if key.startswith("sstmcmnt"):
+            return split_at(index, index)
+        if key in ("sstm", "sstms") and index + 1 < len(tokens):
+            nxt = _sound_key(tokens[index + 1].group(0))
+            if nxt in ("cmnt", "cmnts"):
+                return split_at(index, index + 1)
+
+    # "hey spotify" and its sound-alikes: only at the start of the utterance,
+    # so ordinary speech that merely mentions Spotify never activates the mic.
+    for start in range(len(tokens)):
+        if start and _sound_key(tokens[start].group(0)) not in _FILLER_KEYS:
+            break
+        joined = ""
+        for end in range(start, min(start + 4, len(tokens))):
+            joined += tokens[end].group(0)
+            if len(joined) > 16:
+                break
+            hit = _wake_is_spotify(joined)
+            if not hit and end == start + 1:
+                # "hey spot": a clipped "spotify" right after the hey
+                hit = (_sound_key(tokens[start].group(0)) == "h"
+                       and _sound_key(tokens[end].group(0)) == "spt")
+            if hit:
+                # "spot if i" hits on "spot if"; take the dangling "i" too
+                while end + 1 < len(tokens) and len(joined) < 16:
+                    wider = joined + tokens[end + 1].group(0)
+                    if not _wake_is_spotify(wider):
+                        break
+                    joined, end = wider, end + 1
+                return split_at(start, end)
+    return None
 
 
 def _prompt_echo(text: str, prompt: str = STT_PROMPT) -> bool:
@@ -4676,7 +4965,7 @@ def cmd_voice_manual(args: argparse.Namespace, session: Session) -> int:
             if found:
                 uri, label = found
                 try:
-                    _start_playback(session, {"uris": [uri]})
+                    _play_one_track(session, uri)
                     print(f"  {ok('▸')}  {muted(phrase)}  {muted('→')}  {ok('playing ' + label)}")
                     return None
                 except SpotifyError as exc:

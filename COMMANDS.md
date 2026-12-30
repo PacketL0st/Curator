@@ -39,6 +39,10 @@ The **Cmds** button - or typing/saying `commands`, `show commands`, `list comman
 
 `queue playlist` / `queue artist` add the first **20** tracks one at a time, because Spotify's queue endpoint accepts single tracks only.
 
+The wake phrase tolerates what recognition writes for it: `hey spotifi`, `hey spot if I`, `hey spotiphy`, `a spotify`, `spodify`, `heyspotify`, a clipped `hey spot` or a clipped `spotify ...` start (the onset trim can drop the first syllable), and `systems command` / `system comand` / `systemcommand` (`sc.split_wake`, see *Additions*). A bare `spotify` only counts at the start of an utterance, so `play spotify wrapped` never activates the mic. In standby the recognizer is primed with the wake phrases only - no song-title hotwords - so the catchphrase is what it expects to hear.
+
+**Playback contexts:** `play <song>` / `play song <title>` / a library song start the track inside its **album** context (`context_uri` + `offset`), never as a bare `{"uris": [track]}` - the desktop client ignores the bare form (204, nothing plays, current playback stops). The rest of the album then carries on and Spotify's own autoplay (Settings ▸ Playback ▸ Autoplay) continues at the end. `play` with nothing to resume starts Liked Songs; `queue <song>` / `queue playlist` / `queue artist` / `mix` with nothing playing start the first track instead of queueing into an idle player. Album lookups are cached in `snapshots/album-context.json`.
+
 - `stop` / `stop listening` pauses the mic (in the GUI it turns voice activation off until the Mic button or a typed `system command` / `hey spotify`); it never pauses the song - `pause` (or `stop music` / `stop the music` / `stop playback`) pauses playback.
 - `close` / `shut down` / `exit` ends the program **and closes the window**.
 - `play <playlist>` works for any of your ~40 playlists by name; the listener reloads those names at startup.
@@ -339,4 +343,6 @@ verifies the finished playlist against the recipe afterwards.
 - **2026-12-29** — block-letter banners replaced by a compact `● title · status` header; narrower 40-column rules; player/now are two lines; pause is a status line.
 - **2026-12-29** — `replay` command (voice / typed / `py -3 curator.py replay`): plays the last song again from its start; with nothing earlier in the session it restarts the current song. `restart` / `start over` really seek to 0 now (was a no-op). Renamed the app to Curator (`spotify_curator/` → `curator/`, `curator.py`, `.curator_token.json`, `CURATOR_CLIENT_ID`).
 - **2026-12-30** — `hey spotify` is now interchangeable with `system command` as the hands-free wake phrase (same 15 s window, one-breath `hey spotify <request>`, typed/held stripping, echo filter, STT prompt).
+- **2026-12-30** — single tracks (`play <song>`, `play song <title>`, library songs, the prev/replay/undo fallback) now start inside their **album context** (`context_uri` + `offset`) instead of a bare `uris` list: the desktop client ignores the bare form and it stops playback. `play` with nothing to resume starts Liked Songs; `queue` / `mix` while idle start the first track instead of queueing into nothing. Album lookup cached in `snapshots/album-context.json`.
+- **2026-12-30** — wake phrases survive real-speech variants: `split_wake` accepts sound-alikes (`hey spotifi`, `hey spot if I`, `a spotify`, `spodify`, `heyspotify`, clipped `hey spot` / `spotify ...`, `systems command`, `systemcommand`); standby transcription no longer carries song-title hotwords, so the recognizer expects the wake phrase.
 

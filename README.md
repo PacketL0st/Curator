@@ -14,7 +14,9 @@ API keys for the voice part.
   are interchangeable) and the mic listens for your request for 15 s
   (`system command play [SONG]` / `hey spotify play [SONG]` works in one breath;
   the window closes itself after 15 s of quiet; **Mic** toggles voice activation).
-- **Playback**: play, pause, next, back, volume, seek, like, shuffle, repeat.
+- **Playback**: play, pause, next, back, volume, seek, like, shuffle, repeat. A
+  single song plays inside its album context, so Spotify carries on (and autoplays)
+  after it; `play` with nothing to resume starts Liked Songs instead of doing nothing.
 - **Queue**: queue a song, a playlist or an artist; `skip queued` drops the last
   one; `clear queue` empties it.
 - **Mixes**: `mix 12 [SONG]` queues 12 songs from the neighbourhood of a song in

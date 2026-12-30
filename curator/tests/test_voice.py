@@ -162,6 +162,52 @@ class MatcherAdditionsTests(unittest.TestCase):
                          "queueartist:[artist]")
 
 
+class SplitWakeTests(unittest.TestCase):
+    """The wake phrases must survive what real speech recognition writes."""
+
+    def test_exact_phrases(self):
+        self.assertEqual(sc.split_wake("hey spotify"), ("", ""))
+        self.assertEqual(sc.split_wake("Hey, Spotify!"), ("", ""))
+        self.assertEqual(sc.split_wake("hey spotify play [song]"), ("", "play [song]"))
+        self.assertEqual(sc.split_wake("system command"), ("", ""))
+        self.assertEqual(sc.split_wake("system commands next"), ("", "next"))
+        self.assertEqual(sc.split_wake("System, command: pause"), ("", "pause"))
+
+    def test_hey_spotify_sound_alikes(self):
+        cases = {
+            "hey spotifi": ("", ""),                 # tiny.en drops the final sound
+            "hey spot if I": ("", ""),                # ...or splits it
+            "hey spot if I play [song]": ("", "play [song]"),
+            "hey spotiphy": ("", ""),
+            "a spotify play [song]": ("", "play [song]"),
+            "spodify next": ("", "next"),            # American flap: d for t
+            "heyspotify": ("", ""),                 # run together
+            "hey spot play [song]": ("", "play [song]"),   # clipped ending
+            "spotify play [song]": ("", "play [song]"),    # onset trim cut "hey"
+            "spot a fi": ("", ""),
+            "hay spotify": ("", ""),
+            "ok spotify next": ("", "next"),
+            "uh spotify": ("", ""),
+        }
+        for phrase, expected in cases.items():
+            self.assertEqual(sc.split_wake(phrase), expected, phrase)
+
+    def test_system_command_sound_alikes(self):
+        self.assertEqual(sc.split_wake("systems command"), ("", ""))
+        self.assertEqual(sc.split_wake("system comand play [song]"), ("", "play [song]"))
+        self.assertEqual(sc.split_wake("systemcommand next"), ("", "next"))
+
+    def test_ordinary_speech_never_activates_the_mic(self):
+        for phrase in ("play spotify wrapped", "play worth it", "hey there",
+                       "what is playing", "spot", "hey", "the system commanded",
+                       "next", "hey, does Monday work?"):
+            self.assertIsNone(sc.split_wake(phrase), phrase)
+
+    def test_wake_inside_a_longer_phrase_keeps_the_text_before_it(self):
+        self.assertEqual(sc.split_wake("play system command"), ("play", ""))
+        self.assertEqual(sc.split_wake("play hey spotify"), ("play", ""))
+
+
 class RingBufferTests(unittest.TestCase):
     """Capture without hardware: the ring logic is what the pre-roll depends on."""
 

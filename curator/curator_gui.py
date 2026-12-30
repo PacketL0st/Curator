@@ -3642,10 +3642,13 @@ class CuratorApp:
     def _play_track(self, uri: str, message: str, undo_uri: str | None = None) -> None:
         """Play one track by URI (the fallback when Spotify refuses `previous`).
 
-        `undo_uri` is the track that was playing before, so `undo` can return
-        to it (pass "" when nothing was playing: undo then pauses).
+        The track is started inside its album context (`sc._play_one_track`), not
+        as a bare single-track list: the desktop client ignores the bare form,
+        and an album context keeps playing after the track instead of running
+        out. `undo_uri` is the track that was playing before, so `undo` can
+        return to it (pass "" when nothing was playing: undo then pauses).
         """
-        self.session.request("PUT", "/me/player/play", body={"uris": [uri]})
+        sc._play_one_track(self.session, uri)
         if undo_uri is not None:
             self._push_undo("track", uri=undo_uri)
         self.events.put(("ok", message))
@@ -3702,15 +3705,14 @@ class CuratorApp:
         """Text after a wake phrase, or None when one was not spoken.
 
         "system command play [SONG]" -> "play [SONG]"; the phrase alone -> "".
-        "hey spotify" works the same way (both are interchangeable). Accepts
-        "system commands" and a comma between the words because recognition
-        writes those; punctuation around the phrase is trimmed off the request.
+        "hey spotify" works the same way (both are interchangeable). All the
+        matching - the exact phrases, "system commands", a comma between the
+        words and the sound-alikes recognition actually writes ("hey spotifi",
+        "hey spot if I", "a spotify", a clipped "spotify ...") - lives in
+        `sc.split_wake`; punctuation around the phrase is trimmed off.
         """
-        text = " ".join(str(phrase).lower().split())
-        match = WAKE_RE.search(text)
-        if not match:
-            return None
-        return text[match.end():].strip(" ,.-!?:")
+        parts = sc.split_wake(phrase)
+        return None if parts is None else parts[1]
 
     def set_voice(self, on: bool) -> None:
         """Voice activation on/off (the Mic button): listen for a wake phrase hands-free.
@@ -3869,7 +3871,7 @@ class CuratorApp:
             except sc.SpotifyError as exc:
                 if getattr(exc, "status", 0) != 403:
                     raise
-            session.request("PUT", "/me/player/play", body={"uris": [uri]})
+            sc._play_one_track(session, uri)      # album context: keeps playing
             return "undone - back to the earlier song"
         if kind == "queue":
             return self._undo_queue(entry)
@@ -4274,7 +4276,12 @@ class CuratorApp:
                 continue
             if line.startswith("WAV="):
                 clip = Path(line[4:].strip())
-                hotwords = self._hotwords()     # bias towards what this user plays
+                # Hotwords bias the recognizer towards the user's song titles,
+                # which helps a request but hurts the wake phrase: in standby the
+                # only valid input is "system command" / "hey spotify", so the
+                # prompt ends on those words instead of on song titles.
+                sent_with_key = self._holding or (time.monotonic() - self._from_hold_at < 8)
+                hotwords = self._hotwords() if (self._wake or sent_with_key) else ""
                 try:
                     clip_seconds = max(0.0, (clip.stat().st_size - 44) / 32000)
                 except OSError:
@@ -4326,8 +4333,9 @@ class CuratorApp:
                    f"from_hold={from_hold} wake={self._wake} voice_on={self._voice_on})")
         if from_hold:
             # typed or push-to-talk: a direct request; a leading catchphrase is stripped
-            if WAKE_RE.match(" ".join(str(phrase).lower().split())):
-                stripped = self.strip_wake(phrase)
+            parts = sc.split_wake(phrase)
+            if parts is not None and not parts[0]:        # the wake phrase starts it
+                stripped = parts[1]
                 if not stripped:
                     self.debug("activation phrase: opening the hands-free window")
                     self.events.put(("wakeup", True))   # one row: "System Command - Listening"
@@ -4409,11 +4417,12 @@ class CuratorApp:
                 self.events.put(("listened", None))
                 snap = self._snap()
                 try:
-                    self.session.request("PUT", "/me/player/play", body={"uris": [uri]})
+                    sc._play_one_track(self.session, uri)
                     self._push_undo("track", uri=snap["uri"])
                     self.events.put(("ok", f"playing {label} (your library)"))
-                except sc.SpotifyError as exc:
-                    self.events.put(("err", self.friendly_error("play", exc)))
+                except (sc.SpotifyError, sc.PlanError) as exc:
+                    self.events.put(("err", self.friendly_error("play", exc)
+                                     if isinstance(exc, sc.SpotifyError) else str(exc)))
             else:
                 self.events.put(("info", "no action"))
             return

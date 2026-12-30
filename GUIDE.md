@@ -59,7 +59,7 @@ rounded panels (6 presets, 6 backdrop styles - see Appearance below).
 | **`Setup`** | Settings panel: input device, hold key (Numpad Enter / Right Ctrl / F9 / Insert / Scroll Lock), hold-from-any-app, whisper model, wake level, pause ms, Debug on Startup. Apply writes `config.json` and restarts the listener - no hand-editing. Hover any setting **name** (or its control) for a tooltip explaining what the setting does |
 | **`Debug`** | live debug log on/off - sits right **before `Log`**. Opens a borderless Debug window beside the curator that tails what Curator is actively doing, timestamped: listener start-up and mic control (`arm`/`hold`/`send`), `READY`, each recorded clip and how long speech recognition took plus the text it produced, every spoken or typed command with the branch it took and the action it matched, the hands-free window countdown (once a second) and a heartbeat every 5 s when idle, every Spotify poll and its result, queue reads, track changes, feed lines and errors. Lights up while recording; click again (or the window's ✕ / Esc) to stop recording and close it. The same lines are saved to `snapshots/debug.log` (fresh file each time it is turned on; kept after it is off). **Setup ▸ Debug on Startup** turns it on at every launch |
 | **`Log`** | expands the log from its compact rows (5 by default; 5 / 10 / 99 under **Theme ▸ Access ▸ log rows**) to up to **99 entries** (the newest 99). The window grows to fit - clamped to your monitor's work area, so on a 1080p screen about 60 rows are visible and you scroll for the rest. Lights up while expanded; click again to fold back in the spot the window grew from. Stays expanded through a Theme Apply |
-| **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row (drawn as `<<  ||  >>` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next and back are Spotify's own skips only** (`next` / `previous`): Curator never starts a playlist, album or radio context and never picks what plays next, so the queue, autoplay and Spotify's recommendations stay exactly as Spotify has them. If Spotify has nothing next (end of queue / context) it says `nothing next - Spotify's queue ends here` and changes nothing |
+| **`◀◀` `⏸`/`▶` `▶▶`** | back, play/pause, next - right-aligned in the button row (drawn as `<<  ||  >>` in the ASCII map). The middle glyph mirrors the real player state; the click acts on the opposite of it. A skip Spotify refuses (start of the playlist) is **greyed out** instead of firing a doomed request. **Next and back are Spotify's own skips only** (`next` / `previous`): Curator never starts a playlist, album or radio context and never picks what plays next, so the queue, autoplay and Spotify's recommendations stay exactly as Spotify has them. If Spotify has nothing next (end of queue / context) it says `nothing next - Spotify's queue ends here` and changes nothing. **`▶`** while paused resumes Spotify's own context untouched; with nothing at all to resume it starts Liked Songs so the button is never a dead press (see *How playback and the queue behave* in §4) |
 | **`Up Next... [1/2]`** | the next song plus its queue position: first of two queued, with a small faded cover (`[cd]` in the map). Plain `Up Next...` when nothing is queued. If the now-playing or up-next title approaches the edge of its column, it shortens with `...` and fades into the card instead of clipping |
 | **log** | last commands + results. 5 rows at a time, or up to 99 with **Log**. Wheel scrolls back, `↑`/`↓` recall + scroll. Shares one continuous panel with the input box (no divider line); the panel background fades from the log colour to the input colour across the gap between the two boxes, so they blend instead of meeting at a band, while the input area stays a touch lighter than the log so the two zones still read as separate; the lowest rows fade gently toward the panel (max 50%) as they approach the command line - no row is ever hidden |
 | **input** | type a command and press Enter. `↑`/`↓` walk this session |
@@ -166,6 +166,14 @@ Either phrase works in one breath: `system command play [SONG]` / `hey spotify p
 - Cost: while voice activation is on, the mic listens hands-free and transcribes
   what it hears (locally, via `tiny.en`) to look for the phrase; turn **Mic** off
   for push-to-talk only.
+- **What recognition actually writes still counts as the phrase**: `hey spotifi`,
+  `hey spot if I`, `hey spotiphy`, `a spotify`, `spodify`, `heyspotify`, a clipped
+  ending (`hey spot`) and a clipped start (`spotify play [SONG]` - the first
+  syllable can be trimmed before speech is detected), plus `systems command` /
+  `system comand` / `systemcommand`. A bare `spotify` only counts at the *start*
+  of what was said, so `play spotify wrapped` never activates the mic. While
+  waiting in standby the recognizer is primed with the two wake phrases only (no
+  song titles), so the catchphrase is what it expects to hear.
 
 ---
 
@@ -190,6 +198,37 @@ Either phrase works in one breath: `system command play [SONG]` / `hey spotify p
 **Other** - `repeat on|off|song` · `like this` · `unlike this` ·
 `shuffle on|off` · `what is playing` · `system command` / `hey spotify` (opens the mic) ·
 `stop` / `stop listening` (turns the mic off - not the music) · `commands` · `close`
+
+### How playback and the queue behave
+
+Spotify's own playback is always preferred; Curator only starts something when
+Spotify has nothing to continue with.
+
+- **`play <song>` / `play song <title>` / a song from your library / `play album` /
+  `play artist` / `play <playlist>`**: the track starts inside a **context** - a
+  single song plays as its **album** positioned at that track. (The current
+  desktop Spotify client ignores a bare single-track request: it answers OK but
+  plays nothing and stops what was on.) So after the song the rest of the album
+  carries on, and when the context ends **Spotify's own autoplay** takes over -
+  keep **Settings ▸ Playback ▸ Autoplay** switched on in the Spotify app for it to
+  keep suggesting songs. The album lookup is one `GET /tracks/{id}` per song,
+  cached in `snapshots/album-context.json`.
+- **`play` / `▶` when paused**: a plain resume - Spotify's context, queue and
+  autoplay are untouched. If there is **nothing to resume** (the queue ran out, or
+  the last play was a context-less single track) the log says so and it starts
+  Liked Songs as a real context (`play - nothing was playing, so started liked
+  songs`), or resumes that single track inside its album. Pressing `▶` is never a
+  dead press.
+- **`queue <song>` while something is playing**: queues the song right after the
+  current one (`POST /me/player/queue`), then Spotify goes on with its own context
+  and autoplay. **If nothing is playing** there is no queue to add to, so the song
+  is started (in its album) instead and the log says `nothing was playing - started
+  <song>`; `queue playlist` / `queue artist` / `mix` start the first track and
+  queue the rest behind it the same way.
+- **`next` / `back` / `replay` / `undo`** stay Spotify's own transport. Only when
+  Spotify refuses `previous` (start of a context) does Curator replay the
+  remembered song by URI - now also inside its album, so playback still carries
+  on afterwards.
 
 ### What the new ones do
 
@@ -269,8 +308,8 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py collect` | Refreshes the library snapshot used for matching and mixes |
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
-**Tests:** `py -3 curator\tests\test_voice.py` (63),
-`test_matcher.py` (17), `test_gui_smoke.py` (131), plus `py -3 curator\curator.py selftest`.
+**Tests:** `py -3 curator\tests\test_voice.py` (68),
+`test_matcher.py` (28), `test_gui_smoke.py` (133), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly
