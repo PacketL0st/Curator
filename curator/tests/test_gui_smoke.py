@@ -505,7 +505,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.app.handle("Hey Spotify")               # spoken hands-free, no key held
         self.root.update(); self.app.pump(); self.root.update()
         new = [text.strip() for text, _tag in self.app.feed[before:]]
-        self.assertEqual(new, ["System Command - Listening"])
+        self.assertEqual(new, ["Loop Opened - Listening"])
         self.assertTrue(self.app._wake)
         self.assertEqual(handled, [])
 
@@ -566,7 +566,7 @@ class WindowSmokeTests(unittest.TestCase):
         self.app.handle("system command")
         self.root.update(); self.app.pump(); self.root.update()
         new = [text.strip() for text, _tag in self.app.feed[before:]]
-        self.assertEqual(new, ["System Command - Listening"])
+        self.assertEqual(new, ["Loop Opened - Listening"])
         self.assertTrue(self.app._wake)
 
     def test_window_closes_itself_when_nothing_is_heard(self):
@@ -577,7 +577,9 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertTrue(self.app._voice_on, "standby listening stays on after the window")
         self.assertEqual(self.controls, ["levels", "quiet"],
                          "levels on while the ring shows, quiet (still armed) when it closes")
-        self.assertTrue(any("closed" in text for text, _tag in self.app.feed))
+        self.assertEqual(self.app.feed[-1][0].strip(), gui.LOOP_CLOSED_NOTE)
+        self.assertEqual(gui.LOOP_CLOSED_NOTE, "Loop Closed")
+        self.assertEqual(gui.WAKE_NOTE, "Loop Opened - Listening")
 
     def test_a_heard_request_pushes_the_deadline_out(self):
         original = gui.sc._do

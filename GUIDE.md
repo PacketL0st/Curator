@@ -133,7 +133,7 @@ Curator listens hands-free for two interchangeable phrases - **`system command`*
 it off/on):
 
 ```
-system command          <- heard hands-free: one log row, "System Command - Listening"
+system command          <- heard hands-free: one log row, "Loop Opened - Listening"
 play [SONG]            <- the request, heard hands-free and run as-is
 ```
 
@@ -146,9 +146,8 @@ Either phrase works in one breath: `system command play [SONG]` / `hey spotify p
   (`LISTEN_SECONDS` in `curator_gui.py`). Inside the window whatever you say is the
   request - no catchphrase needed. Each request heard, and speech above the wake
   level, restarts the 15 s so it cannot cut you off mid-request.
-- After **15 s of quiet** the window closes by itself (log: `hands-free input
-  closed - say 'system command' or 'hey spotify' again`) and the mic is back to
-  listening for a wake phrase only.
+- After **15 s of quiet** the window closes by itself (log: `Loop Closed`) and the
+  mic is back to listening for a wake phrase only.
 - Anything heard outside the window that is not a wake phrase is ignored and
   not even written to the log.
 - Saying `system command` or `hey spotify` again inside the window just resets the 15 s. It never

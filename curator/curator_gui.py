@@ -509,7 +509,8 @@ SHELL_PROCESSES = {"explorer.exe", "python.exe", "pythonw.exe", "cmd.exe", "powe
 
 MIC_RETRIES = 6        # auto-recovery attempts before the ring asks for a click
 LISTEN_SECONDS = 15.0  # a wake phrase ("system command"/"hey spotify") opens this long
-WAKE_NOTE = "System Command - Listening"   # the single log row either wake phrase writes
+WAKE_NOTE = "Loop Opened - Listening"     # the single log row either wake phrase writes
+LOOP_CLOSED_NOTE = "Loop Closed"          # ...and the row when the hands-free window times out
 OFFLINE_NOTE = ("Offline - no internet connection. Spotify can still play downloaded "
                 "songs; Curator needs internet to control it")
 FEED_LINES = 5         # rows visible in the merged activity list
@@ -4338,7 +4339,7 @@ class CuratorApp:
                 stripped = parts[1]
                 if not stripped:
                     self.debug("activation phrase: opening the hands-free window")
-                    self.events.put(("wakeup", True))   # one row: "System Command - Listening"
+                    self.events.put(("wakeup", True))   # one row: "Loop Opened - Listening"
                     return
                 phrase = stripped
         elif self._wake:
@@ -4347,7 +4348,7 @@ class CuratorApp:
             if stripped is not None:
                 if not stripped:
                     self.debug("activation phrase again: hands-free window stays open")
-                    self.events.put(("wakeup", True))   # one row: "System Command - Listening"
+                    self.events.put(("wakeup", True))   # one row: "Loop Opened - Listening"
                     return
                 phrase = stripped
         else:
@@ -4358,7 +4359,7 @@ class CuratorApp:
                 return                     # not for the mic: ignored, not even logged
             if not stripped:
                 self.debug("activation phrase: opening the hands-free window")
-                self.events.put(("wakeup", True))   # one row: "System Command - Listening"
+                self.events.put(("wakeup", True))   # one row: "Loop Opened - Listening"
                 return
             phrase = stripped
             activated = True               # "system command <request>": activate as well
@@ -5654,8 +5655,7 @@ class CuratorApp:
             pass
         if (self._wake and not self._holding
                 and time.monotonic() >= self._listen_until):
-            self.set_wake(False, "hands-free input closed - say 'system command' "
-                               "or 'hey spotify' again")
+            self.set_wake(False, LOOP_CLOSED_NOTE)
         self._sync_visibility()          # minimised / restored -> back off / refresh
         if self._debug_on:
             self._debug_drain()          # draw new debug lines on the Tk thread
