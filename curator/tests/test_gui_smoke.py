@@ -2441,6 +2441,26 @@ class SetupWizardTests(unittest.TestCase):
             except tk.TclError:
                 pass
 
+    def test_library_progress_updates_the_step_status(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"no display: {exc}")
+        try:
+            wizard = self.sw.SetupWizard(root, run_mainloop=False)
+            root.geometry(f"+{OFF_X}+{OFF_Y}")
+            wizard.results.put(("collect_progress", True, "Liked songs: 50 / 502"))
+            wizard._poll()
+            self.assertEqual(wizard.step4_status.cget("text"), "Liked songs: 50 / 502")
+            wizard.results.put(("collect", True, ""))
+            wizard._poll()
+            self.assertIn("Library indexed", wizard.step4_status.cget("text"))
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -385,9 +385,13 @@ class SetupWizard:
         self._set_status(self.step4_status, "Reading your library - this can take a minute...", ACCENT)
         out = str(sc.HERE / "snapshots" / "collection.json")
 
+        def report(text: str) -> None:
+            # live progress lines ("Liked songs: 502 / 502", "Playlists 12/45 ...")
+            self.results.put(("collect_progress", True, text.strip()))
+
         def work() -> None:
             try:
-                rc = sc.cmd_collect(argparse.Namespace(out=out), session)
+                rc = sc.cmd_collect(argparse.Namespace(out=out), session, progress=report)
                 self.results.put(("collect", rc == 0, ""))
             except Exception as exc:  # noqa: BLE001
                 self.results.put(("collect", False, str(exc)))
@@ -427,6 +431,8 @@ class SetupWizard:
                         self._set_status(self.step3_status, text, OK)
                     else:
                         self._set_status(self.step3_status, f"Sign-in failed: {detail}", ERR)
+                elif kind == "collect_progress":
+                    self._set_status(self.step4_status, detail, ACCENT)
                 elif kind == "collect":
                     self._collect_busy = False
                     self._refresh()

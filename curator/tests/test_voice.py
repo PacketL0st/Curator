@@ -330,6 +330,48 @@ class KeepAliveTests(unittest.TestCase):
         self.assertTrue(made[0].closed, "the dead socket must not go back in the pool")
 
 
+class PagedTests(unittest.TestCase):
+    """_paged fetches the offset pages in parallel and keeps their order."""
+
+    def test_pages_run_in_parallel_and_keep_order(self):
+        lock = threading.Lock()
+        state = {"active": 0, "peak": 0}
+        calls = []
+
+        class FakeSession:
+            def request(self, method, path, params=None, **kw):
+                with lock:
+                    calls.append(params["offset"])
+                    state["active"] += 1
+                    state["peak"] = max(state["peak"], state["active"])
+                time.sleep(0.03)
+                with lock:
+                    state["active"] -= 1
+                start = params["offset"]
+                end = min(start + params["limit"], 100)
+                return {"items": [{"n": n} for n in range(start, end)], "total": 100}
+
+        seen = []
+        out = sc._paged(FakeSession(), "/x", {"limit": 25},
+                        progress=lambda got, total: seen.append((got, total)))
+        self.assertEqual([row["n"] for row in out], list(range(100)))
+        self.assertEqual(sorted(calls), [0, 25, 50, 75])
+        self.assertGreaterEqual(state["peak"], 2, "pages must be fetched concurrently")
+        self.assertEqual(seen[-1], (100, 100))
+
+    def test_a_failed_page_keeps_the_rest(self):
+        class FlakySession:
+            def request(self, method, path, params=None, **kw):
+                start = params["offset"]
+                if start == 25:
+                    raise sc.SpotifyError("boom", 500)
+                end = min(start + params["limit"], 75)
+                return {"items": [{"n": n} for n in range(start, end)], "total": 75}
+
+        out = sc._paged(FlakySession(), "/x", {"limit": 25})
+        self.assertEqual([row["n"] for row in out], list(range(0, 25)) + list(range(50, 75)))
+
+
 class TokenLockTests(unittest.TestCase):
     """Threads hitting an expired token at once must refresh it exactly once."""
 
