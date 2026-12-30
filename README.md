@@ -341,7 +341,7 @@ py -3 curator\tests\test_gui_smoke.py
 - `selftest`: offline engine checks. `test_matcher` (46): command matching, playback
   parsing, queue, mix dedupe, undo, confirmed writes, like/unlike copies.
   `test_engine` (37): library cache, backup pruning, update/token handling, privacy
-  and the command reference. `test_gui_smoke` (109): the real Tk window, panels,
+  and the command reference. `test_gui_smoke` (110): the real Tk window, panels,
   editor, wizard, log rows, the fade-in launch and the tray.
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
   every window off-screen before it is first shown, so a test run never opens a

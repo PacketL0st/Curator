@@ -732,10 +732,11 @@ def _draw_icon(d, icon: str, colour: str, cutout: str, cx: float, cy: float,
 
     The artwork follows the Spotify player: a solid disc with a cut-out triangle
     for play (cut-out bars for pause), a bar + triangle for back / next, two
-    crossing arrows for shuffle and a looped arrow for repeat (a small 1 inside
-    it for repeat-one). Coordinates are design pixels for the 18 px button row,
-    relative to the button centre; `u` is how many real (supersampled) pixels one
-    design pixel is. `cutout` is the button face the play/pause disc is cut with.
+    crossing arrows for shuffle, a looped arrow for repeat (a small 1 inside
+    it for repeat-one) and a toothed gear for the Settings cog. Coordinates are
+    design pixels for the 18 px button row, relative to the button centre; `u`
+    is how many real (supersampled) pixels one design pixel is. `cutout` is the
+    button face the play/pause disc is cut with.
     """
     def pt(x, y):
         return (cx + x * u, cy + y * u)
@@ -767,6 +768,20 @@ def _draw_icon(d, icon: str, colour: str, cutout: str, cx: float, cy: float,
         for yy in (-4.0, 4.0):
             bar([(-5.9, -yy), (-3.6, -yy), (0.9, yy), (3.0, yy)], 1.45)
             d.polygon([pt(6.3, yy), pt(3.1, yy - 2.5), pt(3.1, yy + 2.5)], fill=colour)
+    elif icon == "cog":
+        # Settings gear: a thick round body with 8 flat-topped teeth and a round
+        # hole. Drawn here (not on a Tk canvas) so the teeth are supersampled and
+        # LANCZOS-scaled like the transport glyphs instead of pixel-stepped.
+        body_r, hole_r = 4.45, 2.0
+        tooth_half, tooth_r0, tooth_r1 = 1.1, 3.6, 6.0
+        for step in range(8):
+            ang = math.radians(step * 45.0)
+            ca, sa = math.cos(ang), math.sin(ang)
+            d.polygon([pt(x * ca - y * sa, x * sa + y * ca) for x, y in (
+                (tooth_r0, -tooth_half), (tooth_r1, -tooth_half),
+                (tooth_r1, tooth_half), (tooth_r0, tooth_half))], fill=colour)
+        d.ellipse([pt(-body_r, -body_r), pt(body_r, body_r)], fill=colour)
+        d.ellipse([pt(-hole_r, -hole_r), pt(hole_r, hole_r)], fill=(0, 0, 0, 0))
     else:                                   # repeat / repeat-one
         d.rounded_rectangle([pt(-6.4, -5.2), pt(6.4, 3.4)], radius=2.6 * u,
                             outline=colour, width=stroke(1.7))
@@ -812,10 +827,10 @@ class IconButton(tk.Canvas):
     """Flat button that draws its own icon, centred by geometry, not font metrics.
 
     Text glyphs sit wherever the font decides, which is why the old transport
-    arrows looked off-centre. Every transport icon is rendered with PIL at 4x and
-    scaled down (render_icon), so the disc, triangles and arrows are smooth
-    instead of Tk's pixel-stepped polygons; the cog keeps its Tk drawing. Without
-    PIL the canvas primitives (with the NUDGE table) are the fallback.
+    arrows looked off-centre. Every icon - the transport glyphs and the Settings
+    cog - is rendered with PIL at 4x and scaled down (render_icon), so the disc,
+    triangles, arrows and gear are smooth instead of Tk's pixel-stepped polygons.
+    Without PIL the canvas primitives (with the NUDGE table) are the fallback.
     """
 
     WIDTH, HEIGHT = 26, 18
@@ -888,19 +903,18 @@ class IconButton(tk.Canvas):
         self.delete("all")
         dy = 1 if self._pressed else 0      # the icon sinks a pixel while held
         colour = self._colour()
-        if self.icon != "cog":
-            try:
-                self._photo = icon_photo(self.icon, colour, shown,
-                                         self.WIDTH, self.HEIGHT, self)
-                self.create_image(self.WIDTH // 2, self.HEIGHT // 2 + dy,
-                                  image=self._photo)
-                return
-            except Exception:  # noqa: BLE001 - no PIL: fall back to canvas shapes
-                pass
+        try:
+            self._photo = icon_photo(self.icon, colour, shown,
+                                     self.WIDTH, self.HEIGHT, self)
+            self.create_image(self.WIDTH // 2, self.HEIGHT // 2 + dy,
+                              image=self._photo)
+            return
+        except Exception:  # noqa: BLE001 - no PIL: fall back to canvas shapes
+            pass
         self._draw_fallback(colour, dy)
 
     def _draw_fallback(self, colour: str, dy: int) -> None:
-        """Canvas-drawn icons: the cog, and every icon when PIL is missing."""
+        """Canvas-drawn icons when PIL is missing (including the Settings gear)."""
         ox, oy = self.NUDGE.get(self.icon, (0, 0))
         cx, cy = self.WIDTH // 2 + ox, self.HEIGHT // 2 + oy
         if self.icon == "prev":

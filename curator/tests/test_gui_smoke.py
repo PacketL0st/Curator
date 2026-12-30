@@ -2155,6 +2155,22 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(cog.command.__name__, "open_settings")
         self.assertIs(cog.command.__self__, self.app, "the cog opens this app's Settings")
 
+    def test_cog_is_a_rendered_gear_with_a_centred_hole(self):
+        """The Settings gear is a rendered image like the transport glyphs (not
+        Tk canvas lines): symmetric, fits the button, with a cut-out centre."""
+        img = gui.render_icon("cog", "#FFFFFF", "#000000", 26, 18)
+        alpha = img.getchannel("A")
+        box = alpha.point(lambda v: 255 if v > 40 else 0).getbbox()
+        self.assertIsNotNone(box)
+        left, top, right, bottom = box
+        self.assertAlmostEqual((left + right) / 2, 26 / 2, delta=0.75)
+        self.assertAlmostEqual((top + bottom) / 2, 18 / 2, delta=0.75)
+        self.assertLessEqual(right - left, 14, "no larger than the transport glyphs")
+        self.assertLessEqual(bottom - top, 14)
+        self.assertLess(alpha.getpixel((13, 9)), 20, "the centre hole is transparent")
+        self.assertGreater(alpha.getpixel((12, 3)), 200, "the top tooth is solid white")
+        self.assertGreater(alpha.getpixel((12, 14)), 200, "the bottom tooth is solid too")
+
     def test_player_ends_under_the_bar_and_the_toolbar_sits_below_untouched(self):
         """The card holds only the player; the button bar is its own panel below."""
         self.root.update()

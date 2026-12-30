@@ -214,7 +214,7 @@ typed command -> matcher -> Spotify Web API (kept-alive HTTPS connection)
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_matcher.py` (46),
-`test_engine.py` (37), `test_gui_smoke.py` (109), plus `py -3 curator\curator.py selftest`.
+`test_engine.py` (37), `test_gui_smoke.py` (110), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly
