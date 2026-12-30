@@ -63,7 +63,7 @@ class QuotaLockTests(unittest.TestCase):
 
     def test_medium_retry_after_is_treated_as_a_lock_too(self):
         # 15 s used to sleep and retry up to four times (~60 s hang) before
-        # failing; a voice command must get the wait immediately instead.
+        # failing; a command must get the wait immediately instead.
         calls = []
         session = self.make_session()
         body = (b'{"error": {"status": 429, "message": "Too many requests", '
