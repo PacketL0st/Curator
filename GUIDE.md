@@ -219,15 +219,18 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 - **Matching**: `_match_phrase` finds the intent anywhere in the sentence, and for
   explicit `play/queue` requests falls back to the nearest library title
   ("with it" -> *Worth It*).
-- **Polling (adaptive)**: a command, a player button, a track change or the launch
-  opens a **30 s fast window** (0.8 s while playing, 2 s paused); once it lapses
-  the poller settles to **2.5 s** until the next activity opens a new fast window.
-  That is ~60% fewer API calls than the old fixed 0.8 s cadence, so the Spotify
-  quota lasts far longer. Any command still wakes the poller at once, so the card
-  updates in ~0.3 s; 5 s after an error. Queue reads get a 3 s settle window so a
-  just-queued song appears immediately. While paused the queue is only re-read
-  every 45 s (rather than every 10 s while playing); a pause also stops the
-  progress bar repaint.
+- **Polling (adaptive, backs off when idle)**: a command, a player button, a track
+  change or the launch opens a **30 s fast window** (0.8 s while playing, 2 s
+  paused); once it lapses the poller settles to **2.5 s** while a track plays on
+  screen. When the curator is not in use it slows right down: **12 s** when the
+  card is visible but paused or nothing is playing (`POLL_IDLE`), **8 s** while
+  minimised or tray-only and playing (`POLL_HIDDEN_PLAYING`), and **30 s** while
+  minimised/tray-only and paused or empty (`POLL_HIDDEN_PAUSED`). The queue is
+  only read when the card can show it (10 s playing, 45 s paused), never while
+  hidden or nothing plays. Restoring the minimised window refreshes at once, and
+  any command still wakes the poller, so the card updates in ~0.3 s; 5 s after
+  an error. Queue reads get a 3 s settle window so a just-queued song appears
+  immediately. A pause also stops the progress bar repaint.
 - **Quota lock**: a 429 asking for more than 30 s (`Retry-After`, Spotify's
   `QUOTA_EXCEEDED`) is stored as a deadline and not retried - every request fails
   at once with `Spotify rate limit: too many requests - try again in 7 h 27 min`
@@ -251,7 +254,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (55),
-`test_matcher.py` (8), `test_gui_smoke.py` (97), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (8), `test_gui_smoke.py` (101), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly
@@ -286,7 +289,7 @@ puts the windows back on your desktop when deliberately working on visuals).
 | Nothing happens on numpad Enter | click the Curator window first (the hook ignores other apps) |
 | Says "heard nothing" | you released before speaking, or the mic is muted in Windows |
 | `py ...` says "Python was not found" | use `py -3` - bare `py` with a script argument hits the Microsoft Store stub on some PCs |
-| Command runs but the card lags | it should not - a command wakes the poller straight away; between commands it settles to 2.5 s (fast 0.8 s for 30 s after any command, player button or track change). Check `doctor` if it still lags |
+| Command runs but the card lags | it should not - a command wakes the poller straight away; between commands it settles to 2.5 s while playing (12 s paused/empty; slower still when minimised) and goes fast (0.8 s for 30 s) after any command, player button, track change or restoring the window. Check `doctor` if it still lags |
 | Wrong song plays | say the artist too (`play worth it corbin`), or add it to a playlist (library wins) |
 | `Up Next` says "Queue Empty" | nothing is queued and nothing follows (single track, no playlist) |
 | `back` / `prev` errors or does nothing | Spotify refuses `previous` at the start of a playlist, so the app replays the song it saw you on before, by URI. If it says nothing to go back to, there is no earlier song this session |

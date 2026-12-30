@@ -938,6 +938,94 @@ class WindowSmokeTests(unittest.TestCase):
                          "a track change opens a fresh fast window")
         self.assertGreater(gui.POLL_SLOW, gui.POLL_PLAYING)
 
+    def test_polling_backs_off_when_paused_or_nothing_is_playing(self):
+        self.app._hidden = False
+        self.app._fast_until = time.monotonic() - 1
+        self.app._playing = True
+        self.assertEqual(self.app.poll_interval(), gui.POLL_SLOW)
+        self.app._playing = False
+        self.assertEqual(self.app.poll_interval(), gui.POLL_IDLE,
+                         "a paused or empty player has nothing to keep fresh")
+        self.app.refresh_now(queue=False)               # activity still goes fast
+        self.assertEqual(self.app.poll_interval(), gui.POLL_PAUSED)
+        self.assertGreater(gui.POLL_IDLE, gui.POLL_SLOW)
+
+    def test_hidden_window_polls_slowly_and_skips_the_queue(self):
+        state = {"item": {"name": "Now", "uri": "spotify:track:now", "id": "now",
+                          "duration_ms": 1000, "artists": [{"name": "A"}],
+                          "album": {"images": []}},
+                 "progress_ms": 10, "is_playing": True}
+        calls: list[str] = []
+        old_request = self.app.session.request
+        old_hidden = self.app._hidden
+        old_fast = self.app._fast_until
+        try:
+            self.app.session.request = lambda method, path, **kw: (
+                calls.append(path) or (state if path == "/me/player" else {"queue": []}))
+            self.app._hidden = True
+            self.app._fast_until = time.monotonic() + gui.POLL_FAST_WINDOW
+            self.app._playing = True
+            self.assertEqual(self.app.poll_interval(), gui.POLL_HIDDEN_PLAYING,
+                             "a hidden card does not pay for the fast window")
+            self.app._playing = False
+            self.assertEqual(self.app.poll_interval(), gui.POLL_HIDDEN_PAUSED)
+            self.app._playing = True
+            self.app._queue_at = 0.0
+            self.app._queue_track = None
+            self.app.poll_player(once=True)
+            self.assertEqual(calls.count("/me/player/queue"), 0,
+                             "no queue read while nothing can see it")
+        finally:
+            self.app.session.request = old_request
+            self.app._hidden = old_hidden
+            self.app._fast_until = old_fast
+
+    def test_nothing_playing_skips_queue_reads(self):
+        state = {"item": None, "progress_ms": 0, "is_playing": False}
+        calls: list[str] = []
+        old_request = self.app.session.request
+        old_hidden = self.app._hidden
+        old_at, old_track = self.app._queue_at, self.app._queue_track
+        try:
+            self.app.session.request = lambda method, path, **kw: (
+                calls.append(path) or (state if path == "/me/player" else {"queue": []}))
+            self.app._hidden = False
+            self.app._queue_at = 0.0
+            self.app._queue_track = "old"
+            self.app.poll_player(once=True)
+            self.assertEqual(calls.count("/me/player/queue"), 0,
+                             "no queue read when no track is playing")
+            self.assertIsNone(self.app._queue_track)
+        finally:
+            self.app.session.request = old_request
+            self.app._hidden = old_hidden
+            self.app._queue_at, self.app._queue_track = old_at, old_track
+
+    def test_restoring_the_window_from_minimised_refreshes_at_once(self):
+        old_state = self.app.root.state
+        old_fast = self.app._fast_until
+        old_hidden = self.app._hidden
+        try:
+            self.app._hidden = False
+            self.app._fast_until = time.monotonic() - 1
+            self.app.root.state = lambda: "iconic"
+            self.app._sync_visibility()
+            self.assertTrue(self.app._hidden)
+            self.assertLess(self.app._fast_until, time.monotonic(),
+                            "minimising does not open a fast window")
+            self.app.root.state = lambda: "normal"
+            self.app._poll_now.clear()
+            self.app._queue_at = time.monotonic()
+            self.app._sync_visibility()
+            self.assertFalse(self.app._hidden)
+            self.assertTrue(self.app._poll_now.is_set(), "restoring wakes the poller")
+            self.assertGreater(self.app._fast_until, time.monotonic())
+            self.assertEqual(self.app._queue_at, 0.0, "and re-reads the queue")
+        finally:
+            self.app.root.state = old_state
+            self.app._hidden = old_hidden
+            self.app._fast_until = old_fast
+
     def test_debug_on_startup_setting_is_saved_by_apply(self):
         saved: dict = {}
         old_load, old_save = gui.sc.load_config, gui.sc.save_config

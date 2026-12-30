@@ -413,7 +413,10 @@ MIN_W, MIN_H = 420, 200          # smallest window that still lays out cleanly
 # the launch itself opens a fast window, then the poller settles to POLL_SLOW.
 POLL_PLAYING = 0.8               # seconds between /me/player polls while playing, fast window
 POLL_PAUSED = 2.0                # ...while paused, fast window
-POLL_SLOW = 2.5                  # steady state once the fast window has lapsed
+POLL_SLOW = 2.5                  # visible + playing, once the fast window has lapsed
+POLL_IDLE = 12.0                 # visible but paused / nothing playing: nothing moves
+POLL_HIDDEN_PLAYING = 8.0        # minimised or tray-only: the card is not on screen
+POLL_HIDDEN_PAUSED = 30.0        # ...and nothing is playing either
 POLL_FAST_WINDOW = 30.0          # a command / track change / launch stays fast this long
 POLL_BACKOFF = 5.0               # ...after an error (offline / rate limited)
 POLL_QUEUE = 10.0                # up-next refresh cadence while playing (one extra call each)
@@ -2043,6 +2046,9 @@ class CuratorApp:
         self._queue_dirty = 0.0      # re-fetch the queue every poll until this time
         self._poll_now = threading.Event()   # wake the poller after a command
         self._fast_until = time.monotonic() + POLL_FAST_WINDOW   # launch starts fast
+        # No card on screen: minimised (updated by _sync_visibility on the Tk
+        # thread) or tray-only (never visible). Read from the poller thread.
+        self._hidden = self.headless
         self._queue_track = None
         self._next_art_url = None
         self.next_art_img = None
@@ -3057,7 +3063,9 @@ class CuratorApp:
                    f"mic_ready={self._mic_ready} hands_free={self._wake} "
                    f"polls {POLL_PLAYING}s/{POLL_PAUSED}s playing/paused for "
                    f"{POLL_FAST_WINDOW:.0f}s after a command or track change, else "
-                   f"{POLL_SLOW}s; {POLL_BACKOFF}s after an error; "
+                   f"{POLL_SLOW}s playing / {POLL_IDLE}s idle; hidden "
+                   f"{POLL_HIDDEN_PLAYING}s/{POLL_HIDDEN_PAUSED}s; "
+                   f"{POLL_BACKOFF}s after an error; "
                    f"hands-free window {LISTEN_SECONDS:.0f} s")
         self._open_debug_window()
 
@@ -5281,9 +5289,21 @@ class CuratorApp:
         self._poll_now.set()
 
     def poll_interval(self) -> float:
-        """Seconds to the next poll: fast inside a fast window, slow once settled."""
+        """Seconds to the next poll: fast inside a fast window, slow once settled.
+
+        A hidden card (minimised or tray-only) never pays for the fast window -
+        nothing is on screen to keep fresh, and refresh_now still wakes the
+        poller the instant a command needs it. With the card visible, a paused
+        or empty player backs off to POLL_IDLE because nothing on it can move
+        until something plays again (and playing is caught by the next poll or
+        at once by any command / button / restore).
+        """
+        if self._hidden:
+            return POLL_HIDDEN_PLAYING if self._playing else POLL_HIDDEN_PAUSED
         if time.monotonic() < self._fast_until:
             return POLL_PLAYING if self._playing else POLL_PAUSED
+        if not self._playing:
+            return POLL_IDLE
         return POLL_SLOW
 
     def poll_player(self, once: bool = False) -> None:
@@ -5316,7 +5336,7 @@ class CuratorApp:
                     "uri": item.get("uri") or "",
                     "art": best_art(images, self._art_px),
                 }))
-                # Up next costs one extra call per 20 s (or a track change), not
+                # Up next costs one extra call per 10 s (or a track change), not
                 # one per poll - /me/player itself does not carry the queue.
                 track_id = item.get("id")
                 # paused: the queue can only change by an action here, which sets
@@ -5324,7 +5344,12 @@ class CuratorApp:
                 every = POLL_QUEUE if self._playing else POLL_QUEUE_PAUSED
                 stale = (time.monotonic() - self._queue_at > every
                          or time.monotonic() < self._queue_dirty)
-                if stale or track_id != self._queue_track:
+                # Up next is only ever painted on the card: a hidden card skips
+                # the read (restoring it calls refresh_now), and with no track
+                # playing there is no queue to preview.
+                if not item:
+                    self._queue_track = None
+                elif not self._hidden and (stale or track_id != self._queue_track):
                     self._queue_at = time.monotonic()
                     self._queue_track = track_id
                     queue_state = self.session.request("GET", "/me/player/queue") or {}
@@ -5427,9 +5452,31 @@ class CuratorApp:
         if (self._wake and not self._holding
                 and time.monotonic() >= self._listen_until):
             self.set_wake(False, "hands-free input closed - say 'system command' again")
+        self._sync_visibility()          # minimised / restored -> back off / refresh
         if self._debug_on:
             self._debug_drain()          # draw new debug lines on the Tk thread
             self._debug_tick()           # countdown while listening, else heartbeat
+
+    def _sync_visibility(self) -> None:
+        """Mirror the window's minimised state for the poller (Tk thread only).
+
+        Tk must not be asked for window state from the poller thread, so pump()
+        keeps this cached flag fresh; restoring the window refreshes at once so
+        the card is never stale when it comes back.
+        """
+        if self.headless:
+            return
+        try:
+            hidden = self.root.state() == "iconic"
+        except tk.TclError:
+            return
+        if hidden == self._hidden:
+            return
+        self._hidden = hidden
+        self.debug(f"window {'minimised' if hidden else 'restored'}: "
+                   f"{'polling backs off' if hidden else 'refreshing now'}")
+        if not hidden:
+            self.refresh_now()
 
     def _hotwords(self) -> str:
         """Titles fed to the recognizer so it hears song names correctly.
