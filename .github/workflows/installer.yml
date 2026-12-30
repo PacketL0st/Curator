@@ -1,0 +1,86 @@
+name: installer
+
+# Builds Curator-Setup-<version>.exe with Inno Setup.
+#   - run by hand (Actions -> installer -> Run workflow): artifact only
+#   - push a tag like v1.1.0: artifact + attached to a GitHub Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read VERSION
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          if (-not $v) { throw "VERSION file is empty" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe (Inno Setup) not found" }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "installer\curator.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Get-ChildItem "installer\Output" | Select-Object Name, Length
+
+      - name: Smoke test - silent install, check files, silent uninstall
+        shell: pwsh
+        run: |
+          $setup = "installer\Output\Curator-Setup-${{ steps.version.outputs.version }}.exe"
+          $dir = Join-Path $env:RUNNER_TEMP "CuratorInstallTest"
+          $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir"
+          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
+          foreach ($f in @("curator\curator_gui.py", "curator\setup_wizard.py", "curator\config.example.json", "install.ps1", "VERSION")) {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
+          }
+          if (Test-Path (Join-Path $dir "curator\config.json")) { throw "installer must not ship a config.json" }
+          $u = Start-Process -FilePath (Join-Path $dir "unins000.exe") -Wait -PassThru -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"
+          if ($u.ExitCode -ne 0) { throw "uninstaller exited $($u.ExitCode)" }
+          for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $dir "curator\curator_gui.py")); $i++) {
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path (Join-Path $dir "curator\curator_gui.py")) { throw "uninstall left app files behind" }
+
+      - name: Upload the installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Curator-Setup-${{ steps.version.outputs.version }}
+          path: installer/Output/*.exe
+          if-no-files-found: error
+
+      - name: Attach the installer to the GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $file = "installer\Output\Curator-Setup-${{ steps.version.outputs.version }}.exe"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $file --title "Curator $tag" --generate-notes
+          } else {
+            gh release upload $tag $file --clobber
+          }

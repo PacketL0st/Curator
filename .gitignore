@@ -4,3 +4,9 @@ theme-previews/
 *.zip
 **/__pycache__/
 *.pyc
+
+# bootstrap / installer local state
+.venv/
+install.log
+Curator.lnk
+installer/Output/

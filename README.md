@@ -45,6 +45,21 @@ other personal input (stats.fm, cloud speech, Toastify, hold key, ...) is option
 off by default. Full checklist of what is required, what is optional, and what stays on
 your machine: **[SETUP.md](SETUP.md)**.
 
+### Easiest way (no Python knowledge needed)
+
+- **Installer:** download `Curator-Setup-<version>.exe` from
+  [Releases](https://github.com/PacketL0st/Curator/releases) and run it. It installs
+  Curator for your user (no admin prompt), sets up Python + the packages once (needs
+  internet; about 2 minutes), makes Start Menu and desktop shortcuts and starts Curator.
+- **From the folder:** download the repo, then double-click **`install.bat`**. It does
+  the same preparation in place (installs Python 3.12 with winget if one is missing),
+  makes shortcuts and starts Curator. Re-running it is safe - it only updates.
+
+Either way Curator then opens its **first-run wizard**: create your Spotify app, paste
+its Client ID, sign in, optionally index your library - about 3 minutes in one window.
+
+### Manual setup (if you prefer doing it yourself)
+
 1. **Install the dependencies**
 
    ```

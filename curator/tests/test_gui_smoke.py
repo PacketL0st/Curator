@@ -2346,5 +2346,101 @@ class WindowSmokeTests(unittest.TestCase):
         self.app.close_editor()
 
 
+class SetupWizardTests(unittest.TestCase):
+    """First-run wizard: Client ID validation/save, login gate, Finish gate."""
+
+    GOOD = "0123456789abcdef0123456789abcdef"
+
+    def setUp(self):
+        import setup_wizard
+        self.sw = setup_wizard
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_config = gui.sc.CONFIG_PATH
+        self._old_token = gui.sc.TOKEN_PATH
+        self._old_legacy = gui.sc.LEGACY_TOKEN_PATH
+        tmp = Path(self._tmp.name)
+        gui.sc.CONFIG_PATH = tmp / "config.json"
+        gui.sc.TOKEN_PATH = tmp / ".curator_token.json"
+        gui.sc.LEGACY_TOKEN_PATH = tmp / ".spotify_token.json"
+
+    def tearDown(self):
+        gui.sc.CONFIG_PATH = self._old_config
+        gui.sc.TOKEN_PATH = self._old_token
+        gui.sc.LEGACY_TOKEN_PATH = self._old_legacy
+        self._tmp.cleanup()
+
+    def _write_token(self):
+        gui.sc.TOKEN_PATH.write_text(json.dumps(
+            {"access_token": "a", "refresh_token": "r",
+             "expires_at": time.time() + 3600}), encoding="utf-8")
+
+    def test_needs_setup_reports_config_then_login_then_none(self):
+        self.assertEqual(self.sw.needs_setup(), "config")
+        self.sw.save_client_id(self.GOOD)
+        self.assertEqual(self.sw.needs_setup(), "login")
+        self._write_token()
+        self.assertIsNone(self.sw.needs_setup())
+
+    def test_save_keeps_existing_settings_and_normalises_the_id(self):
+        gui.sc.CONFIG_PATH.write_text(json.dumps(
+            {"client_id": "PASTE_YOUR_CURATOR_CLIENT_ID_HERE", "statsfm_user": "[USER]",
+             "mic_device": 3}), encoding="utf-8")
+        saved = self.sw.save_client_id("  " + self.GOOD.upper() + "  ")
+        data = json.loads(gui.sc.CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(saved, self.GOOD)
+        self.assertEqual(data["client_id"], self.GOOD)
+        self.assertEqual(data["statsfm_user"], "[USER]")
+        self.assertEqual(data["mic_device"], 3)
+
+    def test_broken_config_is_kept_aside_then_replaced(self):
+        gui.sc.CONFIG_PATH.write_text("{broken", encoding="utf-8")
+        self.sw.save_client_id(self.GOOD)
+        broken = gui.sc.CONFIG_PATH.with_name("config.json.broken")
+        self.assertTrue(broken.exists())
+        self.assertEqual(broken.read_text(encoding="utf-8"), "{broken")
+        data = json.loads(gui.sc.CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(data["client_id"], self.GOOD)
+
+    def test_window_walks_the_steps_and_unlocks_finish(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"no display: {exc}")
+        try:
+            wizard = self.sw.SetupWizard(root, run_mainloop=False)
+            root.geometry(f"+{OFF_X}+{OFF_Y}")     # parked off-screen before its first map
+            root.update_idletasks()
+            self.assertEqual(str(wizard.finish_btn.cget("state")), "disabled",
+                             "Finish must wait for the Client ID and the sign-in")
+
+            wizard.entry.delete(0, "end")
+            wizard.entry.insert(0, "not-a-client-id")
+            wizard._save_client()
+            self.assertEqual(wizard.step2_status.cget("fg"), self.sw.ERR)
+            self.assertFalse(gui.sc.CONFIG_PATH.exists(), "a bad id must not be saved")
+
+            wizard.entry.delete(0, "end")
+            wizard.entry.insert(0, self.GOOD)
+            wizard._save_client()
+            self.assertEqual(wizard.step2_status.cget("fg"), self.sw.OK)
+            self.assertTrue(gui.sc.CONFIG_PATH.exists())
+            self.assertEqual(str(wizard.finish_btn.cget("state")), "disabled",
+                             "still needs the sign-in")
+
+            self._write_token()
+            wizard._refresh()
+            self.assertEqual(str(wizard.finish_btn.cget("state")), "normal")
+            self.assertEqual(str(wizard.signin_btn.cget("state")), "disabled",
+                             "already signed in: nothing left to do")
+
+            wizard._finish()
+            self.assertTrue(wizard.done)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -31,12 +31,14 @@ DEFAULT_OUT = Path.home() / "Curator-Clean"
 
 # Never copied (checked on the relative path, posix style).
 SKIP_DIR_NAMES = {".git", "__pycache__", ".pytest_cache", ".ruff_cache", "theme-previews",
-                  "node_modules", "backups", "snapshots"}
-SKIP_DIR_PREFIXES = ("curator/tools",)
+                  "node_modules", "backups", "snapshots", ".venv"}
+SKIP_DIR_PREFIXES = ("curator/tools", "installer/Output")
 SKIP_FILES = {
     "AGENT_NOTES.md",
     "curator/config.json",
     "curator/toastify-watch.ps1",
+    "Curator.lnk",
+    "install.log",
     MARKER,
 }
 SKIP_SUFFIXES = (".pyc", ".pyo", ".zip")

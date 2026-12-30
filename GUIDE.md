@@ -13,6 +13,9 @@ release. It also types, shows your library stats, and builds playlists.
 **Start it:** the taskbar shortcut (Spotify -> Toastify -> Curator).
 **Talk to it:** **hold numpad Enter**, speak, **release**.
 **Type to it:** click the `> ` box, type, press Enter.
+**First time:** run the installer (`Curator-Setup-<version>.exe` from Releases) or
+`install.bat` in the repo folder. Curator then opens its **setup wizard** by itself:
+create a Spotify app -> paste the Client ID -> sign in -> optional library index.
 
 ---
 
@@ -265,7 +268,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (61),
-`test_matcher.py` (17), `test_gui_smoke.py` (126), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (17), `test_gui_smoke.py` (130), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly

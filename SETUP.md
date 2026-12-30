@@ -6,6 +6,15 @@ Run `py -3 curator.py doctor` at any time to see the live state of all of it.
 
 The **Owner status** column is for this PC: what `w0kes` already has configured.
 
+## Fastest path
+
+- **Installer:** run `Curator-Setup-<version>.exe` from GitHub Releases (per-user install,
+  no admin prompt; sets up Python + the packages once).
+- **Or from the repo folder:** double-click `install.bat` (installs Python 3.12 with
+  winget when missing, creates `.venv`, installs the packages, makes shortcuts).
+- Either way the app's **first-run wizard** opens by itself: it collects the Client ID
+  (required), signs you in (required) and offers the library index (optional).
+
 ## Required
 
 | Integration | What you need | Where it goes | Verify | Owner status |
@@ -60,13 +69,15 @@ repo by the owner's decision — used by the window, the shortcut and the docs.
 
 ## What a fresh user has to do (short version)
 
-1. `py -3 -m pip install --no-deps faster-whisper==1.2.1` then `py -3 -m pip install -r requirements.txt`
-   (skips faster-whisper's onnxruntime dependency - ~52 MB only used for its
-   optional voice-activity filter, which Curator never turns on)
-2. Create the Spotify app, copy `config.example.json` to `config.json`, paste the Client ID
-3. `py -3 curator.py login`
-4. `py -3 curator.py collect` (recommended)
-5. `py -3 curator\curator_gui.py`
+1. Run `install.bat` (or the Curator installer): Python, a private `.venv`, the packages,
+   the shortcuts and `curator\config.json` are prepared for you
+2. In the first-run wizard: create the Spotify app, copy its Client ID, sign in
+3. Optional in the same wizard: Build the library index (or `py -3 curator.py collect` later)
+
+Manual equivalent: `py -3 -m pip install --no-deps faster-whisper==1.2.1` then
+`py -3 -m pip install -r requirements.txt`, copy `config.example.json` to `config.json`,
+paste the Client ID, `py -3 curator.py login`, `py -3 curator.py collect` (recommended),
+`py -3 curator\curator_gui.py`.
 
 Everything else (mic, hold key, stats.fm, cloud STT, Toastify, shortcut, scheduled sync)
 is optional - see the tables above.

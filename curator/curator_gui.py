@@ -46,6 +46,7 @@ from tkinter import font as tkfont  # noqa: E402
 from tkinter import messagebox  # noqa: E402
 
 import curator as sc  # noqa: E402
+import setup_wizard  # noqa: E402
 
 #: The hands-free catchphrases: "system command" and "hey spotify" are
 #: interchangeable. One pattern in the engine (sc.WAKE_RE), shared here.
@@ -5984,6 +5985,11 @@ def _run() -> int:
     set_app_id()                           # before Tk: the taskbar button uses this
     if not close_other_instances():        # only one curator at a time
         return 0
+    if setup_wizard.needs_setup():
+        # First run (no Client ID) or no saved login yet: the wizard collects the
+        # Client ID, signs in and offers the library index. Closing it quits.
+        if not setup_wizard.run_setup():
+            return 0
     previous = previous_window()           # captured before Tk maps anything
     # Headless (tray-only, voice commands): --headless, or Settings > headless.
     headless = "--headless" in sys.argv[1:]
