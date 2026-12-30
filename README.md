@@ -143,8 +143,9 @@ hover tooltip. **Apply** writes `config.json` and restarts the listener.
   to be deleted by hand in Spotify.
 - **No clear-queue API.** `clear queue` has to skip through the queue, which also
   moves playback forward.
-- **Autoplay recommendations are not in the API.** With an empty queue, `next`
-  continues the current album instead.
+- **Autoplay recommendations are not in the API.** Curator never overrides
+  Spotify's queue or autoplay: `next` is only Spotify's own skip. If Spotify has
+  nothing next, Curator says so and changes nothing.
 - **A device must be active.** Keep Spotify open on the machine for transport
   commands.
 

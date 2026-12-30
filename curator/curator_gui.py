@@ -3568,7 +3568,16 @@ class CuratorApp:
                      if uri and uri != current), "")
 
     def playback(self, action: str) -> None:
-        """Run a player action off the UI thread; the API call takes ~0.3 s."""
+        """Run a player action off the UI thread; the API call takes ~0.3 s.
+
+        `next`, `prev` and `replay` call Spotify's OWN transport first
+        (`/me/player/next`, `/me/player/previous`, then a seek), so the current
+        context - playlist, album, radio, autoplay - and everything queued stay
+        exactly as Spotify has them. The Curator never substitutes its own pick
+        for what Spotify would play next. Only when Spotify refuses `previous`
+        (403 at the start of a context) do `prev`/`replay` fall back to
+        replaying the remembered song by URI.
+        """
         # Asking to pause what is already paused (or play what is already playing)
         # was a pointless call that Spotify sometimes refuses - answer it locally.
         if action == "play" and self._playing:
@@ -3578,29 +3587,13 @@ class CuratorApp:
             self.events.put(("info", "already paused"))
             return
         snap = self._snap()                    # what `undo` will put back
-        if action == "prev":
-            previous = self.remembered_previous()
-            if previous:                       # Spotify refuses `previous` here
-                self.play_uri(previous, "back to the earlier song", undo_uri=snap["uri"])
-                return
-        if action == "replay":
-            previous = self.remembered_previous()
-            if previous:                       # the last song, played from its start
-                title = next((t for uri, t in reversed(self._track_history)
-                              if uri == previous and t), "")
-                self.play_uri(previous,
-                              f"replaying {title}" if title else "replaying the last song",
-                              undo_uri=snap["uri"])
-                return
-            # nothing earlier this session: the generic path below (`_do`) restarts
-            # the song that is playing instead.
+        previous = self.remembered_previous()
         before = (self._track_state or {}).get("uri") or ""
+        moved = {"ok": False}
 
         def run() -> None:
             try:
-                result = sc._do(action, self.session)
-                self._record_do_undo(action, snap)   # only once Spotify accepted it
-                self.events.put(("ok", result))
+                self._perform(action, snap, previous, moved)
             except sc.SpotifyError as exc:
                 self.events.put(("err", self.friendly_error(action, exc)))
             except sc.PlanError as exc:
@@ -3610,26 +3603,62 @@ class CuratorApp:
 
         threading.Thread(target=run, daemon=True).start()
         if action in ("next", "prev"):
-            self.root.after(1500, lambda: self._explain_no_change(action, before))
+            self.root.after(1500,
+                            lambda: self._explain_no_change(action, before, moved))
 
-    def play_uri(self, uri: str, message: str, undo_uri: str | None = None) -> None:
-        """Play one track by URI in a worker thread (used as the 'go back' fallback).
+    def _perform(self, action: str, snap: dict, previous: str, moved: dict) -> None:
+        """Worker half of playback(): Spotify's own call first, fallback last.
+
+        `prev` and `replay` go through Spotify's own `previous` so the queue and
+        the play context stay intact. Only if Spotify refuses it (403 at the
+        start of a context) is the remembered song played by URI - the one path
+        that replaces the play context, and only because Spotify said no.
+        """
+        # `replay` only means "the previous song" when one is remembered;
+        # with no history it falls through to a plain seek to 0 (current track).
+        if action == "prev" or (action == "replay" and previous):
+            try:
+                if action == "prev":
+                    result = sc._do("prev", self.session)     # Spotify's own previous
+                else:
+                    self.session.request("POST", "/me/player/previous")
+                    self.session.request("PUT", "/me/player/seek",
+                                         params={"position_ms": 0})
+                    result = self._replay_message(previous)
+                self._push_undo("track", uri=snap["uri"])
+                self.events.put(("ok", result))
+                moved["ok"] = True
+                return
+            except (sc.PlanError, sc.SpotifyError) as exc:
+                refused = isinstance(exc, sc.PlanError) or \
+                    getattr(exc, "status", 0) == 403
+                if not previous or not refused:
+                    raise
+                message = ("back to the earlier song" if action == "prev"
+                           else self._replay_message(previous))
+                self._play_track(previous, message, snap["uri"])
+                moved["ok"] = True
+                return
+        result = sc._do(action, self.session)
+        self._record_do_undo(action, snap)   # only once Spotify accepted it
+        self.events.put(("ok", result))
+        moved["ok"] = True
+
+    def _replay_message(self, previous: str) -> str:
+        title = next((t for uri, t in reversed(self._track_history)
+                      if uri == previous and t), "")
+        return f"replaying {title}" if title else "replaying the last song"
+
+    def _play_track(self, uri: str, message: str, undo_uri: str | None = None) -> None:
+        """Play one track by URI (the fallback when Spotify refuses `previous`).
 
         `undo_uri` is the track that was playing before, so `undo` can return
         to it (pass "" when nothing was playing: undo then pauses).
         """
-        def run() -> None:
-            try:
-                self.session.request("PUT", "/me/player/play", body={"uris": [uri]})
-                if undo_uri is not None:
-                    self._push_undo("track", uri=undo_uri)
-                self.events.put(("ok", message))
-            except sc.SpotifyError as exc:
-                self.events.put(("err", self.friendly_error("play", exc)))
-            finally:
-                self.refresh_now(queue=False)
-
-        threading.Thread(target=run, daemon=True).start()
+        self.session.request("PUT", "/me/player/play", body={"uris": [uri]})
+        if undo_uri is not None:
+            self._push_undo("track", uri=undo_uri)
+        self.events.put(("ok", message))
 
     @staticmethod
     def is_offline_error(exc) -> bool:
@@ -3654,47 +3683,30 @@ class CuratorApp:
                 return f"Spotify needs more permissions for {action} - run: py -3 curator.py login"
         return text
 
-    def _explain_no_change(self, action: str, before: str) -> None:
-        """Spotify accepts a skip that cannot move. For `next`, make one happen.
+    def _explain_no_change(self, action: str, before: str, moved: dict) -> None:
+        """After a skip, say why nothing moved - and change nothing.
 
-        With nothing queued and no playlist context there is genuinely nowhere to
-        go, so the curator lines up the closest song by the same artists (the same
-        similarity `mix` uses) and skips onto it. `prev` cannot be manufactured
-        that way, so it just says why.
+        Spotify answers some skips with 200 yet stays on the track (nothing
+        queued and nothing after this track in the context). The check re-reads
+        /me/player once so a slow poll cannot make a working skip look stuck.
+        Whatever plays next is always Spotify's decision: no context is ever
+        started from here, so the queue and autoplay stay untouched.
         """
-        after = (self._track_state or {}).get("uri") or ""
-        if not before or after != before:
-            return
-        if action == "next":
-            threading.Thread(target=self._continue_spotify_order, daemon=True).start()
-            return
-        self.write("nothing before this track", "info")
+        if not moved.get("ok") or not before:
+            return                 # the request failed: its error row is already shown
 
-    def _continue_spotify_order(self) -> None:
-        """Continue in Spotify's own order when there is no queue to skip into.
-
-        The obvious thing - "whatever Spotify would play next" - is autoplay, and
-        that is not exposed by the Web API. What is available is the album's own
-        sequence: start the album as the context at the *next* track, so playback
-        carries on the way Spotify itself would. No curated similarity involved.
-        """
-        state = self._track_state or {}
-        album = state.get("album_uri") or ""
-        number = int(state.get("track_number") or 0)
-        total = int(state.get("album_total") or 0)
-        try:
-            if album and 0 < number < total:
-                # offset.position is 0-based; the current track is number-1, so the
-                # next track sits exactly at `number`
-                self.session.request("PUT", "/me/player/play",
-                                     body={"context_uri": album,
-                                           "offset": {"position": number}})
-                self.events.put(("ok", "nothing queued - continuing the album"))
-                self.refresh_now(queue=True)
+        def check() -> None:
+            try:
+                state = self.session.request("GET", "/me/player") or {}
+            except sc.SpotifyError as exc:
+                self.debug(f"no-change check failed: {exc}")
                 return
-            self.events.put(("info", "end of the album - queue a song or open a playlist"))
-        except sc.SpotifyError as exc:
-            self.events.put(("err", self.friendly_error("next", exc)))
+            if ((state.get("item") or {}).get("uri") or "") != before:
+                return             # it moved - the poller was just behind
+            self.events.put(("info", "nothing next - Spotify's queue ends here"
+                             if action == "next" else "nothing before this track"))
+
+        threading.Thread(target=check, daemon=True).start()
 
     def wake_phrase(self) -> str:
         """The catchphrase that starts a hands-free request."""
@@ -3818,7 +3830,7 @@ class CuratorApp:
             self._push_undo("volume", volume=snap["volume"])
         elif action in ("shuffleon", "shuffleoff"):
             self._push_undo("shuffle", shuffle=snap["shuffle"])
-        elif action in ("next", "prev"):
+        elif action == "next":
             self._push_undo("track", uri=snap["uri"])
         elif action == "replay":
             self._push_undo("seek", pos=snap["position"])
@@ -3859,11 +3871,19 @@ class CuratorApp:
             return "undone - liked again"
         if kind == "track":
             uri = entry.get("uri") or ""
-            if uri:
-                session.request("PUT", "/me/player/play", body={"uris": [uri]})
+            if not uri:
+                session.request("PUT", "/me/player/pause")
+                return "undone - paused (nothing was playing before)"
+            try:
+                # Spotify's own previous keeps the queue and context intact;
+                # only a refusal (start of a context) replays the URI instead.
+                session.request("POST", "/me/player/previous")
                 return "undone - back to the earlier song"
-            session.request("PUT", "/me/player/pause")
-            return "undone - paused (nothing was playing before)"
+            except sc.SpotifyError as exc:
+                if getattr(exc, "status", 0) != 403:
+                    raise
+            session.request("PUT", "/me/player/play", body={"uris": [uri]})
+            return "undone - back to the earlier song"
         if kind == "queue":
             return self._undo_queue(entry)
         if kind == "skipqueued":
@@ -5506,9 +5526,6 @@ class CuratorApp:
                     "progress": int(state.get("progress_ms") or 0),
                     "total": int(item.get("duration_ms") or 0),
                     "playing": bool(state.get("is_playing")),
-                    "album_uri": (item.get("album") or {}).get("uri") or "",
-                    "track_number": int(item.get("track_number") or 0),
-                    "album_total": int((item.get("album") or {}).get("total_tracks") or 0),
                     "allow_prev": not bool((state.get("actions") or {})
                                            .get("disallows", {}).get("skipping_prev")),
                     "allow_next": not bool((state.get("actions") or {})
@@ -5760,10 +5777,7 @@ class CuratorApp:
                              "duration_ms": old.get("duration", 0)})
         self._track_state = {"uri": data.get("uri") or "", "title": data["title"],
                              "artists": data["artists"], "progress": data["progress"],
-                             "duration": data["total"],
-                             "album_uri": data.get("album_uri") or "",
-                             "track_number": int(data.get("track_number") or 0),
-                             "album_total": int(data.get("album_total") or 0)}
+                             "duration": data["total"]}
         self._total_ms = data["total"]
         self._progress_ms = data["progress"]
         if isinstance(data.get("volume"), int):

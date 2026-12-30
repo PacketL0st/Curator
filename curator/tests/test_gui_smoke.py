@@ -611,9 +611,10 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertFalse(self.app._wake)
         self.assertEqual(self.controls, ["levels", "quiet", "idle"])
 
-    def test_prev_plays_the_remembered_song_instead_of_being_refused(self):
-        # Spotify returns 403 for `previous` at the start of a context, so the app
-        # replays the song it saw playing a moment ago instead.
+    def test_prev_uses_spotifys_own_previous_and_keeps_the_queue(self):
+        # Spotify's own `previous` keeps the play context (playlist / radio /
+        # autoplay) and the hand-queued songs intact; the Curator never replaces
+        # the context just to step back.
         calls: list[tuple] = []
         original = self.app.session.request
         self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
@@ -627,11 +628,39 @@ class WindowSmokeTests(unittest.TestCase):
             self.app.pump()
         finally:
             self.app.session.request = original
-        self.assertEqual(calls[0][1], "/me/player/play")
-        self.assertEqual(calls[0][2]["body"], {"uris": ["spotify:track:old"]})
+        mutations = [(m, p) for m, p, _k in calls if m != "GET"]
+        self.assertEqual(mutations, [("POST", "/me/player/previous")])
+        self.assertIn("Previous track", self.app.feed[-1][0])
+
+    def test_prev_falls_back_to_the_remembered_song_when_refused(self):
+        # Spotify's previous is refused (start of a context): only then does the
+        # app replay the song it saw playing a moment ago, by URI.
+        calls: list[tuple] = []
+
+        def request(method, path, **kw):
+            calls.append((method, path, kw))
+            if method == "POST" and path == "/me/player/previous":
+                raise gui.sc.SpotifyError("Restriction violated", status=403)
+            return {}
+
+        original = self.app.session.request
+        self.app.session.request = request
+        try:
+            self.app._track_history = [("spotify:track:old", "Old"),
+                                       ("spotify:track:new", "New")]
+            self.app._track_state = {"uri": "spotify:track:new"}
+            self.app.playback("prev")
+            for _ in range(20):
+                self.root.update(); time.sleep(0.02)
+            self.app.pump()
+        finally:
+            self.app.session.request = original
+        self.assertIn(("PUT", "/me/player/play"), [(m, p) for m, p, _k in calls])
+        play = next(kw for m, p, kw in calls if (m, p) == ("PUT", "/me/player/play"))
+        self.assertEqual(play["body"], {"uris": ["spotify:track:old"]})
         self.assertIn("earlier song", self.app.feed[-1][0])
 
-    def test_replay_plays_the_last_song_from_its_start(self):
+    def test_replay_uses_spotifys_own_previous_then_seeks_to_the_start(self):
         calls: list[tuple] = []
         original = self.app.session.request
         self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
@@ -645,8 +674,37 @@ class WindowSmokeTests(unittest.TestCase):
             self.app.pump()
         finally:
             self.app.session.request = original
-        self.assertEqual(calls[0][1], "/me/player/play")
-        self.assertEqual(calls[0][2]["body"], {"uris": ["spotify:track:old"]})
+        mutations = [(m, p, kw) for m, p, kw in calls if m != "GET"]
+        self.assertEqual([(m, p) for m, p, _kw in mutations],
+                         [("POST", "/me/player/previous"),
+                          ("PUT", "/me/player/seek")])
+        self.assertEqual(mutations[1][2]["params"], {"position_ms": 0})
+        self.assertIn("Replaying Old Song", self.app.feed[-1][0])
+
+    def test_replay_falls_back_to_the_remembered_song_when_refused(self):
+        calls: list[tuple] = []
+
+        def request(method, path, **kw):
+            calls.append((method, path, kw))
+            if method == "POST" and path == "/me/player/previous":
+                raise gui.sc.SpotifyError("Restriction violated", status=403)
+            return {}
+
+        original = self.app.session.request
+        self.app.session.request = request
+        try:
+            self.app._track_history = [("spotify:track:old", "Old Song"),
+                                       ("spotify:track:new", "New Song")]
+            self.app._track_state = {"uri": "spotify:track:new"}
+            self.app.playback("replay")
+            for _ in range(20):
+                self.root.update(); time.sleep(0.02)
+            self.app.pump()
+        finally:
+            self.app.session.request = original
+        self.assertIn(("PUT", "/me/player/play"), [(m, p) for m, p, _k in calls])
+        play = next(kw for m, p, kw in calls if (m, p) == ("PUT", "/me/player/play"))
+        self.assertEqual(play["body"], {"uris": ["spotify:track:old"]})
         self.assertIn("Replaying Old Song", self.app.feed[-1][0])
 
     def test_replay_with_no_history_restarts_the_current_song(self):
@@ -703,9 +761,9 @@ class WindowSmokeTests(unittest.TestCase):
             status = 404
         self.assertIn("no active device", self.app.friendly_error("play", Missing("x")))
 
-    def test_undo_restores_the_earlier_song_by_uri(self):
-        # Spotify refuses `previous` at the start of a context; a track change
-        # records the song that was playing, and undo plays it directly.
+    def test_undo_restores_the_earlier_song_with_spotifys_own_previous(self):
+        # A track change records the song that was playing; undo first asks
+        # Spotify's own `previous` so the queue and context stay intact.
         calls: list[tuple] = []
         original = self.app.session.request
         self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
@@ -714,8 +772,32 @@ class WindowSmokeTests(unittest.TestCase):
             message = self.app.undo_last_action()
         finally:
             self.app.session.request = original
-        self.assertEqual(calls[0][1], "/me/player/play")
-        self.assertEqual(calls[0][2]["body"], {"uris": ["spotify:track:old"]})
+        self.assertEqual([(m, p) for m, p, _k in calls],
+                         [("POST", "/me/player/previous")])
+        self.assertNotIn(("PUT", "/me/player/play"), [(m, p) for m, p, _k in calls])
+        self.assertIn("earlier song", message)
+
+    def test_undo_falls_back_to_the_song_by_uri_when_previous_is_refused(self):
+        # Spotify refuses `previous` at the start of a context; only then does
+        # undo play the remembered song directly by URI.
+        calls: list[tuple] = []
+
+        def request(method, path, **kw):
+            calls.append((method, path, kw))
+            if method == "POST" and path == "/me/player/previous":
+                raise gui.sc.SpotifyError("Restriction violated", status=403)
+            return {}
+
+        original = self.app.session.request
+        self.app.session.request = request
+        try:
+            self.app._push_undo("track", uri="spotify:track:old")
+            message = self.app.undo_last_action()
+        finally:
+            self.app.session.request = original
+        self.assertIn(("PUT", "/me/player/play"), [(m, p) for m, p, _k in calls])
+        play = next(kw for m, p, kw in calls if (m, p) == ("PUT", "/me/player/play"))
+        self.assertEqual(play["body"], {"uris": ["spotify:track:old"]})
         self.assertIn("earlier song", message)
 
     def test_undo_remembers_only_the_last_three_actions(self):
@@ -865,31 +947,59 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual(self.app._undo[-1], {"kind": "seek", "pos": 5000})
         self.assertIn(("PUT", "/me/player/seek"), [(m, p) for m, p, _k in calls])
 
-    def test_next_continues_the_album_when_nothing_is_queued(self):
+    def test_next_with_nothing_next_reports_it_and_changes_nothing(self):
+        # Spotify answers some skips with 200 yet stays on the track. The app
+        # re-reads /me/player once and says so - it never starts a context or
+        # picks what plays next, so the queue and autoplay stay Spotify's.
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (
+            calls.append((method, path, kw))
+            or {"item": {"uri": "spotify:track:x"}})
+        try:
+            self.app._explain_no_change("next", "spotify:track:x", {"ok": True})
+            for _ in range(20):
+                self.root.update(); time.sleep(0.02)
+            self.app.pump()                   # feed rows arrive through the event pump
+        finally:
+            self.app.session.request = original
+        self.assertEqual([(m, p) for m, p, _k in calls if m != "GET"], [])
+        self.assertEqual(calls[0][:2], ("GET", "/me/player"))
+        self.assertEqual(self.app.feed[-1][0].strip(),
+                         "Nothing next - Spotify's queue ends here")
+
+    def test_no_change_check_stays_quiet_when_the_skip_did_move(self):
+        # a slow poll used to make a working skip look stuck (and that false
+        # positive is what started replacing Spotify's play context)
+        calls: list[tuple] = []
+        original = self.app.session.request
+        self.app.session.request = lambda method, path, **kw: (
+            calls.append((method, path, kw))
+            or {"item": {"uri": "spotify:track:y"}})
+        try:
+            self.app._explain_no_change("next", "spotify:track:x", {"ok": True})
+            for _ in range(20):
+                self.root.update(); time.sleep(0.02)
+            self.app.pump()
+        finally:
+            self.app.session.request = original
+        self.assertEqual([(m, p) for m, p, _k in calls if m != "GET"], [])
+        self.assertEqual(calls[0][:2], ("GET", "/me/player"))
+        self.assertEqual(self.app.feed, [])
+
+    def test_no_change_check_does_nothing_when_the_skip_failed(self):
         calls: list[tuple] = []
         original = self.app.session.request
         self.app.session.request = lambda method, path, **kw: (calls.append((method, path, kw)) or {})
         try:
-            self.app._track_state = {"title": "[song]", "artists": "X",
-                                     "uri": "spotify:track:x", "progress": 1,
-                                     "duration": 1000, "album_uri": "spotify:album:abc",
-                                     "track_number": 3, "album_total": 9}
-            self.app._continue_spotify_order()
+            self.app._explain_no_change("next", "spotify:track:x", {"ok": False})
+            for _ in range(5):
+                self.root.update(); time.sleep(0.02)
+            self.app.pump()
         finally:
             self.app.session.request = original
-        method, path, kw = calls[0]
-        self.assertEqual((method, path), ("PUT", "/me/player/play"))
-        self.assertEqual(kw["body"], {"context_uri": "spotify:album:abc",
-                                       "offset": {"position": 3}})   # 0-based = track 4
-
-    def test_next_says_so_at_the_end_of_an_album(self):
-        self.app._track_state = {"album_uri": "spotify:album:abc", "track_number": 9,
-                                 "album_total": 9, "title": "last", "artists": "X",
-                                 "uri": "spotify:track:z", "progress": 1, "duration": 10}
-        self.app._continue_spotify_order()
-        self.app.pump()                       # feed rows arrive through the event pump
-        self.assertEqual(self.app.feed[-1][0].strip(),
-                         "End of the album - queue a song or open a playlist")
+        self.assertEqual(calls, [])            # no extra call; the error row is already shown
+        self.assertEqual(self.app.feed, [])
 
     def test_restriction_errors_are_explained(self):
         class Refused(Exception):
