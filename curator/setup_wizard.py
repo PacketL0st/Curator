@@ -314,6 +314,8 @@ class SetupWizard:
         self.step5_status.pack(fill="x", pady=(4, 0))
 
         # --- footer buttons (the frame was packed before the cards)
+        self._footer = footer
+        self._footer_pady = footer_pady
         self._button(footer, "Cancel", self._cancel).pack(side="left")
         self.finish_btn = self._button(
             footer, "Finish & open Curator", self._finish, primary=True)
@@ -322,7 +324,7 @@ class SetupWizard:
         root.update_idletasks()
         want_height = (self.body.winfo_reqheight() + footer.winfo_reqheight()
                        + sum(footer_pady))
-        width = max(self.WIDTH, self.body.winfo_reqwidth())
+        width = self._win_width = max(self.WIDTH, self.body.winfo_reqwidth())
         try:
             # never taller than the screen: a short display scrolls the cards
             # (mouse wheel) and keeps the footer in view
@@ -378,6 +380,20 @@ class SetupWizard:
         try:
             label.configure(text=text, fg=colour)
         except tk.TclError:
+            return
+        self._fit_content()
+
+    def _fit_content(self) -> None:
+        """Grow the window when a status line makes the cards taller (never shrinks)."""
+        try:
+            self.root.update_idletasks()      # measure the new status line first
+            want = (self.body.winfo_reqheight() + self._footer.winfo_reqheight()
+                    + sum(self._footer_pady))
+            height = min(max(520, want),
+                         max(480, self.root.winfo_screenheight() - 100))
+            if height > self.root.winfo_height():
+                self.root.geometry(f"{self._win_width}x{height}")
+        except (tk.TclError, AttributeError):
             pass
 
     # ------------------------------------------------------------------ state

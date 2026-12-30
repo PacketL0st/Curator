@@ -392,8 +392,8 @@ py -3 curator\tests\test_gui_smoke.py
 - `selftest`: offline engine checks. `test_matcher` (39): command matching, queue,
   playback, undo, confirmed writes. `test_voice` (80): echo filter, endpoint,
   wake-phrase matching and the configurable activation phrases, ring buffer,
-  quota lock, whisper loading. `test_gui_smoke` (142): the real Tk window, panels,
-  editor, wizard (incl. the voice-model step), log rows.
+  quota lock, whisper loading. `test_gui_smoke` (144): the real Tk window, panels,
+  editor, wizard (incl. the voice-model step), log rows, the fade-in launch.
 - The GUI suite re-launches itself on a **private hidden Windows desktop** and parks
   every window off-screen before it is first shown, so a test run never opens a
   visible window, adds a taskbar button or changes focus.

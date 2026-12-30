@@ -242,21 +242,22 @@ def _placeholder_screenshot() -> bytes:
     d.text((w - 58, 20), "\u2013", fill=muted, font=font(11), anchor="mm")
     d.text((w - 26, 20), "\u00d7", fill="#FB7185", font=font(11), anchor="mm")
 
-    # player card
-    d.rounded_rectangle([22, 46, w - 22, 166], radius=14, fill=panel, outline=line_c)
-    d.rounded_rectangle([34, 56, 115, 137], radius=10, fill=panel2, outline=line_c)
-    d.ellipse([66, 86, 78, 96], fill=muted)            # music note drawn from shapes
-    d.rectangle([76, 68, 79, 90], fill=muted)
-    d.polygon([(79, 68), (88, 72), (88, 78), (79, 75)], fill=muted)
-    d.text((127, 56), "Track title", fill=text_c, font=font(15, True))
-    d.text((127, 82), "Artist", fill=muted, font=font(10))
+    # player card: its glass panel starts a clear 10 px below the 40 px header
+    # (the card itself sits at y=58; the panel reaches 8 px above it)
+    d.rounded_rectangle([14, 50, w - 14, 186], radius=14, fill=panel, outline=line_c)
+    d.rounded_rectangle([34, 60, 115, 141], radius=10, fill=panel2, outline=line_c)
+    d.ellipse([66, 90, 78, 100], fill=muted)           # music note drawn from shapes
+    d.rectangle([76, 72, 79, 94], fill=muted)
+    d.polygon([(79, 72), (88, 76), (88, 82), (79, 79)], fill=muted)
+    d.text((127, 60), "Track title", fill=text_c, font=font(15, True))
+    d.text((127, 86), "Artist", fill=muted, font=font(10))
     # up next (far right)
-    d.text((w - 34, 56), "Up Next... [1/2]", fill=muted, font=font(8), anchor="ra")
-    d.text((w - 68, 72), "Next song", fill=text_c, font=font(9), anchor="ra")
-    d.text((w - 68, 86), "Next artist", fill=muted, font=font(8), anchor="ra")
-    d.rounded_rectangle([w - 60, 70, w - 34, 96], radius=4, fill=panel2, outline=line_c)
+    d.text((w - 34, 60), "Up Next... [1/2]", fill=muted, font=font(8), anchor="ra")
+    d.text((w - 68, 76), "Next song", fill=text_c, font=font(9), anchor="ra")
+    d.text((w - 68, 90), "Next artist", fill=muted, font=font(8), anchor="ra")
+    d.rounded_rectangle([w - 60, 74, w - 34, 100], radius=4, fill=panel2, outline=line_c)
     # progress bar + needle + times
-    x0, x1, y = 127, w - 74, 132
+    x0, x1, y = 127, w - 74, 136
     d.rounded_rectangle([x0, y, x1, y + 4], radius=2, fill=text_c)
     nx = int(x0 + (x1 - x0) * 0.28)
     d.rectangle([nx - 1, y - 8, nx + 1, y + 4], fill="#000000")
@@ -267,10 +268,10 @@ def _placeholder_screenshot() -> bytes:
     for label, col in (("Mic", accent2), ("Cmds", accent2), ("Theme", accent),
                        ("Setup", muted), ("Debug", accent2), ("Log", accent2)):
         bw = 38 + (8 if len(label) > 3 else 0)
-        d.rounded_rectangle([bx, 145, bx + bw, 165], radius=3, fill=panel2, outline=line_c)
-        d.text((bx + bw // 2, 155), label, fill=col, font=font(8), anchor="mm")
+        d.rounded_rectangle([bx, 149, bx + bw, 169], radius=3, fill=panel2, outline=line_c)
+        d.text((bx + bw // 2, 159), label, fill=col, font=font(8), anchor="mm")
         bx += bw + 6
-    ty = 155
+    ty = 159
     d.rectangle([w - 150, ty - 5, w - 148, ty + 5], fill=text_c)
     for tx in (w - 146, w - 138):
         d.polygon([(tx, ty), (tx + 7, ty - 5), (tx + 7, ty + 5)], fill=text_c)
@@ -281,7 +282,7 @@ def _placeholder_screenshot() -> bytes:
     d.rectangle([w - 68, ty - 5, w - 66, ty + 5], fill=text_c)
 
     # merged log + command shell: one panel, no divider, bottom rows fade gently
-    d.rounded_rectangle([14, 164, w - 14, 356], radius=14, fill=log_bg, outline=accent2)
+    d.rounded_rectangle([14, 190, w - 14, 356], radius=14, fill=log_bg, outline=accent2)
 
     def toward_bg(colour: str, factor: float) -> str:
         r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
@@ -296,7 +297,7 @@ def _placeholder_screenshot() -> bytes:
             ("\u203a queue another song", accent), ("  queued", ok)]
     for i, (row, col) in enumerate(rows):
         fade = (0.0, 0.0, 0.10, 0.45)[i]
-        d.text((36, 184 + i * 17), row, fill=toward_bg(col, 1.0 - fade), font=font(10))
+        d.text((36, 202 + i * 17), row, fill=toward_bg(col, 1.0 - fade), font=font(10))
     d.text((34, 336), "\u203a", fill=accent, font=font(12), anchor="lm")
     d.text((50, 336), "type a command", fill=muted, font=font(10), anchor="lm")
     buf = io.BytesIO()

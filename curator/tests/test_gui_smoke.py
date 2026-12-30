@@ -197,6 +197,53 @@ class WindowSmokeTests(unittest.TestCase):
         self.assertEqual((self.root.winfo_width(), self.root.winfo_height()),
                          (width, height))
 
+    def test_launch_reveals_the_window_borderless_then_fades_it_in(self):
+        # The window is built hidden and transparent; what appears is already the
+        # final borderless frame at the theme size - only its opacity changes, so
+        # there is no default-sized white frame that then shrinks.
+        width, height = (int(part) for part in gui.WINDOW.lower().split("x", 1))
+        self.assertTrue(self.root.winfo_ismapped(), "revealed once the build is done")
+        self.assertTrue(getattr(self.root, "_frame_stripped", False),
+                        "borderless before it is ever visible")
+        self.assertLess(float(self.root.attributes("-alpha")), 1.0,
+                        "the reveal starts transparent and fades in")
+        self.assertEqual(gui.window_rect(self.root)[2:], (width, height),
+                         "the first visible frame is the final size - no shrink")
+        deadline = time.time() + 1.5
+        while time.time() < deadline and float(self.root.attributes("-alpha")) < 1.0:
+            self.root.update()
+            time.sleep(0.005)
+        self.assertEqual(float(self.root.attributes("-alpha")), 1.0,
+                         "the fade ends fully opaque")
+        self.assertEqual(gui.window_rect(self.root)[2:], (width, height))
+
+    def test_window_is_hidden_and_transparent_while_it_is_built(self):
+        seen: dict = {}
+        original_build = gui.CuratorApp._build
+
+        def spy_build(app):
+            seen["mapped"] = bool(app.root.winfo_ismapped())
+            seen["alpha"] = float(app.root.attributes("-alpha"))
+            return original_build(app)
+
+        gui.CuratorApp._build = spy_build
+        root = tk.Tk()
+        try:
+            app = gui.CuratorApp(root)
+            try:
+                self.assertFalse(seen["mapped"], "nothing is on screen during the build")
+                self.assertEqual(seen["alpha"], 0.0,
+                                 "and it is transparent if Tk maps it anyway")
+                self.assertTrue(root.winfo_ismapped(), "shown once the build is done")
+            finally:
+                app.quit()
+        finally:
+            gui.CuratorApp._build = original_build
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
     def test_identical_rows_do_not_spam_the_log(self):
         # a retry loop used to fill the box with the same red line
         self.app._feed_add("  another listener is already running", "err")

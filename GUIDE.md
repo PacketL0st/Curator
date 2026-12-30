@@ -23,6 +23,12 @@ app -> paste the Client ID -> sign in -> optional library index.
 
 ## 2. The window
 
+**Launch:** the window is built hidden and fully transparent, then appears
+borderless at its final size - centred on the primary screen by default (the
+theme's `position` setting) - and fades in over about 120 ms (10 steps). Nothing
+default-sized, white or framed is ever painted first, so there is no flash and no
+resize at startup.
+
 ```text
   +------------------------------------------------------------+
   | 6:27 PM             Curator              (o)  -  x         |  clock + date | title | ring | min/close
@@ -324,7 +330,7 @@ numpad Enter (hook) -> Python listener -> whisper tiny.en -> matcher -> Spotify 
 | `py -3 curator.py update` (`--check`) | Installs the newest version from GitHub; settings, theme, token, snapshots, backups and personal edits stay |
 
 **Tests:** `py -3 curator\tests\test_voice.py` (80),
-`test_matcher.py` (39), `test_gui_smoke.py` (142), plus `py -3 curator\curator.py selftest`.
+`test_matcher.py` (39), `test_gui_smoke.py` (144), plus `py -3 curator\curator.py selftest`.
 The GUI tests re-launch themselves on a private hidden Windows desktop, and park
 every window far off-screen before it is first shown, so a test run never opens
 a visible window, adds a taskbar button or changes focus. CI runs directly

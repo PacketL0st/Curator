@@ -446,6 +446,10 @@ TITLE_FADE_PX = 42               # px over which the trailing characters fade in
 TITLE_FADE_MIN = 0.42            # the last character never fades below this much ink
 BORDERLESS = True                # no OS title bar - we draw our own
 CHROME_DROP = 31                 # borderless sits where the title bar used to be
+# Launch: the window is built hidden, then shown at its final size and faded
+# in (alpha 0 -> 1) - one step every FADE_IN_MS, FADE_IN_STEPS steps in all.
+FADE_IN_STEPS = 10
+FADE_IN_MS = 12
 #: Taskbar identity. Without one, Windows groups the window under pythonw.exe and
 #: draws the Python logo on the taskbar button even though the window has its own
 #: icon (WM_GETICON is set - the taskbar just does not look at it). The pinned and
@@ -2094,6 +2098,15 @@ class CuratorApp:
         root.title("Curator")
         root.configure(bg=BG)
         if not self.headless:
+            # Nothing is shown until the first full frame exists. While withdrawn
+            # (and transparent, should Tk map the window on its own) the OS never
+            # paints a default-sized white frame: _reveal() shows the finished
+            # window borderless at its final size and fades it in.
+            try:
+                root.attributes("-alpha", 0.0)
+            except tk.TclError:
+                pass
+            root.withdraw()
             place(root, WINDOW, position=self.theme.get("position", "center"),
                   last=(self.theme.get("last_x", -1), self.theme.get("last_y", -1)))
             root.minsize(MIN_W, MIN_H)
@@ -2125,6 +2138,8 @@ class CuratorApp:
         root.after(250, self._debug_on_startup)     # Settings > Debug on Startup
         root.after(300, self._start_numpad_watch)   # needs a mapped window handle
         self._pump_after = root.after(20, self._pump_keys)
+        if not self.headless:
+            self._reveal()                          # borderless, centred, fading in
         if self.headless:
             self._start_tray()                      # the only UI: tray icon + Exit
         if self.session.config.get("auto_update"):
@@ -2569,6 +2584,7 @@ class CuratorApp:
             return
         if size != self._stage_size and size[0] >= 8 and size[1] >= 8:
             self._schedule_stage()
+            self._fit_soon()            # keep both titles fitted to the new width
 
     def _motion_on(self) -> bool:
         """Drift runs only while playing, focused, motion is on and not reduced."""
@@ -4070,6 +4086,61 @@ class CuratorApp:
             self.start_voice()
 
     # ------------------------------------------------------------ borderless
+    def _reveal(self) -> None:
+        """Show the finished window: borderless, final size, centred, fading in.
+
+        The window was built withdrawn and transparent, so nothing default-sized
+        or white was ever on screen. Revealing it here - frame stripped, exact
+        theme rect re-applied, backdrop painted - means the very first frame is
+        the final one, and only its opacity changes while it fades in.
+        """
+        if self.headless:
+            return
+        try:
+            if not self.root.winfo_exists():
+                return
+            self.root.deiconify()          # maps it invisible: alpha is still 0
+            self.root.update_idletasks()
+        except tk.TclError:
+            return
+        if BORDERLESS:
+            try:
+                strip_frame(self.root)
+            except Exception:  # noqa: BLE001 - borderless is cosmetic
+                pass
+        try:
+            place(self.root, WINDOW, position=self.theme.get("position", "center"),
+                  last=(self.theme.get("last_x", -1), self.theme.get("last_y", -1)))
+        except Exception:  # noqa: BLE001 - keep revealing at whatever size it has
+            pass
+        self._apply_log_rows()
+        if self._log_expanded:
+            self._grow_log()
+        try:
+            self.root.update_idletasks()
+        except tk.TclError:
+            return
+        self._refresh_stage()              # paint the backdrop before it shows
+        self._fit_soon()                   # titles fit the real width, not the pre-map one
+        try:
+            self.root.lift()
+        except tk.TclError:
+            pass
+        self.entry.focus_set()
+        self._fade_in(0.0)
+
+    def _fade_in(self, alpha: float) -> None:
+        """Bring the revealed window in: alpha 0 -> 1, FADE_IN_STEPS steps."""
+        if self.headless or self._quitted:
+            return
+        nxt = min(1.0, alpha + 1.0 / FADE_IN_STEPS)
+        try:
+            self.root.attributes("-alpha", nxt)
+        except tk.TclError:
+            return
+        if nxt < 1.0:
+            self.root.after(FADE_IN_MS, lambda: self._fade_in(nxt))
+
     def _go_borderless(self) -> None:
         """Drop the OS title bar and resize frame, keeping the taskbar button.
 
