@@ -163,8 +163,10 @@ py -3 curator\tests\test_voice.py
 py -3 curator\tests\test_gui_smoke.py
 ```
 
-CI runs lint (`ruff check .`), the selftest and all three suites on every push
-(see `.github/workflows/tests.yml`).
+The GUI suite runs on a private hidden Windows desktop, so running the tests
+never shows a window, touches the taskbar or changes focus. CI runs lint
+(`ruff check .`), the selftest and all three suites on every push (see
+`.github/workflows/tests.yml`).
 
 ## License
 

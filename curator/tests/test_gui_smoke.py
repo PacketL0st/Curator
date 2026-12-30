@@ -9,10 +9,21 @@ import sys
 import tempfile
 import threading
 import time
-import tkinter as tk
-from tkinter import font as tkfont
 import unittest
 from pathlib import Path
+
+# Tk tests create real windows. On Windows this re-launches the whole script on a
+# private hidden desktop before Tk starts, so test windows can never appear on
+# the user's desktop, add taskbar buttons there, or change focus. Direct runs
+# isolate themselves automatically; CI and CURATOR_SHOW_TEST_WINDOWS=1 skip it.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _quiet_test import run_on_hidden_desktop   # noqa: E402
+
+if __name__ == "__main__":
+    run_on_hidden_desktop(__file__)
+
+import tkinter as tk                    # noqa: E402
+from tkinter import font as tkfont      # noqa: E402
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
@@ -20,11 +31,9 @@ sys.path.insert(0, str(HERE))
 import curator_gui as gui          # noqa: E402
 
 # --- Windows must never appear on screen during a test run -------------------
-# Every test builds a real Tk window. Positioned normally it mapped in the middle
-# of the desktop for a frame or two per test - a flicker dozens of times a run.
-# Here every window is parked far off-screen BEFORE its first map (no flash ever),
-# while still being a real Tk/Win32 window: geometry, Win32 rects, panels beside
-# the curator, log expansion - everything behaves exactly as it does on screen.
+# Even on the hidden desktop every window is parked far off-screen BEFORE its
+# first map, while still being a real Tk/Win32 window: geometry, Win32 rects,
+# panels beside the curator, log expansion all behave exactly as on screen.
 # Set CURATOR_SHOW_TEST_WINDOWS=1 to watch a test on screen while working on visuals.
 OFF_X, OFF_Y = -4000, -4000
 REAL_PLACE = gui.place          # the genuine place(), for the position unit test
@@ -70,6 +79,7 @@ class WindowSmokeTests(unittest.TestCase):
         # mutex and blocks the app's own listener afterwards.
         cls._original = gui.CuratorApp.start_voice
         cls._original_restart = gui.CuratorApp.restart_listener
+        cls._original_numpad = gui.CuratorApp._start_numpad_watch
         # config.json and the token are git-ignored, so a fresh clone (and CI) has
         # neither. The window must be testable without a real Spotify app.
         cls._original_config = gui.sc.load_config
@@ -79,11 +89,14 @@ class WindowSmokeTests(unittest.TestCase):
         gui.sc.Session = _SilentSession
         gui.CuratorApp.start_voice = lambda self: None
         gui.CuratorApp.restart_listener = lambda self: None
+        # no global low-level keyboard hook during tests (the live Curator owns one)
+        gui.CuratorApp._start_numpad_watch = lambda self: None
 
     @classmethod
     def tearDownClass(cls):
         gui.CuratorApp.start_voice = cls._original
         gui.CuratorApp.restart_listener = cls._original_restart
+        gui.CuratorApp._start_numpad_watch = cls._original_numpad
         gui.sc.load_config = cls._original_config
         gui.sc.Session = cls._original_session
 
@@ -121,6 +134,21 @@ class WindowSmokeTests(unittest.TestCase):
         hwnd = user32.GetParent(int(self.root.winfo_id())) or int(self.root.winfo_id())
         self.assertTrue(user32.SendMessageW(hwnd, 0x7F, 1, 0), "no big icon set")
         self.assertTrue(user32.SendMessageW(hwnd, 0x7F, 0, 0), "no small icon set")
+
+    def test_gui_tests_isolate_their_windows_on_a_private_desktop(self):
+        # Regression: running the suite used to map a real Curator window per
+        # test on the user's desktop, flashing the taskbar and stealing focus.
+        import _quiet_test as quiet
+        self.assertTrue(quiet.should_isolate({}, "nt"))
+        self.assertFalse(quiet.should_isolate({quiet.DESKTOP_ENV: "CuratorTest-1"}, "nt"))
+        self.assertFalse(quiet.should_isolate({"CI": "true"}, "nt"))
+        self.assertFalse(quiet.should_isolate({quiet.SHOW_ENV: "1"}, "nt"))
+        self.assertFalse(quiet.should_isolate({}, "posix"))
+        if os.name == "nt" and not os.environ.get("CI") \
+                and os.environ.get(quiet.SHOW_ENV) != "1":
+            desktop = os.environ.get(quiet.DESKTOP_ENV)
+            self.assertTrue(desktop, "GUI tests were not moved to a private desktop")
+            self.assertEqual(quiet.current_desktop_name(), desktop)
 
     def test_all_the_parts_exist(self):
         for name in ("track", "artist", "progress", "log", "entry", "mic_btn",
