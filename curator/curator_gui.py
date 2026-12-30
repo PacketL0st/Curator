@@ -2337,6 +2337,7 @@ class CuratorApp:
                                   bd=0, padx=0, pady=0, highlightthickness=0, width=4,
                                   anchor="w")
         self.vol_label.pack(side="left", padx=(6, 0))
+        self._volume_ui_state = None       # fresh widgets: repaint even if the value matches
 
         # Centred on the header rather than packed left: place() ignores the
         # widgets queued on the right, so the title sits on the window's midline.
@@ -4304,6 +4305,9 @@ class CuratorApp:
             return
         volume = max(0, min(100, int(self._volume)))
         muted = volume == 0
+        if (volume, muted) == getattr(self, "_volume_ui_state", None):
+            return                       # the poller saw no change: leave the widgets alone
+        self._volume_ui_state = (volume, muted)
         self.vol_label.configure(text=f"{volume}%", fg=WARN if muted else MUTED)
         resting = blend(WARN, PANEL2, 0.30) if muted else button_face()
         self.vol_btn._resting_bg = resting           # noqa: SLF001 - see pressable()
