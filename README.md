@@ -341,7 +341,7 @@ py -3 curator\tests\test_engine.py
 py -3 curator\tests\test_gui_smoke.py
 ```
 
-- `selftest`: offline engine checks. `test_matcher` (48): command matching, playback
+- `selftest`: offline engine checks. `test_matcher` (50): command matching, playback
   parsing, queue, mix dedupe, undo, confirmed writes, like/unlike copies.
   `test_engine` (37): library cache, backup pruning, update/token handling, privacy
   and the command reference. `test_gui_smoke` (131): the real Tk window, panels,

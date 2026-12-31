@@ -2734,8 +2734,8 @@ def _build_collection_index(tracks: dict) -> list:
     """Normalize every track once; scanning 15k songs per request cost 300-750 ms."""
     entries: list = []
     for uri, rec in tracks.items():
-        if not uri.startswith("spotify:track:"):
-            continue
+        if not uri.startswith("spotify:track:") or not isinstance(rec, dict):
+            continue              # a damaged snapshot record must not break every lookup
         title = str(rec.get("title") or "")
         artists = ", ".join(str(a) for a in (rec.get("artists") or []))
         label = f"{title} \u2014 {artists}" if artists else title
@@ -3154,7 +3154,10 @@ def _start_or_queue(session: Session, uris: list) -> Optional[str]:
 def _queue_song(session: Session, query: str) -> str:
     # Their own library first: no API call, and it catches a misheard title
     # ("[MISHEARD]" -> "[SONG]"). A catalog search is only the fallback.
-    found = _collection_lookup(query, fuzzy=True)
+    try:
+        found = _collection_lookup(query, fuzzy=True)
+    except Exception:     # noqa: BLE001 - a broken library index must not break queueing
+        found = None
     if found:
         uri, label = found
         album_uri, number = "", 0

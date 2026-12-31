@@ -564,6 +564,24 @@ class TrackPlaybackTests(AlbumCacheCase):
         with self.assertRaises(sc.SpotifyError):
             sc._queue_song(fake, "test song")
 
+    def test_queue_song_falls_back_to_search_when_the_library_lookup_fails(self):
+        # a user-owned index must never cost the queue command: the catalog
+        # search is the same fallback the old code always used
+        fake = self.Fake(playing=True, search_items=[self.search_item()])
+        with mock.patch.object(sc, "_collection_lookup",
+                               side_effect=ValueError("bad snapshot entry")):
+            result = sc._queue_song(fake, "test song")
+        self.assertTrue(result.startswith("queued "), result)
+        self.assertEqual(fake.queued(), ["spotify:track:T1"])
+
+    def test_a_damaged_library_record_is_skipped_not_fatal(self):
+        entries = sc._build_collection_index({
+            "spotify:track:ok": {"title": "Fine", "artists": ["A"]},
+            "spotify:track:bad": None,
+            "spotify:local:x": {"title": "Local"},
+        })
+        self.assertEqual([entry.uri for entry in entries], ["spotify:track:ok"])
+
     def test_queue_song_when_idle_starts_it_in_its_album_instead(self):
         fake = self.Fake(playing=False, search_items=[self.search_item()])
         result = sc._queue_song(fake, "test song")
